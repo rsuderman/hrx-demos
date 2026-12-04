@@ -1421,7 +1421,7 @@ Fresh/reset and short-chunk commits must fully define logical history.
 [Preparation tests](../architectures/lfm3/testing/prepare_test.cc) reuse the
 existing cold-record harness and preserve zero-extra-state records.
 
-The [Compact ChatML source](../text/compact_chatml/templates/f45005c5.jinja)
+The [Compact ChatML test fixture](../text/testing/fixtures/chat_templates/compact_chatml/f45005c5.jinja)
 drives generated compact reasoning, XML tools, request adaptation and continuation,
 independently of architecture. Input traversal, source BOS insertion and individual
 tool-result framing come from the compiled GGUF template.

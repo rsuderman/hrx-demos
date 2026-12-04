@@ -3852,8 +3852,10 @@ TEST(JinjaTemplateDefaultTest, ReadsActualEffortSources) {
                         RequiredEnv("TEST_WORKSPACE");
   for (const auto &[path, expected] :
        std::vector<std::pair<std::string, std::string>>{
-           {"lib/text/qwen35/templates/c3cf9e34.jinja", "xhigh"},
-           {"lib/text/spark/templates/93d6aa90.jinja", "high"}}) {
+           {"lib/text/testing/fixtures/chat_templates/qwen35/c3cf9e34.jinja",
+            "xhigh"},
+           {"lib/text/testing/fixtures/chat_templates/spark/93d6aa90.jinja",
+            "high"}}) {
     SCOPED_TRACE(path);
     std::string source, value = "unchanged";
     ASSERT_TRUE(Read(runfiles / path, &source));

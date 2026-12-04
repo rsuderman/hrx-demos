@@ -1442,7 +1442,8 @@ TEST(TextFormatAnalysisTest, FunctionFieldSpellingIsNotAProfile) {
 }
 
 TEST(TextFormatAnalysisTest, Qwen3NoUserHistoryKeepsSourceStreamStartup) {
-  const char *path = "lib/text/qwen3/templates/5da44855.jinja";
+  const char *path =
+      "lib/text/testing/fixtures/chat_templates/qwen3/5da44855.jinja";
   const auto source = ReadSource(path);
   TextFormatAnalysis result;
   Diagnostic diagnostic;
@@ -2926,11 +2927,16 @@ TEST(TextFormatAnalysisTest,
 }
 
 TEST(TextFormatAnalysisTest, CompactAdaptationKeepsConservativeFallback) {
-  for (const auto &[path, eligible] : std::vector<std::pair<std::string, bool>>{
-           {"lib/text/qwen3/templates/5da44855.jinja", true},
-           {"lib/text/compact_chatml/templates/f45005c5.jinja", true},
-           {"lib/text/qwen35/templates/7f0e5290.jinja", true},
-           {"lib/text/qwen35/templates/c3cf9e34.jinja", true}}) {
+  for (
+      const auto &[path, eligible] : std::vector<std::pair<std::string, bool>>{
+          {"lib/text/testing/fixtures/chat_templates/qwen3/5da44855.jinja",
+           true},
+          {"lib/text/testing/fixtures/chat_templates/compact_chatml/f45005c5.jinja",
+           true},
+          {"lib/text/testing/fixtures/chat_templates/qwen35/7f0e5290.jinja",
+           true},
+          {"lib/text/testing/fixtures/chat_templates/qwen35/c3cf9e34.jinja",
+           true}}) {
     SCOPED_TRACE(path);
     std::ifstream file(SourceRoot() / path);
     ASSERT_TRUE(file);
@@ -5865,7 +5871,8 @@ TEST(TextFormatAnalysisTest, PromptPrefixNeedsAnOriginalFirstEmissionProof) {
 }
 
 TEST(TextFormatAnalysisTest, PureMacroPrefixRequiresOriginalFlagAndFallback) {
-  const auto source = ReadSource("lib/text/inkling2/templates/53a9035f.jinja");
+  const auto source = ReadSource(
+      "lib/text/testing/fixtures/chat_templates/inkling2/53a9035f.jinja");
   const auto count = [&](const std::string &text) {
     TextFormatAnalysis analysis;
     Diagnostic diagnostic;

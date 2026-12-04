@@ -102,25 +102,42 @@ TEST_P(GeneratedTextSource, BuildsOwnedGeneratedControlsFromActualSource) {
 INSTANTIATE_TEST_SUITE_P(
     ActualSources, GeneratedTextSource,
     ::testing::Values(
-        SourceFixture{"Llama", "lib/text/llama/templates/5816fce1.jinja",
-                      "<|eot_id|>"},
-        SourceFixture{"Qwen08", "lib/text/qwen35/templates/7f0e5290.jinja",
-                      "<|im_end|>"},
-        SourceFixture{"Qwen27", "lib/text/qwen35/templates/c3cf9e34.jinja",
-                      "<|im_end|>"},
-        SourceFixture{"Plain", "lib/text/plain_chatml/templates/58c1a1f0.jinja",
-                      "<|im_end|>"},
-        SourceFixture{"Qwen25", "lib/text/qwen25/templates/cd8e9439.jinja",
-                      "<|im_end|>"},
-        SourceFixture{"Qwen3", "lib/text/qwen3/templates/5da44855.jinja",
-                      "<|im_end|>"},
-        SourceFixture{"Gemma", "lib/text/gemma/templates/7de1c58e.jinja",
-                      "<end_of_turn>"},
-        SourceFixture{"Compact",
-                      "lib/text/compact_chatml/templates/f45005c5.jinja",
-                      "<|im_end|>"},
-        SourceFixture{"Spark", "lib/text/spark/templates/93d6aa90.jinja",
-                      "<｜end▁of▁sentence｜>"}),
+        SourceFixture{
+            "Llama",
+            "lib/text/testing/fixtures/chat_templates/llama/5816fce1.jinja",
+            "<|eot_id|>"},
+        SourceFixture{
+            "Qwen08",
+            "lib/text/testing/fixtures/chat_templates/qwen35/7f0e5290.jinja",
+            "<|im_end|>"},
+        SourceFixture{
+            "Qwen27",
+            "lib/text/testing/fixtures/chat_templates/qwen35/c3cf9e34.jinja",
+            "<|im_end|>"},
+        SourceFixture{
+            "Plain",
+            "lib/text/testing/fixtures/chat_templates/plain_chatml/58c1a1f0.jinja",
+            "<|im_end|>"},
+        SourceFixture{
+            "Qwen25",
+            "lib/text/testing/fixtures/chat_templates/qwen25/cd8e9439.jinja",
+            "<|im_end|>"},
+        SourceFixture{
+            "Qwen3",
+            "lib/text/testing/fixtures/chat_templates/qwen3/5da44855.jinja",
+            "<|im_end|>"},
+        SourceFixture{
+            "Gemma",
+            "lib/text/testing/fixtures/chat_templates/gemma/7de1c58e.jinja",
+            "<end_of_turn>"},
+        SourceFixture{
+            "Compact",
+            "lib/text/testing/fixtures/chat_templates/compact_chatml/f45005c5.jinja",
+            "<|im_end|>"},
+        SourceFixture{
+            "Spark",
+            "lib/text/testing/fixtures/chat_templates/spark/93d6aa90.jinja",
+            "<｜end▁of▁sentence｜>"}),
     [](const ::testing::TestParamInfo<SourceFixture> &info) {
       return info.param.name;
     });

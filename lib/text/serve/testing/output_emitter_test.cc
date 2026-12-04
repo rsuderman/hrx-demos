@@ -1146,7 +1146,9 @@ TEST_P(OutputEmitterTest, JsonLikeValuesCheckBeginAndNonemptyFrames) {
 void OutputEmitterTest::InklingOriginalMessageFrame(int selected) {
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
-  std::ifstream file(root / "lib/text/inkling2/templates/53a9035f.jinja");
+  std::ifstream file(
+      root /
+      "lib/text/testing/fixtures/chat_templates/inkling2/53a9035f.jinja");
   ASSERT_TRUE(file.good());
   const std::string source((std::istreambuf_iterator<char>(file)), {});
   const std::string response =
@@ -1177,7 +1179,9 @@ TEST_P(OutputEmitterTest, InklingReasoningAndContent) {
 void OutputEmitterTest::InklingNamedJsonCall(int selected) {
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
-  std::ifstream input(root / "lib/text/inkling2/templates/53a9035f.jinja");
+  std::ifstream input(
+      root /
+      "lib/text/testing/fixtures/chat_templates/inkling2/53a9035f.jinja");
   ASSERT_TRUE(input);
   const std::string source((std::istreambuf_iterator<char>(input)), {});
   const std::string prefix =
@@ -2141,7 +2145,8 @@ TEST_P(OutputEmitterTest, StringElseJsonPreservesTheRawJsonFieldQuoteLevel) {
 TEST_P(OutputEmitterTest, ActualLlamaPlainJsonRemainsContentWithoutToolMode) {
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
-  std::ifstream file(root / "lib/text/llama/templates/5816fce1.jinja");
+  std::ifstream file(
+      root / "lib/text/testing/fixtures/chat_templates/llama/5816fce1.jinja");
   ASSERT_TRUE(file.good());
   const std::string source((std::istreambuf_iterator<char>(file)), {});
   TextFormatBindings bindings;
@@ -2306,14 +2311,14 @@ void OutputEmitterTest::ActualTaggedSourcesLowerWithoutProfileConstants(
   for (
       const auto &[path, response] :
       {std::pair<const char *, const char *>{
-           "lib/text/qwen35/templates/7f0e5290.jinja",
+           "lib/text/testing/fixtures/chat_templates/qwen35/7f0e5290.jinja",
            "<tool_call><function=查找-name.点><parameter=空值>\nNone\n</parameter>"
            "<parameter=text>\nNone\n</parameter></function></tool_call>"},
-       {"lib/text/qwen35/templates/c3cf9e34.jinja",
+       {"lib/text/testing/fixtures/chat_templates/qwen35/c3cf9e34.jinja",
         "<tool_call><function=查找-name.点><parameter=lines>\n\nline\n\n</parameter></function></tool_call>"},
-       {"lib/text/compact_chatml/templates/f45005c5.jinja",
+       {"lib/text/testing/fixtures/chat_templates/compact_chatml/f45005c5.jinja",
         "<tool_call><function=查找-name.点><parameter=空值>\nnull\n</parameter></function></tool_call>"},
-       {"lib/text/spark/templates/93d6aa90.jinja",
+       {"lib/text/testing/fixtures/chat_templates/spark/93d6aa90.jinja",
         "<tool_call>查找-name.点<arg_key>空值</arg_key><arg_value>null</arg_value></tool_call>"}}) {
     if (fixture_index++ != selected)
       continue;
@@ -2365,17 +2370,17 @@ void OutputEmitterTest::RemainingLiteralAndJsonSourcesUseActualSelectedChannels(
     const char *prefix = nullptr;
   };
   const Fixture fixtures[] = {
-      {"lib/text/plain_chatml/templates/58c1a1f0.jinja",
+      {"lib/text/testing/fixtures/chat_templates/plain_chatml/58c1a1f0.jinja",
        "<think>literal</think><tool_call>literal</tool_call>", plain_request,
        R"({"content":"<think>literal</think><tool_call>literal</tool_call>","reasoning":"","calls":[]})"},
-      {"lib/text/gemma/templates/7de1c58e.jinja",
+      {"lib/text/testing/fixtures/chat_templates/gemma/7de1c58e.jinja",
        "<think>literal</think><tool_call>literal</tool_call>", plain_request,
        R"({"content":"<think>literal</think><tool_call>literal</tool_call>","reasoning":"","calls":[]})"},
-      {"lib/text/qwen25/templates/cd8e9439.jinja",
+      {"lib/text/testing/fixtures/chat_templates/qwen25/cd8e9439.jinja",
        R"(answer<tool_call>{"name":"查找-name.点","arguments":{"text":"hello"}}</tool_call>)",
        kUnicodeRequest,
        R"({"content":"answer","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"text\":\"hello\"}"}}]})"},
-      {"lib/text/qwen3/templates/5da44855.jinja",
+      {"lib/text/testing/fixtures/chat_templates/qwen3/5da44855.jinja",
        R"(answer<tool_call>{"name":"查找-name.点","arguments":{"text":"hello"}}</tool_call>)",
        kUnicodeRequest,
        R"({"content":"answer","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"text\":\"hello\"}"}}]})",
@@ -2418,7 +2423,8 @@ void OutputEmitterTest::
   int fixture_index = 0;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
-  std::ifstream file(root / "lib/text/qwen3/templates/5da44855.jinja");
+  std::ifstream file(
+      root / "lib/text/testing/fixtures/chat_templates/qwen3/5da44855.jinja");
   ASSERT_TRUE(file.good());
   const std::string source((std::istreambuf_iterator<char>(file)), {});
   std::string request(kUnicodeRequest);
@@ -2451,7 +2457,8 @@ void OutputEmitterTest::
     return;
   // A different actual source opens reasoning in its prompt. A close-only
   // response must still close that already-open frame and expose final text.
-  std::ifstream opened_file(root / "lib/text/spark/templates/93d6aa90.jinja");
+  std::ifstream opened_file(
+      root / "lib/text/testing/fixtures/chat_templates/spark/93d6aa90.jinja");
   ASSERT_TRUE(opened_file.good());
   const std::string opened_source((std::istreambuf_iterator<char>(opened_file)),
                                   {});
@@ -2489,8 +2496,9 @@ void OutputEmitterTest::ActualJsonSourcesPreserveRepeatedCallsAndIncompleteTail(
       R"(<tool_call>{"name":"f","arguments":{"text":"é </tool_call>","nested":{"ok":true},"n":1}}</tool_call>)";
   const std::string record =
       R"({"type":"function","function":{"name":"f","arguments":"{\"text\":\"é </tool_call>\",\"nested\":{\"ok\":true},\"n\":1}"}})";
-  for (const auto *path : {"lib/text/qwen25/templates/cd8e9439.jinja",
-                           "lib/text/qwen3/templates/5da44855.jinja"}) {
+  for (const auto *path :
+       {"lib/text/testing/fixtures/chat_templates/qwen25/cd8e9439.jinja",
+        "lib/text/testing/fixtures/chat_templates/qwen3/5da44855.jinja"}) {
     if (fixture_index++ != selected)
       continue;
     SCOPED_TRACE(path);
@@ -2546,8 +2554,9 @@ void OutputEmitterTest::ActualJsonMalformedCallsNeverPublishPartialResults(
                     Required("TEST_WORKSPACE");
   constexpr std::string_view request =
       R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{}}}}]})";
-  for (const auto *path : {"lib/text/qwen25/templates/cd8e9439.jinja",
-                           "lib/text/qwen3/templates/5da44855.jinja"}) {
+  for (const auto *path :
+       {"lib/text/testing/fixtures/chat_templates/qwen25/cd8e9439.jinja",
+        "lib/text/testing/fixtures/chat_templates/qwen3/5da44855.jinja"}) {
     if (fixture_index++ != selected)
       continue;
     SCOPED_TRACE(path);
@@ -2755,7 +2764,9 @@ void CheckActualXml(std::string_view wire, std::string_view request,
     Setup result;
     const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                       Required("TEST_WORKSPACE");
-    std::ifstream file(root / "lib/text/qwen35/templates/7f0e5290.jinja");
+    std::ifstream file(
+        root /
+        "lib/text/testing/fixtures/chat_templates/qwen35/7f0e5290.jinja");
     if (!file.good()) {
       result.error = "cannot read the Qwen XML fixture";
       return result;
@@ -2854,7 +2865,8 @@ TEST(ActualXmlRequests, ActualXmlInvalidToolsRejected) {
 TEST_P(OutputEmitterTest, ActualXmlMalformedClosureRejected) {
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
-  std::ifstream file(root / "lib/text/qwen35/templates/7f0e5290.jinja");
+  std::ifstream file(
+      root / "lib/text/testing/fixtures/chat_templates/qwen35/7f0e5290.jinja");
   ASSERT_TRUE(file.good());
   const std::string source((std::istreambuf_iterator<char>(file)), {});
   OutputFixture program;

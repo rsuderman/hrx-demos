@@ -96,16 +96,20 @@ public:
     const char *template_path = nullptr;
     switch (selected) {
     case Profile::InlineHistory:
-      template_path = "lib/text/qwen35/templates/7f0e5290.jinja";
+      template_path =
+          "lib/text/testing/fixtures/chat_templates/qwen35/7f0e5290.jinja";
       break;
     case Profile::ExplicitReasoning:
-      template_path = "lib/text/qwen35/templates/c3cf9e34.jinja";
+      template_path =
+          "lib/text/testing/fixtures/chat_templates/qwen35/c3cf9e34.jinja";
       break;
     case Profile::Hermes:
-      template_path = "lib/text/qwen3/templates/5da44855.jinja";
+      template_path =
+          "lib/text/testing/fixtures/chat_templates/qwen3/5da44855.jinja";
       break;
     case Profile::HermesNonThinking:
-      template_path = "lib/text/qwen25/templates/cd8e9439.jinja";
+      template_path =
+          "lib/text/testing/fixtures/chat_templates/qwen25/cd8e9439.jinja";
       break;
     }
     loomc_module_t *m = nullptr;

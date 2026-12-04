@@ -3,6 +3,5 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
-    "templates/70da0d23.jinja",
     "testing/render_cases.json",
 ])

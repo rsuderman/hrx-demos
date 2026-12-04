@@ -6,29 +6,12 @@ load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
-filegroup(
-    name = "format_source_fixtures",
-    testonly = True,
-    srcs = [
-        "//lib/text/inkling2:templates/53a9035f.jinja",
-        "//lib/text/llama:templates/5816fce1.jinja",
-        "//lib/text/qwen35:templates/7f0e5290.jinja",
-        "//lib/text/qwen35:templates/c3cf9e34.jinja",
-        "//lib/text/plain_chatml:templates/58c1a1f0.jinja",
-        "//lib/text/qwen25:templates/cd8e9439.jinja",
-        "//lib/text/qwen3:templates/5da44855.jinja",
-        "//lib/text/gemma:templates/7de1c58e.jinja",
-        "//lib/text/compact_chatml:templates/f45005c5.jinja",
-        "//lib/text/spark:templates/93d6aa90.jinja",
-    ],
-)
-
 cc_test(
     name = "format_analysis_test",
     srcs = ["format_analysis_test.cc"],
     copts = ["-std=c++17"],
     data = [
-        ":format_source_fixtures",
+        "//lib/text/testing/fixtures:chat_templates",
         "//lib/text/common:strings.loom",
         "//lib/text/common:json.loom",
         "//lib/text/common:jinja.loom",

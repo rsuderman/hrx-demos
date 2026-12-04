@@ -62,14 +62,17 @@ constexpr const char *kPlain =
     "{{ '<turn>assistant:' }}{% endif %}";
 
 std::string OriginalSpark() {
-  std::ifstream stream(Root() / "lib/text/spark/templates/93d6aa90.jinja");
+  std::ifstream stream(
+      Root() / "lib/text/testing/fixtures/chat_templates/spark/93d6aa90.jinja");
   EXPECT_TRUE(stream);
   return std::string(std::istreambuf_iterator<char>(stream), {});
 }
 
 TEST(TemplateAnalysisTest,
      NumericEffortMapKeepsNativeOptionsAndRawInputsDistinct) {
-  std::ifstream stream(Root() / "lib/text/inkling2/templates/53a9035f.jinja");
+  std::ifstream stream(
+      Root() /
+      "lib/text/testing/fixtures/chat_templates/inkling2/53a9035f.jinja");
   ASSERT_TRUE(stream);
   const std::string source((std::istreambuf_iterator<char>(stream)), {});
   {
@@ -241,7 +244,8 @@ TEST(TemplateAnalysisTest, SharedSourceKeepsModesFreshAndProductsOwned) {
 }
 
 TEST(TemplateAnalysisTest, NoEffortDiscoveryStillBuildsUserWithoutNativeSetup) {
-  std::ifstream stream(Root() / "lib/text/qwen3/templates/5da44855.jinja");
+  std::ifstream stream(
+      Root() / "lib/text/testing/fixtures/chat_templates/qwen3/5da44855.jinja");
   ASSERT_TRUE(stream);
   const std::string reasoning_source(std::istreambuf_iterator<char>(stream),
                                      {});
@@ -661,7 +665,8 @@ TEST(TemplateAnalysisTest, UnsupportedSourceNeverPublishesPartialAnalysis) {
 }
 
 TEST(TemplateAnalysisTest, ColdReasoningTracksSourceDefaultsAndLiteralDomains) {
-  const char *path = "lib/text/spark/templates/93d6aa90.jinja";
+  const char *path =
+      "lib/text/testing/fixtures/chat_templates/spark/93d6aa90.jinja";
   std::ifstream stream(Root() / path);
   ASSERT_TRUE(stream);
   const std::string original((std::istreambuf_iterator<char>(stream)), {});
@@ -907,7 +912,8 @@ TEST(TemplateAnalysisTest, EquivalentTurnRecipesKeepEveryFormatRoute) {
 }
 
 TEST(TemplateAnalysisTest, PlainCurrentSourceUsesExactNativeRecipe) {
-  const char *path = "lib/text/plain_chatml/templates/58c1a1f0.jinja";
+  const char *path =
+      "lib/text/testing/fixtures/chat_templates/plain_chatml/58c1a1f0.jinja";
   std::ifstream stream(Root() / path);
   ASSERT_TRUE(stream);
   const std::string source((std::istreambuf_iterator<char>(stream)), {});
@@ -1336,31 +1342,34 @@ struct SourceCase {
 };
 
 const SourceCase kCurrentSources[] = {
-    {"Llama", "lib/text/llama/templates/5816fce1.jinja", TextToolKind::None, 0,
-     false, 0, 0, "<|start_header_id|>assistant<|end_header_id|>\n\n",
+    {"Llama", "lib/text/testing/fixtures/chat_templates/llama/5816fce1.jinja",
+     TextToolKind::None, 0, false, 0, 0,
+     "<|start_header_id|>assistant<|end_header_id|>\n\n",
      "<|start_header_id|>assistant<|end_header_id|>\n\n", "<|eot_id|>", true},
-    {"Qwen08", "lib/text/qwen35/templates/7f0e5290.jinja",
+    {"Qwen08", "lib/text/testing/fixtures/chat_templates/qwen35/7f0e5290.jinja",
      TextToolKind::TaggedNamed, 0, true, 0, 0, "<|im_start|>assistant\n",
      "<|im_start|>assistant\n<think>\n\n</think>\n\n", "<|im_end|>\n"},
-    {"Qwen27", "lib/text/qwen35/templates/c3cf9e34.jinja",
+    {"Qwen27", "lib/text/testing/fixtures/chat_templates/qwen35/c3cf9e34.jinja",
      TextToolKind::TaggedNamed, 1, true, 44, 5, "<|im_start|>assistant\n",
      "<|im_start|>assistant\n<think>\n", "<|im_end|>\n"},
-    {"Plain", "lib/text/plain_chatml/templates/58c1a1f0.jinja",
+    {"Plain",
+     "lib/text/testing/fixtures/chat_templates/plain_chatml/58c1a1f0.jinja",
      TextToolKind::None, 0, false, 0, 0, "<|im_start|>assistant\n",
      "<|im_start|>assistant\n", "<|im_end|>\n"},
-    {"Qwen25", "lib/text/qwen25/templates/cd8e9439.jinja",
+    {"Qwen25", "lib/text/testing/fixtures/chat_templates/qwen25/cd8e9439.jinja",
      TextToolKind::JsonEnvelope, 0, false, 0, 0, "<|im_start|>assistant",
      "<|im_start|>assistant\n", "<|im_end|>\n"},
-    {"Qwen3", "lib/text/qwen3/templates/5da44855.jinja",
+    {"Qwen3", "lib/text/testing/fixtures/chat_templates/qwen3/5da44855.jinja",
      TextToolKind::JsonEnvelope, 2, true, 0, 0, "<|im_start|>assistant\n",
      "<|im_start|>assistant\n", "<|im_end|>\n"},
-    {"Gemma", "lib/text/gemma/templates/7de1c58e.jinja", TextToolKind::None, 0,
-     false, 0, 0, "<start_of_turn>model\n", "<start_of_turn>model\n",
-     "<end_of_turn>\n"},
-    {"Compact", "lib/text/compact_chatml/templates/f45005c5.jinja",
+    {"Gemma", "lib/text/testing/fixtures/chat_templates/gemma/7de1c58e.jinja",
+     TextToolKind::None, 0, false, 0, 0, "<start_of_turn>model\n",
+     "<start_of_turn>model\n", "<end_of_turn>\n"},
+    {"Compact",
+     "lib/text/testing/fixtures/chat_templates/compact_chatml/f45005c5.jinja",
      TextToolKind::TaggedNamed, 1, true, 0, 0, "<|im_start|>assistant\n",
      "<|im_start|>assistant\n<think>", "<|im_end|>\n"},
-    {"Spark", "lib/text/spark/templates/93d6aa90.jinja",
+    {"Spark", "lib/text/testing/fixtures/chat_templates/spark/93d6aa90.jinja",
      TextToolKind::TaggedKeyValue, 1, true, 20, 4,
      "<｜start▁of▁sentence｜><|Bot|>", "<｜start▁of▁sentence｜><|Bot|><think>",
      "<｜end▁of▁sentence｜>"},
@@ -1629,8 +1638,9 @@ TEST(TemplateAnalysisTest, PlainAndSparkRenderAndSelectInBothFormats) {
   globals.strings["eos_token"] = "<probe-eos>";
   constexpr std::string_view environment =
       R"({"bos_token":"<probe-bos>","eos_token":"<probe-eos>","messages":[{"role":"user","content":"Hello"}],"tools":[],"add_generation_prompt":true})";
-  for (const auto *path : {"lib/text/plain_chatml/templates/58c1a1f0.jinja",
-                           "lib/text/spark/templates/93d6aa90.jinja"}) {
+  for (const auto *path :
+       {"lib/text/testing/fixtures/chat_templates/plain_chatml/58c1a1f0.jinja",
+        "lib/text/testing/fixtures/chat_templates/spark/93d6aa90.jinja"}) {
     SCOPED_TRACE(path);
     std::ifstream stream(Root() / path);
     ASSERT_TRUE(stream);

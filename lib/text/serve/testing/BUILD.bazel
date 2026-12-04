@@ -14,7 +14,7 @@ cc_test(
     ],
     copts = ["-std=c++17"],
     data = [
-        "//lib/text/analysis/testing:format_source_fixtures",
+        "//lib/text/testing/fixtures:chat_templates",
         "//lib/text/common:jinja.loom",
         "//lib/text/common:unicode_case_data.loom",
         "//lib/text/common:unicode_case.loom",
@@ -56,7 +56,7 @@ cc_test(
     ],
     copts = ["-std=c++17"],
     data = [
-        "//lib/text/analysis/testing:format_source_fixtures",
+        "//lib/text/testing/fixtures:chat_templates",
         "//lib/serving:greedy.loom",
         "//lib/serving:request_check.loom",
         "//lib/text/common:identity.loom",
@@ -109,7 +109,7 @@ cc_test(
     srcs = ["input_environment_test.cc"],
     copts = ["-std=c++17"],
     data = [
-        "//lib/text/inkling2:templates/53a9035f.jinja",
+        "//lib/text/testing/fixtures:chat_templates",
         "//lib/text/common:jinja.loom",
         "//lib/text/common:unicode_case_data.loom",
         "//lib/text/common:unicode_case.loom",
@@ -141,7 +141,7 @@ cc_test(
     srcs = ["template_analysis_test.cc"],
     copts = ["-std=c++17"],
     data = [
-        "//lib/text/analysis/testing:format_source_fixtures",
+        "//lib/text/testing/fixtures:chat_templates",
         "//lib/text/common:jinja.loom",
         "//lib/text/common:unicode_case_data.loom",
         "//lib/text/common:unicode_case.loom",

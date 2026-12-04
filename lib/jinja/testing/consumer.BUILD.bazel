@@ -19,8 +19,7 @@ cc_test(
         "//lib/text/common:jinja_float.loom",
         "//lib/text/common:jinja_numeric.loom",
         "//lib/text/common:unicode_collections.loom",
-        "//lib/text/qwen35:templates/c3cf9e34.jinja",
-        "//lib/text/spark:templates/93d6aa90.jinja",
+        "//lib/text/testing/fixtures:chat_templates",
     ],
     linkstatic = True,
     deps = [

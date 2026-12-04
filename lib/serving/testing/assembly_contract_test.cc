@@ -135,9 +135,10 @@ protected:
       SelectGemma();
       return;
     }
-    const char *templates[] = {"lib/text/llama/templates/5816fce1.jinja",
-                               "lib/text/qwen35/templates/7f0e5290.jinja",
-                               "lib/text/qwen35/templates/c3cf9e34.jinja"};
+    const char *templates[] = {
+        "lib/text/testing/fixtures/chat_templates/llama/5816fce1.jinja",
+        "lib/text/testing/fixtures/chat_templates/qwen35/7f0e5290.jinja",
+        "lib/text/testing/fixtures/chat_templates/qwen35/c3cf9e34.jinja"};
     std::string error;
     hrx::text::analysis::TextFormatBindings globals;
     if (revision == 0)

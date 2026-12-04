@@ -22,5 +22,3 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
-
-exports_files(["templates/5816fce1.jinja"])

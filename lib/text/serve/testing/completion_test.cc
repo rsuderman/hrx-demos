@@ -1243,9 +1243,10 @@ TEST_F(CompletionTest, EmptyFutureRangeKeepsForElseAndHistoricalScans) {
 
 TEST_F(CompletionTest,
        CompactOriginalUsesCanonicalReasonAndHistoricalPrecedence) {
-  const auto path = std::filesystem::path(Required("TEST_SRCDIR")) /
-                    Required("TEST_WORKSPACE") /
-                    "lib/text/compact_chatml/templates/f45005c5.jinja";
+  const auto path =
+      std::filesystem::path(Required("TEST_SRCDIR")) /
+      Required("TEST_WORKSPACE") /
+      "lib/text/testing/fixtures/chat_templates/compact_chatml/f45005c5.jinja";
   std::ifstream input(path);
   ASSERT_TRUE(input);
   const std::string source(std::istreambuf_iterator<char>(input), {});

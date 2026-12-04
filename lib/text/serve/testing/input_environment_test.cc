@@ -721,7 +721,9 @@ TEST_F(InputEnvironmentTest, AdaptationKeepsNeededCaptureAndItsErrors) {
 TEST_F(InputEnvironmentTest, OriginalInklingArgumentsReplayThroughAdapter) {
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
-  std::ifstream file(root / "lib/text/inkling2/templates/53a9035f.jinja");
+  std::ifstream file(
+      root /
+      "lib/text/testing/fixtures/chat_templates/inkling2/53a9035f.jinja");
   ASSERT_TRUE(file.is_open());
   const std::string source((std::istreambuf_iterator<char>(file)), {});
   TextFormatAnalysis analysis;

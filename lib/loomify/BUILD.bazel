@@ -544,19 +544,6 @@ iree_cc_library(
     ],
 )
 
-# Original templates remain independent test inputs.
-_CHAT_TEMPLATE_FILES = [
-    "//lib/text/llama:templates/5816fce1.jinja",
-    "//lib/text/qwen35:templates/7f0e5290.jinja",
-    "//lib/text/qwen35:templates/c3cf9e34.jinja",
-    "//lib/text/gemma:templates/7de1c58e.jinja",
-    "//lib/text/qwen3:templates/5da44855.jinja",
-    "//lib/text/qwen25:templates/cd8e9439.jinja",
-    "//lib/text/plain_chatml:templates/58c1a1f0.jinja",
-    "//lib/text/compact_chatml:templates/f45005c5.jinja",
-    "//lib/text/spark:templates/93d6aa90.jinja",
-]
-
 iree_cc_library(
     name = "chat_policy",
     srcs = [
@@ -584,7 +571,7 @@ cc_test(
     size = "medium",
     srcs = ["//lib/loomify/testing:chat_policy_test.cc"],
     copts = _CXXOPTS,
-    data = _CHAT_TEMPLATE_FILES,
+    data = ["//lib/text/testing/fixtures:chat_templates"],
     linkstatic = True,
     deps = [
         ":chat_policy",

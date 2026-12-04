@@ -1,0 +1,11 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+
+package(default_visibility = ["//visibility:private"])
+
+filegroup(
+    name = "chat_templates",
+    testonly = True,
+    srcs = glob(["chat_templates/*/*.jinja"]),
+    visibility = ["//visibility:public"],
+)

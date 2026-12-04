@@ -24,7 +24,6 @@ filegroup(
 )
 
 exports_files([
-    "templates/5da44855.jinja",
     "testing/render_cases.json",
 ])
 
