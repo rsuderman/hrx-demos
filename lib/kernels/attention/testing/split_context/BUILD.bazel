@@ -543,18 +543,26 @@ genrule(
     "bc",
 ]]
 
-genrule(
-    name = "decode_state_fixtures",
-    srcs = ["fixtures.py"],
-    outs = ["decode_state_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --decode-state",
-)
-
-[loom_merge(
-    name = "decode_state_module_" + form,
+[genrule(
+    name = prefix + "decode_state_fixtures",
     testonly = True,
     srcs = [
-        ":decode_state_fixtures",
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + "decode_state_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --decode-state" + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_merge(
+    name = prefix + "decode_state_module_" + form,
+    testonly = True,
+    srcs = [
+        ":" + prefix + "decode_state_fixtures",
         "//lib/kernels/attention:decode_state_h128.loom",
         "//lib/kernels/attention:split_context_h128.loom",
         "//lib/kernels/decoder:implementation_sources",
@@ -562,19 +570,26 @@ genrule(
     ],
     declarations = "//lib/serving:model_config.loom",
     output_format = form,
-) for form in [
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+] for form in [
     "text",
     "bc",
 ]]
 
 [loom_test(
-    name = "decode_state_" + form + "_test",
+    name = prefix + "decode_state_" + form + "_test",
     size = "medium",
-    srcs = [":decode_state_module_" + form],
+    srcs = [":" + ("gpu_" if not prefix else prefix) + "decode_state_module_" + form],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     tags = ["manual"] if form == "text" else [],
-) for form in [
+) for prefix in [
+    "",
+    "setup_bridge_",
+] for form in [
     "text",
     "bc",
 ]]

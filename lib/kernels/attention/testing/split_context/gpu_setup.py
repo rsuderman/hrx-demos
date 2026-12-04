@@ -317,14 +317,14 @@ def owner_shapes(case):
     return [
         ("eowner", 12, "i32", "-77"),
         ("mowner", case["maps"] + 2, "i32", "-77"),
-        ("qowner", case["width"] + 2, "f32", "nan"),
+        ("qowner", case["query_size"] + 2, "f32", "nan"),
         ("wowner", case["worksize"] + 2, "f32", "nan"),
         ("owner", case["outsize"] + 2, "f32", "-991.0"),
         ("setup_flag_owner", case["chunks"] + 2, "i32", "-77"),
     ]
 
 
-def small_kernel(qh, query_symbol):
+def small_kernel(qh, query_symbol, query_offset=0):
     width = qh * 128
     # Sizes, count/base and map geometry are runtime launch inputs, shared by cases.
     sizes = "%ms:index,%ws:index,%os:index,%fs:index,%count:i32,%position:i32,%unused:i32,%pages:index,%blocks:index,%query_words:index"
@@ -396,10 +396,30 @@ def small_kernel(qh, query_symbol):
         "owner": "%value = scalar.bitcast %out_poison : f32 to i32\n",
         "setup_flag_owner": "%value = scalar.constant -77 : i32\n",
     }
+    if query_offset:
+        # The view handed to the subject begins after the owner guard. Raw
+        # decode-state adds its own nonzero byte origin inside that view.
+        # Keep a fixed copy range and select poison for no-work queries: a
+        # zero-length range here stalls pinned branch-fact canonicalization.
+        bodies["qowner"] = (
+            bodies["qowner"]
+            .replace(
+                "%end = index.add %query_words,%one : index\n%ge = index.cmp uge,%i,%one : index",
+                f"%query_start = index.constant {query_offset+1} : index\n%query_width = index.constant {width} : index\n%end = index.add %query_width,%query_start : index\n%ge = index.cmp uge,%i,%query_start : index",
+            )
+            .replace(
+                "%raw = index.sub %i,%one : index",
+                "%raw = index.sub %i,%query_start : index",
+            )
+            .replace(
+                "scf.yield %v : i32",
+                "%enabled = index.cmp ne,%query_words,%zero : index\n%chosen = scf.select %enabled,%v,%nan : i32\nscf.yield %chosen : i32",
+            )
+        )
     for name, size in [
         ("eowner", "12"),
         ("mowner", "%ms"),
-        ("qowner", str(width + 2)),
+        ("qowner", str(width + query_offset + 2)),
         ("wowner", "%ws"),
         ("owner", "%os"),
         ("setup_flag_owner", "%fs"),
@@ -415,6 +435,8 @@ def small_kernel(qh, query_symbol):
         )
         shape = size if not size.startswith("%") else "[" + size + "]"
         text += f"    %view = buffer.view %{name}[%origin] : buffer -> view<{shape}xi32>\n    view.store %value,%view[%i] : i32,view<{shape}xi32>\n  }}\n"
+    if query_offset:
+        text = text.replace(f"small_q{qh}", f"small_q{qh}_offset{query_offset}")
     return text + "  kernel.return\n}\n"
 
 
@@ -489,9 +511,11 @@ def migrate(text, cases, key, value, bridge=False):
                 )
             )
             extra.append(cache_kernels(kh, h))
-        if qh not in queries:
-            queries.add(qh)
-            extra.append(small_kernel(qh, n + ".query"))
+        query_offset = case["query_offset"]
+        query_geometry = (qh, query_offset)
+        if query_geometry not in queries:
+            queries.add(query_geometry)
+            extra.append(small_kernel(qh, n + ".query", query_offset))
         init = definitions[("func.def", n + ".init")]
         metadata = init.replace(f"@{n}.init", f"@{n}.gpu_metadata", 1).replace(
             ",%cache:buffer", ""
@@ -513,8 +537,12 @@ def migrate(text, cases, key, value, bridge=False):
                     "context_kh4",
                     "context_parity_gqa6_tail",
                     "context_small128_pool",
+                    "context_state_one",
+                    "context_state_dirty",
+                    "context_state_two33",
+                    "context_state_negative_count",
                 }
-                or arm != "selected"
+                or arm != ("state" if query_offset else "selected")
             ):
                 continue
             command = definitions[("command.def", n + "." + arm)]
@@ -593,13 +621,16 @@ def migrate(text, cases, key, value, bridge=False):
                     else 0
                 ),
             }
-            small["max"] = max(12, case["width"] + 2, *small.values())
+            small["max"] = max(12, case["query_size"] + 2, *small.values())
             setup += "".join(
                 f"  %setup_{role} = index.constant {v} : index\n"
                 for role, v in small.items()
             )
             setup += f"  %setup_count = scalar.constant {case['count']} : i32\n  %setup_position = scalar.constant {case['position']} : i32\n  %setup_unused = scalar.constant {2047 if n=='context_parity_gqa3_legacy_short' else 0} : i32\n"
-            setup += f"  kernel.launch @fixture.context_gpu.small_q{qh}[%setup_max](%setup_max,%setup_ms,%setup_ws,%setup_os,%setup_fs,%setup_count,%setup_position,%setup_unused,%setup_pages,%setup_blocks,%setup_query_words,{owners}) : [index](index,index,index,index,index,i32,i32,i32,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer)\n"
+            small_symbol = f"small_q{qh}" + (
+                f"_offset{query_offset}" if query_offset else ""
+            )
+            setup += f"  kernel.launch @fixture.context_gpu.{small_symbol}[%setup_max](%setup_max,%setup_ms,%setup_ws,%setup_os,%setup_fs,%setup_count,%setup_position,%setup_unused,%setup_pages,%setup_blocks,%setup_query_words,{owners}) : [index](index,index,index,index,index,i32,i32,i32,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer)\n"
             cache_args = ",".join(
                 "%setup_" + role
                 for role in ["size", "physical", "pool", "blocks", "inverse", "length"]

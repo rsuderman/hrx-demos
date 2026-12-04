@@ -382,8 +382,7 @@ def fixtures(
     decode_state = decode_state or generalized
     gpu_cases = []
     if gpu_init and (
-        decode_state
-        or generalized
+        generalized
         or region
         or adapters
         or projection
@@ -396,7 +395,9 @@ def fixtures(
         or gate_callers
         or llama_adapters
     ):
-        raise ValueError("GPU setup is currently qualified for context fixtures only")
+        raise ValueError(
+            "GPU setup is currently qualified for context and raw decode-state fixtures only"
+        )
     emitted_cache_tiles = set()
     lines = [
         "// Generated independent F64 anchors.\n",
@@ -1239,6 +1240,8 @@ kernel.def @{n}.snapshot() {{
                     initial_length=initial_length,
                     maps=maps,
                     width=width,
+                    query_size=query_size,
+                    query_offset=(3 if decode_state and not region else 0),
                     worksize=worksize,
                     outsize=outsize,
                     arms=tuple(arms),
@@ -1624,6 +1627,10 @@ kernel.def @{n}.snapshot() {{
                 for line in result.split("\n")
                 if not any(f"%words[{i}]" in line for i in (2, 3, 4))
             )
+        if gpu_init:
+            from gpu_setup import migrate
+
+            return migrate(result, gpu_cases, key, common_value, bridge=setup_bridge)
         return result
     lines.append("""
 kernel.def @context.selector_probe() {
