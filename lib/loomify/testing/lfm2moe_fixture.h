@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cstdlib>
 namespace hrx::loomify_gguf::testing {
-inline model::GgufCatalog Lfm2MoeCatalog() {
+inline model::GgufCatalog Lfm2MoeCatalog(uint64_t leading_dense_layers = 2) {
   model::GgufCatalog c;
   c.architecture = "lfm2moe";
   c.name = "LFM2.5MoE constructed fixture";
@@ -21,7 +21,7 @@ inline model::GgufCatalog Lfm2MoeCatalog() {
            {"expert_count", 64},
            {"expert_used_count", 4},
            {"expert_feed_forward_length", 1536},
-           {"leading_dense_block_count", 2},
+           {"leading_dense_block_count", leading_dense_layers},
            {"expert_gating_func", 2}})
     c.metadata.push_back({std::string("lfm2moe.") + v.first, 4, v.second});
   c.metadata.push_back({"lfm2moe.attention.layer_norm_rms_epsilon", 6,
@@ -55,7 +55,7 @@ inline model::GgufCatalog Lfm2MoeCatalog() {
     const auto p = "blk." + std::to_string(i) + ".";
     tensor(p + "attn_norm.weight", 0, 2048);
     tensor(p + "ffn_norm.weight", 0, 2048);
-    if (i < 2) {
+    if (static_cast<uint64_t>(i) < leading_dense_layers) {
       tensor(p + "ffn_gate.weight", 12, 2048, 11776);
       tensor(p + "ffn_up.weight", 12, 2048, 11776);
       tensor(p + "ffn_down.weight", 14, 11776, 2048);

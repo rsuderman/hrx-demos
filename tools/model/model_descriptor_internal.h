@@ -192,10 +192,10 @@ void RejectHeadNorms(const Loader &, std::string_view architecture);
 const char *HeadNormTensorSuffix(std::string_view role);
 const char *OrdinaryTensorSuffix(std::string_view role, bool is_layer);
 const char *DecoderTensorSuffix(std::string_view role, bool is_layer,
-                                DecoderAttention,
+                                AttentionSpec,
                                 const ArchitectureSpec * = nullptr);
 void BindDecoderAttentionLayers(const Loader &, ModelDescriptor &,
-                                DecoderAttention,
+                                AttentionSpec,
                                 const ArchitectureSpec * = nullptr);
 void ReadArchitecture(const Loader &, ModelDescriptor &,
                       const ArchitectureSpec &,

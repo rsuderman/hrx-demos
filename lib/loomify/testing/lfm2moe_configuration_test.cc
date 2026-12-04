@@ -125,6 +125,33 @@ TEST(Lfm2MoeFacts, ActualFullHeader) {
   EXPECT_EQ(c.file_size, 14526259296u);
   Check(c);
 }
+TEST(Lfm2MoeConfiguration, AcceptsAlternateLeadingDenseCount) {
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(
+      model::LoadModelDescriptor(testing::Lfm2MoeCatalog(1), &m, &error))
+      << error;
+  ASSERT_TRUE(m.routed_experts);
+  EXPECT_EQ(m.routed_experts->leading_dense_layers, 1u);
+  ConfigurationFacts facts;
+  ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, 1024}, &facts, &error))
+      << error;
+  EXPECT_NE(
+      facts.source.find("@loomify.model.leading_dense_layers = 1 : index"),
+      std::string::npos);
+  bool dense_gate = false, expert_gate = false;
+  for (const auto &binding : facts.parameters) {
+    dense_gate |= binding.tensor.name == "blk.0.ffn_gate.weight";
+    expert_gate |= binding.tensor.name == "blk.1.ffn_gate_exps.weight";
+    EXPECT_NE(binding.tensor.name, "blk.1.ffn_gate.weight");
+  }
+  EXPECT_TRUE(dense_gate);
+  EXPECT_TRUE(expert_gate);
+  testing::CheckPlatformMaterialization(testing::Lfm2MoeCatalog(1));
+}
+TEST(Lfm2MoeConfiguration, MaterializesWithoutLeadingDenseLayers) {
+  testing::CheckPlatformMaterialization(testing::Lfm2MoeCatalog(0));
+}
 TEST(Lfm2MoeFacts, RejectsRoleMetadataAndShapeChanges) {
   for (const std::string kind :
        {"missing", "duplicate", "rank", "shape", "router", "bias",

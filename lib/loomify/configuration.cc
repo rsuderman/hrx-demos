@@ -56,7 +56,7 @@ bool DeriveConfiguration(const model::ModelDescriptor &m,
   if (!architecture || !spec)
     return Fail(error, "unsupported model family");
   if (m.low_rank_attention &&
-      spec->attention != model::DecoderAttention::kLowRank)
+      spec->attention.geometry != model::AttentionGeometry::kLowRank)
     return Fail(error,
                 "unsupported low-rank attention for architecture operations");
   if (m.routed_experts && spec->ffn != model::FeedForward::kRouted)

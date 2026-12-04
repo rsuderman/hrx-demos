@@ -76,7 +76,7 @@ inline model::ModelDescriptor Phi3ModelFacts(size_t layers = 2,
   }
   return m;
 }
-inline model::GgufCatalog Phi3Catalog() {
+inline model::GgufCatalog Phi3Catalog(uint64_t original_context = 4096) {
   const auto m = Phi3ModelFacts();
   model::GgufCatalog c;
   c.architecture = m.family;
@@ -92,7 +92,7 @@ inline model::GgufCatalog Phi3Catalog() {
   integer("attention.head_count", 24);
   integer("attention.head_count_kv", 8);
   integer("rope.dimension_count", 96);
-  integer("rope.scaling.original_context_length", 4096);
+  integer("rope.scaling.original_context_length", original_context);
   integer("attention.sliding_window", 262144);
   c.metadata.push_back({"phi3.rope.freq_base", 12, 10000.0});
   c.metadata.push_back({"phi3.attention.layer_norm_rms_epsilon", 12, 1e-5});

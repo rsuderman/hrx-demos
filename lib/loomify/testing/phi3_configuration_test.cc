@@ -182,6 +182,38 @@ TEST(Phi3Configuration, SelectsOriginalFactorsOnceFromConfiguredCapacity) {
     }
   }
 }
+TEST(Phi3Configuration, SelectsFactorsAtAlternateSourceContext) {
+  constexpr uint32_t original_context = 2048;
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(testing::Phi3Catalog(original_context),
+                                         &m, &error))
+      << error;
+  EXPECT_EQ(m.rope.original_context, original_context);
+  for (const auto capacity : {original_context, original_context + 1}) {
+    ConfigurationFacts f;
+    ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, capacity}, &f, &error))
+        << error;
+    const bool use_long = capacity > original_context;
+    EXPECT_NE(f.source.find("@loomify.model.long_rope = " +
+                            std::to_string(use_long) + " : index"),
+              std::string::npos);
+    const std::string selected =
+        use_long ? "rope_factors_long" : "rope_factors_short";
+    const std::string unused =
+        use_long ? "rope_factors_short" : "rope_factors_long";
+    EXPECT_EQ(std::count_if(f.parameters.begin(), f.parameters.end(),
+                            [&](const auto &b) { return b.role == selected; }),
+              1);
+    EXPECT_TRUE(std::none_of(f.parameters.begin(), f.parameters.end(),
+                             [&](const auto &b) { return b.role == unused; }));
+  }
+  model::ModelDescriptor rejected;
+  rejected.family = "prior";
+  EXPECT_FALSE(
+      model::LoadModelDescriptor(testing::Phi3Catalog(0), &rejected, &error));
+  EXPECT_EQ(rejected.family, "prior");
+}
 TEST(Phi3Descriptor, BindsOriginalFusedStorageAndBothSourceFactorVectors) {
   auto c = testing::Phi3Catalog();
   model::ModelDescriptor m;

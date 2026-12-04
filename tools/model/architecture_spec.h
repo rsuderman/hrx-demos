@@ -6,36 +6,56 @@
 #include <optional>
 #include <cstdint>
 namespace hrx::model {
-enum class DecoderAttention {
-  kPlain,
-  kBiased,
-  kHeadNorm,
-  kLowRank,
-  kMixedWidth
+enum class AttentionGeometry { kOrdinary, kLowRank, kMixedWidth };
+struct AttentionSpec {
+  AttentionGeometry geometry = AttentionGeometry::kOrdinary;
+  bool qkv_bias = false;
+  bool head_norm = false;
 };
 enum class DecoderRotary { kPlain, kYarn, kTemperature, kLongRope, kAdjacent };
-enum class DecoderWindow {
+enum class WindowPattern {
   kNone,
   kUniform,
-  kBooleanMap,
-  kBooleanWindow,
-  kPeriodicNoRope,
-  kPeriodicRope,
-  kPeriodicPartial,
-  kIndependentMap,
-  kAlternating
+  kLayerMap,
+  kPeriodic,
+  kAlternating,
+  kRopeEnabled
+};
+struct WindowSchedule {
+  WindowPattern pattern = WindowPattern::kNone;
+  uint32_t period = 0;
+};
+enum class LayerRope {
+  kGlobal,
+  kLocalBase,
+  kLocalWidth,
+  kIndependent,
+  kPartial
+};
+struct RopeSchedule {
+  LayerRope layers = LayerRope::kGlobal;
+  uint32_t disabled_every = 0;
+
+  constexpr bool Enabled(uint64_t layer) const {
+    return disabled_every == 0 || (layer + 1) % disabled_every != 0;
+  }
 };
 enum class AttentionGate { kNone, kPerHead, kPerChannel };
+struct NormSpec {
+  bool sandwich = false;
+  const char *post_suffix = "ffn_norm.weight";
+  const char *post_role = "post_norm";
+  const char *output_suffix = nullptr;
+  // Absent uses source metadata; present is the authored numerical policy.
+  std::optional<double> epsilon;
+};
 struct DecoderLayout {
   const char *qkv_role = nullptr;
   bool fused_ffn = false;
   AttentionGate gate = AttentionGate::kNone;
-  bool sandwich_norm = false;
+  NormSpec norm;
   bool canonical_qkv = false;
-  const char *post_norm_suffix = "ffn_norm.weight";
   bool attention_sink = false, output_bias = false;
-  const char *post_norm_role = "post_norm";
-  const char *output_norm_suffix = nullptr;
 };
 enum class ArithmeticMode {
   kCompatibleQ8,
@@ -48,15 +68,21 @@ struct DecoderOutput {
   ArithmeticMode arithmetic = ArithmeticMode::kCompatibleQ8;
 };
 enum class FeedForward { kDense, kRouted };
-enum class DecoderRouting {
+// GGUF score semantics and the selected physical router are independent.
+enum class RoutingScore { kNone, kSoftmax, kSigmoid, kSelectedLogits };
+enum class RoutingDispatch {
   kNone,
-  kNormalizedSoftmax,
-  kDirectNormalizedSoftmax,
-  kNormalizedSigmoid,
-  kSelectedLogits,
-  kCorrectedSigmoidTop8,
-  kCorrectedSigmoidTop4,
-  kGatedSharedSoftmax
+  kRmsRouted,
+  kDirect,
+  kCorrectedTop8,
+  kCorrectedTop4,
+  kEncoded,
+  kMxfp4,
+  kGatedShared
+};
+struct RoutingSpec {
+  RoutingScore score = RoutingScore::kNone;
+  RoutingDispatch dispatch = RoutingDispatch::kNone;
 };
 
 enum class SourcePublication {
@@ -87,20 +113,20 @@ enum class TextVision { kNone, kSections, kInterleavedSections };
 struct ArchitectureSpec {
   const char *family;
   const char *backbone;
-  DecoderAttention attention;
+  AttentionSpec attention;
   DecoderRotary rotary;
   TextVision vision;
   std::optional<double> default_rope_base;
   SourcePublication publication = SourcePublication::kTextAndTurn;
   uint64_t context_limit = 262144;
   FeedForward ffn = FeedForward::kDense;
-  uint32_t no_rope_interval = 0;
+  RopeSchedule rope_schedule;
   bool tied_output_required = false;
   DecoderLayout layout;
-  DecoderWindow window = DecoderWindow::kNone;
+  WindowSchedule window;
   DecoderGeometry geometry;
   DecoderOutput output;
-  DecoderRouting routing = DecoderRouting::kNone;
+  RoutingSpec routing;
   bool shared_experts = false;
   bool expert_bias = false;
   bool sqrt_embedding = false;
@@ -110,8 +136,6 @@ struct ArchitectureSpec {
   DecoderMixer mixer;
   const char *feed_forward_key = "feed_forward_length";
   bool raw_publication = false;
-  // Absent uses source metadata; present is the authored numerical policy.
-  std::optional<double> normalization_epsilon;
 };
 const ArchitectureSpec *FindArchitectureSpec(std::string_view family);
 } // namespace hrx::model
