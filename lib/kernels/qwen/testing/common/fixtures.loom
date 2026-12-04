@@ -52,33 +52,38 @@ func.def @test.init.proj_12_1_256.body(%channel0: index, %input: buffer, %weight
     %lo_w0 = index.constant 0 : index
     %hi_w0 = index.constant 4 : index
     %byte_w0 = scalar.constant 0 : i8
-    scf.for %i_w0 = [%lo_w0 to %hi_w0 step %one] {
-      view.store %byte_w0, %bytes_w[%i_w0] : i8, view<144xi8>
-    }
+    %fill_begin_w0 = index.constant 0 : offset
+    %fill_count_w0 = index.constant 4 : offset
+    %fill_at_w0 = index.add %o_w, %fill_begin_w0 : offset
+    buffer.fill %byte_w0, %weight[%fill_at_w0], %fill_count_w0 : i8
     %lo_w1 = index.constant 4 : index
     %hi_w1 = index.constant 8 : index
     %byte_w1 = scalar.constant 1 : i8
-    scf.for %i_w1 = [%lo_w1 to %hi_w1 step %one] {
-      view.store %byte_w1, %bytes_w[%i_w1] : i8, view<144xi8>
-    }
+    %fill_begin_w1 = index.constant 4 : offset
+    %fill_count_w1 = index.constant 4 : offset
+    %fill_at_w1 = index.add %o_w, %fill_begin_w1 : offset
+    buffer.fill %byte_w1, %weight[%fill_at_w1], %fill_count_w1 : i8
     %lo_w2 = index.constant 8 : index
     %hi_w2 = index.constant 12 : index
     %byte_w2 = scalar.constant 1 : i8
-    scf.for %i_w2 = [%lo_w2 to %hi_w2 step %one] {
-      view.store %byte_w2, %bytes_w[%i_w2] : i8, view<144xi8>
-    }
+    %fill_begin_w2 = index.constant 8 : offset
+    %fill_count_w2 = index.constant 4 : offset
+    %fill_at_w2 = index.add %o_w, %fill_begin_w2 : offset
+    buffer.fill %byte_w2, %weight[%fill_at_w2], %fill_count_w2 : i8
     %lo_w3 = index.constant 12 : index
     %hi_w3 = index.constant 16 : index
     %byte_w3 = scalar.constant 17 : i8
-    scf.for %i_w3 = [%lo_w3 to %hi_w3 step %one] {
-      view.store %byte_w3, %bytes_w[%i_w3] : i8, view<144xi8>
-    }
+    %fill_begin_w3 = index.constant 12 : offset
+    %fill_count_w3 = index.constant 4 : offset
+    %fill_at_w3 = index.add %o_w, %fill_begin_w3 : offset
+    buffer.fill %byte_w3, %weight[%fill_at_w3], %fill_count_w3 : i8
     %lo_w4 = index.constant 16 : index
     %hi_w4 = index.constant 144 : index
     %byte_w4 = scalar.constant 33 : i8
-    scf.for %i_w4 = [%lo_w4 to %hi_w4 step %one] {
-      view.store %byte_w4, %bytes_w[%i_w4] : i8, view<144xi8>
-    }
+    %fill_begin_w4 = index.constant 16 : offset
+    %fill_count_w4 = index.constant 128 : offset
+    %fill_at_w4 = index.add %o_w, %fill_begin_w4 : offset
+    buffer.fill %byte_w4, %weight[%fill_at_w4], %fill_count_w4 : i8
     %divisor_w = scalar.constant 32.0 : f32
     %cf_i_w = index.cast %channel_factor : index to i32
     %cf_f_w = scalar.uitofp %cf_i_w : i32 to f32
@@ -351,39 +356,45 @@ func.def @test.init.proj_13_1_256.body(%channel0: index, %input: buffer, %weight
     %lo_w0 = index.constant 0 : index
     %hi_w0 = index.constant 4 : index
     %byte_w0 = scalar.constant 0 : i8
-    scf.for %i_w0 = [%lo_w0 to %hi_w0 step %one] {
-      view.store %byte_w0, %bytes_w[%i_w0] : i8, view<176xi8>
-    }
+    %fill_begin_w0 = index.constant 0 : offset
+    %fill_count_w0 = index.constant 4 : offset
+    %fill_at_w0 = index.add %o_w, %fill_begin_w0 : offset
+    buffer.fill %byte_w0, %weight[%fill_at_w0], %fill_count_w0 : i8
     %lo_w1 = index.constant 4 : index
     %hi_w1 = index.constant 8 : index
     %byte_w1 = scalar.constant 1 : i8
-    scf.for %i_w1 = [%lo_w1 to %hi_w1 step %one] {
-      view.store %byte_w1, %bytes_w[%i_w1] : i8, view<176xi8>
-    }
+    %fill_begin_w1 = index.constant 4 : offset
+    %fill_count_w1 = index.constant 4 : offset
+    %fill_at_w1 = index.add %o_w, %fill_begin_w1 : offset
+    buffer.fill %byte_w1, %weight[%fill_at_w1], %fill_count_w1 : i8
     %lo_w2 = index.constant 8 : index
     %hi_w2 = index.constant 12 : index
     %byte_w2 = scalar.constant 1 : i8
-    scf.for %i_w2 = [%lo_w2 to %hi_w2 step %one] {
-      view.store %byte_w2, %bytes_w[%i_w2] : i8, view<176xi8>
-    }
+    %fill_begin_w2 = index.constant 8 : offset
+    %fill_count_w2 = index.constant 4 : offset
+    %fill_at_w2 = index.add %o_w, %fill_begin_w2 : offset
+    buffer.fill %byte_w2, %weight[%fill_at_w2], %fill_count_w2 : i8
     %lo_w3 = index.constant 12 : index
     %hi_w3 = index.constant 16 : index
     %byte_w3 = scalar.constant 17 : i8
-    scf.for %i_w3 = [%lo_w3 to %hi_w3 step %one] {
-      view.store %byte_w3, %bytes_w[%i_w3] : i8, view<176xi8>
-    }
+    %fill_begin_w3 = index.constant 12 : offset
+    %fill_count_w3 = index.constant 4 : offset
+    %fill_at_w3 = index.add %o_w, %fill_begin_w3 : offset
+    buffer.fill %byte_w3, %weight[%fill_at_w3], %fill_count_w3 : i8
     %lo_w4 = index.constant 16 : index
     %hi_w4 = index.constant 48 : index
     %byte_w4 = scalar.constant -86 : i8
-    scf.for %i_w4 = [%lo_w4 to %hi_w4 step %one] {
-      view.store %byte_w4, %bytes_w[%i_w4] : i8, view<176xi8>
-    }
+    %fill_begin_w4 = index.constant 16 : offset
+    %fill_count_w4 = index.constant 32 : offset
+    %fill_at_w4 = index.add %o_w, %fill_begin_w4 : offset
+    buffer.fill %byte_w4, %weight[%fill_at_w4], %fill_count_w4 : i8
     %lo_w5 = index.constant 48 : index
     %hi_w5 = index.constant 176 : index
     %byte_w5 = scalar.constant 33 : i8
-    scf.for %i_w5 = [%lo_w5 to %hi_w5 step %one] {
-      view.store %byte_w5, %bytes_w[%i_w5] : i8, view<176xi8>
-    }
+    %fill_begin_w5 = index.constant 48 : offset
+    %fill_count_w5 = index.constant 128 : offset
+    %fill_at_w5 = index.add %o_w, %fill_begin_w5 : offset
+    buffer.fill %byte_w5, %weight[%fill_at_w5], %fill_count_w5 : i8
     %divisor_w = scalar.constant 32.0 : f32
     %cf_i_w = index.cast %channel_factor : index to i32
     %cf_f_w = scalar.uitofp %cf_i_w : i32 to f32
@@ -656,27 +667,31 @@ func.def @test.init.proj_14_1_256.body(%channel0: index, %input: buffer, %weight
     %lo_w0 = index.constant 0 : index
     %hi_w0 = index.constant 128 : index
     %byte_w0 = scalar.constant 33 : i8
-    scf.for %i_w0 = [%lo_w0 to %hi_w0 step %one] {
-      view.store %byte_w0, %bytes_w[%i_w0] : i8, view<210xi8>
-    }
+    %fill_begin_w0 = index.constant 0 : offset
+    %fill_count_w0 = index.constant 128 : offset
+    %fill_at_w0 = index.add %o_w, %fill_begin_w0 : offset
+    buffer.fill %byte_w0, %weight[%fill_at_w0], %fill_count_w0 : i8
     %lo_w1 = index.constant 128 : index
     %hi_w1 = index.constant 192 : index
     %byte_w1 = scalar.constant -86 : i8
-    scf.for %i_w1 = [%lo_w1 to %hi_w1 step %one] {
-      view.store %byte_w1, %bytes_w[%i_w1] : i8, view<210xi8>
-    }
+    %fill_begin_w1 = index.constant 128 : offset
+    %fill_count_w1 = index.constant 64 : offset
+    %fill_at_w1 = index.add %o_w, %fill_begin_w1 : offset
+    buffer.fill %byte_w1, %weight[%fill_at_w1], %fill_count_w1 : i8
     %lo_w2 = index.constant 192 : index
     %hi_w2 = index.constant 208 : index
     %byte_w2 = scalar.constant -2 : i8
-    scf.for %i_w2 = [%lo_w2 to %hi_w2 step %one] {
-      view.store %byte_w2, %bytes_w[%i_w2] : i8, view<210xi8>
-    }
+    %fill_begin_w2 = index.constant 192 : offset
+    %fill_count_w2 = index.constant 16 : offset
+    %fill_at_w2 = index.add %o_w, %fill_begin_w2 : offset
+    buffer.fill %byte_w2, %weight[%fill_at_w2], %fill_count_w2 : i8
     %lo_w3 = index.constant 208 : index
     %hi_w3 = index.constant 210 : index
     %byte_w3 = scalar.constant 0 : i8
-    scf.for %i_w3 = [%lo_w3 to %hi_w3 step %one] {
-      view.store %byte_w3, %bytes_w[%i_w3] : i8, view<210xi8>
-    }
+    %fill_begin_w3 = index.constant 208 : offset
+    %fill_count_w3 = index.constant 2 : offset
+    %fill_at_w3 = index.add %o_w, %fill_begin_w3 : offset
+    buffer.fill %byte_w3, %weight[%fill_at_w3], %fill_count_w3 : i8
     %divisor_w = scalar.constant 32.0 : f32
     %cf_i_w = index.cast %channel_factor : index to i32
     %cf_f_w = scalar.uitofp %cf_i_w : i32 to f32
@@ -943,33 +958,38 @@ func.def @test.init.proj_12_1_512.body(%channel0: index, %input: buffer, %weight
     %lo_w0 = index.constant 0 : index
     %hi_w0 = index.constant 4 : index
     %byte_w0 = scalar.constant 0 : i8
-    scf.for %i_w0 = [%lo_w0 to %hi_w0 step %one] {
-      view.store %byte_w0, %bytes_w[%i_w0] : i8, view<144xi8>
-    }
+    %fill_begin_w0 = index.constant 0 : offset
+    %fill_count_w0 = index.constant 4 : offset
+    %fill_at_w0 = index.add %o_w, %fill_begin_w0 : offset
+    buffer.fill %byte_w0, %weight[%fill_at_w0], %fill_count_w0 : i8
     %lo_w1 = index.constant 4 : index
     %hi_w1 = index.constant 8 : index
     %byte_w1 = scalar.constant 1 : i8
-    scf.for %i_w1 = [%lo_w1 to %hi_w1 step %one] {
-      view.store %byte_w1, %bytes_w[%i_w1] : i8, view<144xi8>
-    }
+    %fill_begin_w1 = index.constant 4 : offset
+    %fill_count_w1 = index.constant 4 : offset
+    %fill_at_w1 = index.add %o_w, %fill_begin_w1 : offset
+    buffer.fill %byte_w1, %weight[%fill_at_w1], %fill_count_w1 : i8
     %lo_w2 = index.constant 8 : index
     %hi_w2 = index.constant 12 : index
     %byte_w2 = scalar.constant 1 : i8
-    scf.for %i_w2 = [%lo_w2 to %hi_w2 step %one] {
-      view.store %byte_w2, %bytes_w[%i_w2] : i8, view<144xi8>
-    }
+    %fill_begin_w2 = index.constant 8 : offset
+    %fill_count_w2 = index.constant 4 : offset
+    %fill_at_w2 = index.add %o_w, %fill_begin_w2 : offset
+    buffer.fill %byte_w2, %weight[%fill_at_w2], %fill_count_w2 : i8
     %lo_w3 = index.constant 12 : index
     %hi_w3 = index.constant 16 : index
     %byte_w3 = scalar.constant 17 : i8
-    scf.for %i_w3 = [%lo_w3 to %hi_w3 step %one] {
-      view.store %byte_w3, %bytes_w[%i_w3] : i8, view<144xi8>
-    }
+    %fill_begin_w3 = index.constant 12 : offset
+    %fill_count_w3 = index.constant 4 : offset
+    %fill_at_w3 = index.add %o_w, %fill_begin_w3 : offset
+    buffer.fill %byte_w3, %weight[%fill_at_w3], %fill_count_w3 : i8
     %lo_w4 = index.constant 16 : index
     %hi_w4 = index.constant 144 : index
     %byte_w4 = scalar.constant 33 : i8
-    scf.for %i_w4 = [%lo_w4 to %hi_w4 step %one] {
-      view.store %byte_w4, %bytes_w[%i_w4] : i8, view<144xi8>
-    }
+    %fill_begin_w4 = index.constant 16 : offset
+    %fill_count_w4 = index.constant 128 : offset
+    %fill_at_w4 = index.add %o_w, %fill_begin_w4 : offset
+    buffer.fill %byte_w4, %weight[%fill_at_w4], %fill_count_w4 : i8
     %divisor_w = scalar.constant 32.0 : f32
     %cf_i_w = index.cast %channel_factor : index to i32
     %cf_f_w = scalar.uitofp %cf_i_w : i32 to f32
@@ -1386,39 +1406,45 @@ func.def @test.init.proj_13_1_512.body(%channel0: index, %input: buffer, %weight
     %lo_w0 = index.constant 0 : index
     %hi_w0 = index.constant 4 : index
     %byte_w0 = scalar.constant 0 : i8
-    scf.for %i_w0 = [%lo_w0 to %hi_w0 step %one] {
-      view.store %byte_w0, %bytes_w[%i_w0] : i8, view<176xi8>
-    }
+    %fill_begin_w0 = index.constant 0 : offset
+    %fill_count_w0 = index.constant 4 : offset
+    %fill_at_w0 = index.add %o_w, %fill_begin_w0 : offset
+    buffer.fill %byte_w0, %weight[%fill_at_w0], %fill_count_w0 : i8
     %lo_w1 = index.constant 4 : index
     %hi_w1 = index.constant 8 : index
     %byte_w1 = scalar.constant 1 : i8
-    scf.for %i_w1 = [%lo_w1 to %hi_w1 step %one] {
-      view.store %byte_w1, %bytes_w[%i_w1] : i8, view<176xi8>
-    }
+    %fill_begin_w1 = index.constant 4 : offset
+    %fill_count_w1 = index.constant 4 : offset
+    %fill_at_w1 = index.add %o_w, %fill_begin_w1 : offset
+    buffer.fill %byte_w1, %weight[%fill_at_w1], %fill_count_w1 : i8
     %lo_w2 = index.constant 8 : index
     %hi_w2 = index.constant 12 : index
     %byte_w2 = scalar.constant 1 : i8
-    scf.for %i_w2 = [%lo_w2 to %hi_w2 step %one] {
-      view.store %byte_w2, %bytes_w[%i_w2] : i8, view<176xi8>
-    }
+    %fill_begin_w2 = index.constant 8 : offset
+    %fill_count_w2 = index.constant 4 : offset
+    %fill_at_w2 = index.add %o_w, %fill_begin_w2 : offset
+    buffer.fill %byte_w2, %weight[%fill_at_w2], %fill_count_w2 : i8
     %lo_w3 = index.constant 12 : index
     %hi_w3 = index.constant 16 : index
     %byte_w3 = scalar.constant 17 : i8
-    scf.for %i_w3 = [%lo_w3 to %hi_w3 step %one] {
-      view.store %byte_w3, %bytes_w[%i_w3] : i8, view<176xi8>
-    }
+    %fill_begin_w3 = index.constant 12 : offset
+    %fill_count_w3 = index.constant 4 : offset
+    %fill_at_w3 = index.add %o_w, %fill_begin_w3 : offset
+    buffer.fill %byte_w3, %weight[%fill_at_w3], %fill_count_w3 : i8
     %lo_w4 = index.constant 16 : index
     %hi_w4 = index.constant 48 : index
     %byte_w4 = scalar.constant -86 : i8
-    scf.for %i_w4 = [%lo_w4 to %hi_w4 step %one] {
-      view.store %byte_w4, %bytes_w[%i_w4] : i8, view<176xi8>
-    }
+    %fill_begin_w4 = index.constant 16 : offset
+    %fill_count_w4 = index.constant 32 : offset
+    %fill_at_w4 = index.add %o_w, %fill_begin_w4 : offset
+    buffer.fill %byte_w4, %weight[%fill_at_w4], %fill_count_w4 : i8
     %lo_w5 = index.constant 48 : index
     %hi_w5 = index.constant 176 : index
     %byte_w5 = scalar.constant 33 : i8
-    scf.for %i_w5 = [%lo_w5 to %hi_w5 step %one] {
-      view.store %byte_w5, %bytes_w[%i_w5] : i8, view<176xi8>
-    }
+    %fill_begin_w5 = index.constant 48 : offset
+    %fill_count_w5 = index.constant 128 : offset
+    %fill_at_w5 = index.add %o_w, %fill_begin_w5 : offset
+    buffer.fill %byte_w5, %weight[%fill_at_w5], %fill_count_w5 : i8
     %divisor_w = scalar.constant 32.0 : f32
     %cf_i_w = index.cast %channel_factor : index to i32
     %cf_f_w = scalar.uitofp %cf_i_w : i32 to f32
@@ -1835,27 +1861,31 @@ func.def @test.init.proj_14_1_512.body(%channel0: index, %input: buffer, %weight
     %lo_w0 = index.constant 0 : index
     %hi_w0 = index.constant 128 : index
     %byte_w0 = scalar.constant 33 : i8
-    scf.for %i_w0 = [%lo_w0 to %hi_w0 step %one] {
-      view.store %byte_w0, %bytes_w[%i_w0] : i8, view<210xi8>
-    }
+    %fill_begin_w0 = index.constant 0 : offset
+    %fill_count_w0 = index.constant 128 : offset
+    %fill_at_w0 = index.add %o_w, %fill_begin_w0 : offset
+    buffer.fill %byte_w0, %weight[%fill_at_w0], %fill_count_w0 : i8
     %lo_w1 = index.constant 128 : index
     %hi_w1 = index.constant 192 : index
     %byte_w1 = scalar.constant -86 : i8
-    scf.for %i_w1 = [%lo_w1 to %hi_w1 step %one] {
-      view.store %byte_w1, %bytes_w[%i_w1] : i8, view<210xi8>
-    }
+    %fill_begin_w1 = index.constant 128 : offset
+    %fill_count_w1 = index.constant 64 : offset
+    %fill_at_w1 = index.add %o_w, %fill_begin_w1 : offset
+    buffer.fill %byte_w1, %weight[%fill_at_w1], %fill_count_w1 : i8
     %lo_w2 = index.constant 192 : index
     %hi_w2 = index.constant 208 : index
     %byte_w2 = scalar.constant -2 : i8
-    scf.for %i_w2 = [%lo_w2 to %hi_w2 step %one] {
-      view.store %byte_w2, %bytes_w[%i_w2] : i8, view<210xi8>
-    }
+    %fill_begin_w2 = index.constant 192 : offset
+    %fill_count_w2 = index.constant 16 : offset
+    %fill_at_w2 = index.add %o_w, %fill_begin_w2 : offset
+    buffer.fill %byte_w2, %weight[%fill_at_w2], %fill_count_w2 : i8
     %lo_w3 = index.constant 208 : index
     %hi_w3 = index.constant 210 : index
     %byte_w3 = scalar.constant 0 : i8
-    scf.for %i_w3 = [%lo_w3 to %hi_w3 step %one] {
-      view.store %byte_w3, %bytes_w[%i_w3] : i8, view<210xi8>
-    }
+    %fill_begin_w3 = index.constant 208 : offset
+    %fill_count_w3 = index.constant 2 : offset
+    %fill_at_w3 = index.add %o_w, %fill_begin_w3 : offset
+    buffer.fill %byte_w3, %weight[%fill_at_w3], %fill_count_w3 : i8
     %divisor_w = scalar.constant 32.0 : f32
     %cf_i_w = index.cast %channel_factor : index to i32
     %cf_f_w = scalar.uitofp %cf_i_w : i32 to f32
@@ -2266,33 +2296,38 @@ func.def @test.init.proj_12_3_256.body(%channel0: index, %input: buffer, %weight
     %lo_w0 = index.constant 0 : index
     %hi_w0 = index.constant 4 : index
     %byte_w0 = scalar.constant 0 : i8
-    scf.for %i_w0 = [%lo_w0 to %hi_w0 step %one] {
-      view.store %byte_w0, %bytes_w[%i_w0] : i8, view<144xi8>
-    }
+    %fill_begin_w0 = index.constant 0 : offset
+    %fill_count_w0 = index.constant 4 : offset
+    %fill_at_w0 = index.add %o_w, %fill_begin_w0 : offset
+    buffer.fill %byte_w0, %weight[%fill_at_w0], %fill_count_w0 : i8
     %lo_w1 = index.constant 4 : index
     %hi_w1 = index.constant 8 : index
     %byte_w1 = scalar.constant 1 : i8
-    scf.for %i_w1 = [%lo_w1 to %hi_w1 step %one] {
-      view.store %byte_w1, %bytes_w[%i_w1] : i8, view<144xi8>
-    }
+    %fill_begin_w1 = index.constant 4 : offset
+    %fill_count_w1 = index.constant 4 : offset
+    %fill_at_w1 = index.add %o_w, %fill_begin_w1 : offset
+    buffer.fill %byte_w1, %weight[%fill_at_w1], %fill_count_w1 : i8
     %lo_w2 = index.constant 8 : index
     %hi_w2 = index.constant 12 : index
     %byte_w2 = scalar.constant 1 : i8
-    scf.for %i_w2 = [%lo_w2 to %hi_w2 step %one] {
-      view.store %byte_w2, %bytes_w[%i_w2] : i8, view<144xi8>
-    }
+    %fill_begin_w2 = index.constant 8 : offset
+    %fill_count_w2 = index.constant 4 : offset
+    %fill_at_w2 = index.add %o_w, %fill_begin_w2 : offset
+    buffer.fill %byte_w2, %weight[%fill_at_w2], %fill_count_w2 : i8
     %lo_w3 = index.constant 12 : index
     %hi_w3 = index.constant 16 : index
     %byte_w3 = scalar.constant 17 : i8
-    scf.for %i_w3 = [%lo_w3 to %hi_w3 step %one] {
-      view.store %byte_w3, %bytes_w[%i_w3] : i8, view<144xi8>
-    }
+    %fill_begin_w3 = index.constant 12 : offset
+    %fill_count_w3 = index.constant 4 : offset
+    %fill_at_w3 = index.add %o_w, %fill_begin_w3 : offset
+    buffer.fill %byte_w3, %weight[%fill_at_w3], %fill_count_w3 : i8
     %lo_w4 = index.constant 16 : index
     %hi_w4 = index.constant 144 : index
     %byte_w4 = scalar.constant 33 : i8
-    scf.for %i_w4 = [%lo_w4 to %hi_w4 step %one] {
-      view.store %byte_w4, %bytes_w[%i_w4] : i8, view<144xi8>
-    }
+    %fill_begin_w4 = index.constant 16 : offset
+    %fill_count_w4 = index.constant 128 : offset
+    %fill_at_w4 = index.add %o_w, %fill_begin_w4 : offset
+    buffer.fill %byte_w4, %weight[%fill_at_w4], %fill_count_w4 : i8
     %divisor_w = scalar.constant 32.0 : f32
     %cf_i_w = index.cast %channel_factor : index to i32
     %cf_f_w = scalar.uitofp %cf_i_w : i32 to f32
@@ -2879,39 +2914,45 @@ func.def @test.init.proj_13_3_256.body(%channel0: index, %input: buffer, %weight
     %lo_w0 = index.constant 0 : index
     %hi_w0 = index.constant 4 : index
     %byte_w0 = scalar.constant 0 : i8
-    scf.for %i_w0 = [%lo_w0 to %hi_w0 step %one] {
-      view.store %byte_w0, %bytes_w[%i_w0] : i8, view<176xi8>
-    }
+    %fill_begin_w0 = index.constant 0 : offset
+    %fill_count_w0 = index.constant 4 : offset
+    %fill_at_w0 = index.add %o_w, %fill_begin_w0 : offset
+    buffer.fill %byte_w0, %weight[%fill_at_w0], %fill_count_w0 : i8
     %lo_w1 = index.constant 4 : index
     %hi_w1 = index.constant 8 : index
     %byte_w1 = scalar.constant 1 : i8
-    scf.for %i_w1 = [%lo_w1 to %hi_w1 step %one] {
-      view.store %byte_w1, %bytes_w[%i_w1] : i8, view<176xi8>
-    }
+    %fill_begin_w1 = index.constant 4 : offset
+    %fill_count_w1 = index.constant 4 : offset
+    %fill_at_w1 = index.add %o_w, %fill_begin_w1 : offset
+    buffer.fill %byte_w1, %weight[%fill_at_w1], %fill_count_w1 : i8
     %lo_w2 = index.constant 8 : index
     %hi_w2 = index.constant 12 : index
     %byte_w2 = scalar.constant 1 : i8
-    scf.for %i_w2 = [%lo_w2 to %hi_w2 step %one] {
-      view.store %byte_w2, %bytes_w[%i_w2] : i8, view<176xi8>
-    }
+    %fill_begin_w2 = index.constant 8 : offset
+    %fill_count_w2 = index.constant 4 : offset
+    %fill_at_w2 = index.add %o_w, %fill_begin_w2 : offset
+    buffer.fill %byte_w2, %weight[%fill_at_w2], %fill_count_w2 : i8
     %lo_w3 = index.constant 12 : index
     %hi_w3 = index.constant 16 : index
     %byte_w3 = scalar.constant 17 : i8
-    scf.for %i_w3 = [%lo_w3 to %hi_w3 step %one] {
-      view.store %byte_w3, %bytes_w[%i_w3] : i8, view<176xi8>
-    }
+    %fill_begin_w3 = index.constant 12 : offset
+    %fill_count_w3 = index.constant 4 : offset
+    %fill_at_w3 = index.add %o_w, %fill_begin_w3 : offset
+    buffer.fill %byte_w3, %weight[%fill_at_w3], %fill_count_w3 : i8
     %lo_w4 = index.constant 16 : index
     %hi_w4 = index.constant 48 : index
     %byte_w4 = scalar.constant -86 : i8
-    scf.for %i_w4 = [%lo_w4 to %hi_w4 step %one] {
-      view.store %byte_w4, %bytes_w[%i_w4] : i8, view<176xi8>
-    }
+    %fill_begin_w4 = index.constant 16 : offset
+    %fill_count_w4 = index.constant 32 : offset
+    %fill_at_w4 = index.add %o_w, %fill_begin_w4 : offset
+    buffer.fill %byte_w4, %weight[%fill_at_w4], %fill_count_w4 : i8
     %lo_w5 = index.constant 48 : index
     %hi_w5 = index.constant 176 : index
     %byte_w5 = scalar.constant 33 : i8
-    scf.for %i_w5 = [%lo_w5 to %hi_w5 step %one] {
-      view.store %byte_w5, %bytes_w[%i_w5] : i8, view<176xi8>
-    }
+    %fill_begin_w5 = index.constant 48 : offset
+    %fill_count_w5 = index.constant 128 : offset
+    %fill_at_w5 = index.add %o_w, %fill_begin_w5 : offset
+    buffer.fill %byte_w5, %weight[%fill_at_w5], %fill_count_w5 : i8
     %divisor_w = scalar.constant 32.0 : f32
     %cf_i_w = index.cast %channel_factor : index to i32
     %cf_f_w = scalar.uitofp %cf_i_w : i32 to f32
@@ -3498,27 +3539,31 @@ func.def @test.init.proj_14_3_256.body(%channel0: index, %input: buffer, %weight
     %lo_w0 = index.constant 0 : index
     %hi_w0 = index.constant 128 : index
     %byte_w0 = scalar.constant 33 : i8
-    scf.for %i_w0 = [%lo_w0 to %hi_w0 step %one] {
-      view.store %byte_w0, %bytes_w[%i_w0] : i8, view<210xi8>
-    }
+    %fill_begin_w0 = index.constant 0 : offset
+    %fill_count_w0 = index.constant 128 : offset
+    %fill_at_w0 = index.add %o_w, %fill_begin_w0 : offset
+    buffer.fill %byte_w0, %weight[%fill_at_w0], %fill_count_w0 : i8
     %lo_w1 = index.constant 128 : index
     %hi_w1 = index.constant 192 : index
     %byte_w1 = scalar.constant -86 : i8
-    scf.for %i_w1 = [%lo_w1 to %hi_w1 step %one] {
-      view.store %byte_w1, %bytes_w[%i_w1] : i8, view<210xi8>
-    }
+    %fill_begin_w1 = index.constant 128 : offset
+    %fill_count_w1 = index.constant 64 : offset
+    %fill_at_w1 = index.add %o_w, %fill_begin_w1 : offset
+    buffer.fill %byte_w1, %weight[%fill_at_w1], %fill_count_w1 : i8
     %lo_w2 = index.constant 192 : index
     %hi_w2 = index.constant 208 : index
     %byte_w2 = scalar.constant -2 : i8
-    scf.for %i_w2 = [%lo_w2 to %hi_w2 step %one] {
-      view.store %byte_w2, %bytes_w[%i_w2] : i8, view<210xi8>
-    }
+    %fill_begin_w2 = index.constant 192 : offset
+    %fill_count_w2 = index.constant 16 : offset
+    %fill_at_w2 = index.add %o_w, %fill_begin_w2 : offset
+    buffer.fill %byte_w2, %weight[%fill_at_w2], %fill_count_w2 : i8
     %lo_w3 = index.constant 208 : index
     %hi_w3 = index.constant 210 : index
     %byte_w3 = scalar.constant 0 : i8
-    scf.for %i_w3 = [%lo_w3 to %hi_w3 step %one] {
-      view.store %byte_w3, %bytes_w[%i_w3] : i8, view<210xi8>
-    }
+    %fill_begin_w3 = index.constant 208 : offset
+    %fill_count_w3 = index.constant 2 : offset
+    %fill_at_w3 = index.add %o_w, %fill_begin_w3 : offset
+    buffer.fill %byte_w3, %weight[%fill_at_w3], %fill_count_w3 : i8
     %divisor_w = scalar.constant 32.0 : f32
     %cf_i_w = index.cast %channel_factor : index to i32
     %cf_f_w = scalar.uitofp %cf_i_w : i32 to f32
@@ -4099,33 +4144,38 @@ func.def @test.init.proj_12_3_512.body(%channel0: index, %input: buffer, %weight
     %lo_w0 = index.constant 0 : index
     %hi_w0 = index.constant 4 : index
     %byte_w0 = scalar.constant 0 : i8
-    scf.for %i_w0 = [%lo_w0 to %hi_w0 step %one] {
-      view.store %byte_w0, %bytes_w[%i_w0] : i8, view<144xi8>
-    }
+    %fill_begin_w0 = index.constant 0 : offset
+    %fill_count_w0 = index.constant 4 : offset
+    %fill_at_w0 = index.add %o_w, %fill_begin_w0 : offset
+    buffer.fill %byte_w0, %weight[%fill_at_w0], %fill_count_w0 : i8
     %lo_w1 = index.constant 4 : index
     %hi_w1 = index.constant 8 : index
     %byte_w1 = scalar.constant 1 : i8
-    scf.for %i_w1 = [%lo_w1 to %hi_w1 step %one] {
-      view.store %byte_w1, %bytes_w[%i_w1] : i8, view<144xi8>
-    }
+    %fill_begin_w1 = index.constant 4 : offset
+    %fill_count_w1 = index.constant 4 : offset
+    %fill_at_w1 = index.add %o_w, %fill_begin_w1 : offset
+    buffer.fill %byte_w1, %weight[%fill_at_w1], %fill_count_w1 : i8
     %lo_w2 = index.constant 8 : index
     %hi_w2 = index.constant 12 : index
     %byte_w2 = scalar.constant 1 : i8
-    scf.for %i_w2 = [%lo_w2 to %hi_w2 step %one] {
-      view.store %byte_w2, %bytes_w[%i_w2] : i8, view<144xi8>
-    }
+    %fill_begin_w2 = index.constant 8 : offset
+    %fill_count_w2 = index.constant 4 : offset
+    %fill_at_w2 = index.add %o_w, %fill_begin_w2 : offset
+    buffer.fill %byte_w2, %weight[%fill_at_w2], %fill_count_w2 : i8
     %lo_w3 = index.constant 12 : index
     %hi_w3 = index.constant 16 : index
     %byte_w3 = scalar.constant 17 : i8
-    scf.for %i_w3 = [%lo_w3 to %hi_w3 step %one] {
-      view.store %byte_w3, %bytes_w[%i_w3] : i8, view<144xi8>
-    }
+    %fill_begin_w3 = index.constant 12 : offset
+    %fill_count_w3 = index.constant 4 : offset
+    %fill_at_w3 = index.add %o_w, %fill_begin_w3 : offset
+    buffer.fill %byte_w3, %weight[%fill_at_w3], %fill_count_w3 : i8
     %lo_w4 = index.constant 16 : index
     %hi_w4 = index.constant 144 : index
     %byte_w4 = scalar.constant 33 : i8
-    scf.for %i_w4 = [%lo_w4 to %hi_w4 step %one] {
-      view.store %byte_w4, %bytes_w[%i_w4] : i8, view<144xi8>
-    }
+    %fill_begin_w4 = index.constant 16 : offset
+    %fill_count_w4 = index.constant 128 : offset
+    %fill_at_w4 = index.add %o_w, %fill_begin_w4 : offset
+    buffer.fill %byte_w4, %weight[%fill_at_w4], %fill_count_w4 : i8
     %divisor_w = scalar.constant 32.0 : f32
     %cf_i_w = index.cast %channel_factor : index to i32
     %cf_f_w = scalar.uitofp %cf_i_w : i32 to f32
@@ -5144,39 +5194,45 @@ func.def @test.init.proj_13_3_512.body(%channel0: index, %input: buffer, %weight
     %lo_w0 = index.constant 0 : index
     %hi_w0 = index.constant 4 : index
     %byte_w0 = scalar.constant 0 : i8
-    scf.for %i_w0 = [%lo_w0 to %hi_w0 step %one] {
-      view.store %byte_w0, %bytes_w[%i_w0] : i8, view<176xi8>
-    }
+    %fill_begin_w0 = index.constant 0 : offset
+    %fill_count_w0 = index.constant 4 : offset
+    %fill_at_w0 = index.add %o_w, %fill_begin_w0 : offset
+    buffer.fill %byte_w0, %weight[%fill_at_w0], %fill_count_w0 : i8
     %lo_w1 = index.constant 4 : index
     %hi_w1 = index.constant 8 : index
     %byte_w1 = scalar.constant 1 : i8
-    scf.for %i_w1 = [%lo_w1 to %hi_w1 step %one] {
-      view.store %byte_w1, %bytes_w[%i_w1] : i8, view<176xi8>
-    }
+    %fill_begin_w1 = index.constant 4 : offset
+    %fill_count_w1 = index.constant 4 : offset
+    %fill_at_w1 = index.add %o_w, %fill_begin_w1 : offset
+    buffer.fill %byte_w1, %weight[%fill_at_w1], %fill_count_w1 : i8
     %lo_w2 = index.constant 8 : index
     %hi_w2 = index.constant 12 : index
     %byte_w2 = scalar.constant 1 : i8
-    scf.for %i_w2 = [%lo_w2 to %hi_w2 step %one] {
-      view.store %byte_w2, %bytes_w[%i_w2] : i8, view<176xi8>
-    }
+    %fill_begin_w2 = index.constant 8 : offset
+    %fill_count_w2 = index.constant 4 : offset
+    %fill_at_w2 = index.add %o_w, %fill_begin_w2 : offset
+    buffer.fill %byte_w2, %weight[%fill_at_w2], %fill_count_w2 : i8
     %lo_w3 = index.constant 12 : index
     %hi_w3 = index.constant 16 : index
     %byte_w3 = scalar.constant 17 : i8
-    scf.for %i_w3 = [%lo_w3 to %hi_w3 step %one] {
-      view.store %byte_w3, %bytes_w[%i_w3] : i8, view<176xi8>
-    }
+    %fill_begin_w3 = index.constant 12 : offset
+    %fill_count_w3 = index.constant 4 : offset
+    %fill_at_w3 = index.add %o_w, %fill_begin_w3 : offset
+    buffer.fill %byte_w3, %weight[%fill_at_w3], %fill_count_w3 : i8
     %lo_w4 = index.constant 16 : index
     %hi_w4 = index.constant 48 : index
     %byte_w4 = scalar.constant -86 : i8
-    scf.for %i_w4 = [%lo_w4 to %hi_w4 step %one] {
-      view.store %byte_w4, %bytes_w[%i_w4] : i8, view<176xi8>
-    }
+    %fill_begin_w4 = index.constant 16 : offset
+    %fill_count_w4 = index.constant 32 : offset
+    %fill_at_w4 = index.add %o_w, %fill_begin_w4 : offset
+    buffer.fill %byte_w4, %weight[%fill_at_w4], %fill_count_w4 : i8
     %lo_w5 = index.constant 48 : index
     %hi_w5 = index.constant 176 : index
     %byte_w5 = scalar.constant 33 : i8
-    scf.for %i_w5 = [%lo_w5 to %hi_w5 step %one] {
-      view.store %byte_w5, %bytes_w[%i_w5] : i8, view<176xi8>
-    }
+    %fill_begin_w5 = index.constant 48 : offset
+    %fill_count_w5 = index.constant 128 : offset
+    %fill_at_w5 = index.add %o_w, %fill_begin_w5 : offset
+    buffer.fill %byte_w5, %weight[%fill_at_w5], %fill_count_w5 : i8
     %divisor_w = scalar.constant 32.0 : f32
     %cf_i_w = index.cast %channel_factor : index to i32
     %cf_f_w = scalar.uitofp %cf_i_w : i32 to f32
@@ -6195,27 +6251,31 @@ func.def @test.init.proj_14_3_512.body(%channel0: index, %input: buffer, %weight
     %lo_w0 = index.constant 0 : index
     %hi_w0 = index.constant 128 : index
     %byte_w0 = scalar.constant 33 : i8
-    scf.for %i_w0 = [%lo_w0 to %hi_w0 step %one] {
-      view.store %byte_w0, %bytes_w[%i_w0] : i8, view<210xi8>
-    }
+    %fill_begin_w0 = index.constant 0 : offset
+    %fill_count_w0 = index.constant 128 : offset
+    %fill_at_w0 = index.add %o_w, %fill_begin_w0 : offset
+    buffer.fill %byte_w0, %weight[%fill_at_w0], %fill_count_w0 : i8
     %lo_w1 = index.constant 128 : index
     %hi_w1 = index.constant 192 : index
     %byte_w1 = scalar.constant -86 : i8
-    scf.for %i_w1 = [%lo_w1 to %hi_w1 step %one] {
-      view.store %byte_w1, %bytes_w[%i_w1] : i8, view<210xi8>
-    }
+    %fill_begin_w1 = index.constant 128 : offset
+    %fill_count_w1 = index.constant 64 : offset
+    %fill_at_w1 = index.add %o_w, %fill_begin_w1 : offset
+    buffer.fill %byte_w1, %weight[%fill_at_w1], %fill_count_w1 : i8
     %lo_w2 = index.constant 192 : index
     %hi_w2 = index.constant 208 : index
     %byte_w2 = scalar.constant -2 : i8
-    scf.for %i_w2 = [%lo_w2 to %hi_w2 step %one] {
-      view.store %byte_w2, %bytes_w[%i_w2] : i8, view<210xi8>
-    }
+    %fill_begin_w2 = index.constant 192 : offset
+    %fill_count_w2 = index.constant 16 : offset
+    %fill_at_w2 = index.add %o_w, %fill_begin_w2 : offset
+    buffer.fill %byte_w2, %weight[%fill_at_w2], %fill_count_w2 : i8
     %lo_w3 = index.constant 208 : index
     %hi_w3 = index.constant 210 : index
     %byte_w3 = scalar.constant 0 : i8
-    scf.for %i_w3 = [%lo_w3 to %hi_w3 step %one] {
-      view.store %byte_w3, %bytes_w[%i_w3] : i8, view<210xi8>
-    }
+    %fill_begin_w3 = index.constant 208 : offset
+    %fill_count_w3 = index.constant 2 : offset
+    %fill_at_w3 = index.add %o_w, %fill_begin_w3 : offset
+    buffer.fill %byte_w3, %weight[%fill_at_w3], %fill_count_w3 : i8
     %divisor_w = scalar.constant 32.0 : f32
     %cf_i_w = index.cast %channel_factor : index to i32
     %cf_f_w = scalar.uitofp %cf_i_w : i32 to f32
@@ -7228,33 +7288,38 @@ func.def @test.init.ffn_0_1.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_g0 = index.constant 0 : index
     %hi_g0 = index.constant 4 : index
     %byte_g0 = scalar.constant 0 : i8
-    scf.for %i_g0 = [%lo_g0 to %hi_g0 step %one] {
-      view.store %byte_g0, %bytes_g[%i_g0] : i8, view<144xi8>
-    }
+    %fill_begin_g0 = index.constant 0 : offset
+    %fill_count_g0 = index.constant 4 : offset
+    %fill_at_g0 = index.add %o_g, %fill_begin_g0 : offset
+    buffer.fill %byte_g0, %gate[%fill_at_g0], %fill_count_g0 : i8
     %lo_g1 = index.constant 4 : index
     %hi_g1 = index.constant 8 : index
     %byte_g1 = scalar.constant 1 : i8
-    scf.for %i_g1 = [%lo_g1 to %hi_g1 step %one] {
-      view.store %byte_g1, %bytes_g[%i_g1] : i8, view<144xi8>
-    }
+    %fill_begin_g1 = index.constant 4 : offset
+    %fill_count_g1 = index.constant 4 : offset
+    %fill_at_g1 = index.add %o_g, %fill_begin_g1 : offset
+    buffer.fill %byte_g1, %gate[%fill_at_g1], %fill_count_g1 : i8
     %lo_g2 = index.constant 8 : index
     %hi_g2 = index.constant 12 : index
     %byte_g2 = scalar.constant 0 : i8
-    scf.for %i_g2 = [%lo_g2 to %hi_g2 step %one] {
-      view.store %byte_g2, %bytes_g[%i_g2] : i8, view<144xi8>
-    }
+    %fill_begin_g2 = index.constant 8 : offset
+    %fill_count_g2 = index.constant 4 : offset
+    %fill_at_g2 = index.add %o_g, %fill_begin_g2 : offset
+    buffer.fill %byte_g2, %gate[%fill_at_g2], %fill_count_g2 : i8
     %lo_g3 = index.constant 12 : index
     %hi_g3 = index.constant 16 : index
     %byte_g3 = scalar.constant 1 : i8
-    scf.for %i_g3 = [%lo_g3 to %hi_g3 step %one] {
-      view.store %byte_g3, %bytes_g[%i_g3] : i8, view<144xi8>
-    }
+    %fill_begin_g3 = index.constant 12 : offset
+    %fill_count_g3 = index.constant 4 : offset
+    %fill_at_g3 = index.add %o_g, %fill_begin_g3 : offset
+    buffer.fill %byte_g3, %gate[%fill_at_g3], %fill_count_g3 : i8
     %lo_g4 = index.constant 16 : index
     %hi_g4 = index.constant 144 : index
     %byte_g4 = scalar.constant 17 : i8
-    scf.for %i_g4 = [%lo_g4 to %hi_g4 step %one] {
-      view.store %byte_g4, %bytes_g[%i_g4] : i8, view<144xi8>
-    }
+    %fill_begin_g4 = index.constant 16 : offset
+    %fill_count_g4 = index.constant 128 : offset
+    %fill_at_g4 = index.add %o_g, %fill_begin_g4 : offset
+    buffer.fill %byte_g4, %gate[%fill_at_g4], %fill_count_g4 : i8
     %divisor_g = scalar.constant 4096.0 : f32
     %cf_i_g = index.cast %channel_factor : index to i32
     %cf_f_g = scalar.uitofp %cf_i_g : i32 to f32
@@ -7284,33 +7349,38 @@ func.def @test.init.ffn_0_1.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_u0 = index.constant 0 : index
     %hi_u0 = index.constant 4 : index
     %byte_u0 = scalar.constant 0 : i8
-    scf.for %i_u0 = [%lo_u0 to %hi_u0 step %one] {
-      view.store %byte_u0, %bytes_u[%i_u0] : i8, view<144xi8>
-    }
+    %fill_begin_u0 = index.constant 0 : offset
+    %fill_count_u0 = index.constant 4 : offset
+    %fill_at_u0 = index.add %o_u, %fill_begin_u0 : offset
+    buffer.fill %byte_u0, %up[%fill_at_u0], %fill_count_u0 : i8
     %lo_u1 = index.constant 4 : index
     %hi_u1 = index.constant 8 : index
     %byte_u1 = scalar.constant 1 : i8
-    scf.for %i_u1 = [%lo_u1 to %hi_u1 step %one] {
-      view.store %byte_u1, %bytes_u[%i_u1] : i8, view<144xi8>
-    }
+    %fill_begin_u1 = index.constant 4 : offset
+    %fill_count_u1 = index.constant 4 : offset
+    %fill_at_u1 = index.add %o_u, %fill_begin_u1 : offset
+    buffer.fill %byte_u1, %up[%fill_at_u1], %fill_count_u1 : i8
     %lo_u2 = index.constant 8 : index
     %hi_u2 = index.constant 12 : index
     %byte_u2 = scalar.constant 0 : i8
-    scf.for %i_u2 = [%lo_u2 to %hi_u2 step %one] {
-      view.store %byte_u2, %bytes_u[%i_u2] : i8, view<144xi8>
-    }
+    %fill_begin_u2 = index.constant 8 : offset
+    %fill_count_u2 = index.constant 4 : offset
+    %fill_at_u2 = index.add %o_u, %fill_begin_u2 : offset
+    buffer.fill %byte_u2, %up[%fill_at_u2], %fill_count_u2 : i8
     %lo_u3 = index.constant 12 : index
     %hi_u3 = index.constant 16 : index
     %byte_u3 = scalar.constant 1 : i8
-    scf.for %i_u3 = [%lo_u3 to %hi_u3 step %one] {
-      view.store %byte_u3, %bytes_u[%i_u3] : i8, view<144xi8>
-    }
+    %fill_begin_u3 = index.constant 12 : offset
+    %fill_count_u3 = index.constant 4 : offset
+    %fill_at_u3 = index.add %o_u, %fill_begin_u3 : offset
+    buffer.fill %byte_u3, %up[%fill_at_u3], %fill_count_u3 : i8
     %lo_u4 = index.constant 16 : index
     %hi_u4 = index.constant 144 : index
     %byte_u4 = scalar.constant 17 : i8
-    scf.for %i_u4 = [%lo_u4 to %hi_u4 step %one] {
-      view.store %byte_u4, %bytes_u[%i_u4] : i8, view<144xi8>
-    }
+    %fill_begin_u4 = index.constant 16 : offset
+    %fill_count_u4 = index.constant 128 : offset
+    %fill_at_u4 = index.add %o_u, %fill_begin_u4 : offset
+    buffer.fill %byte_u4, %up[%fill_at_u4], %fill_count_u4 : i8
     %divisor_u = scalar.constant 8192.0 : f32
     %cf_i_u = index.cast %inverse_channel : index to i32
     %cf_f_u = scalar.uitofp %cf_i_u : i32 to f32
@@ -7343,39 +7413,45 @@ func.def @test.init.ffn_0_1.body(%channel0: index, %input: buffer, %gate: buffer
       %lo_d0 = index.constant 0 : index
       %hi_d0 = index.constant 4 : index
       %byte_d0 = scalar.constant 0 : i8
-      scf.for %i_d0 = [%lo_d0 to %hi_d0 step %one] {
-        view.store %byte_d0, %bytes_d[%i_d0] : i8, view<176xi8>
-      }
+      %fill_begin_d0 = index.constant 0 : offset
+      %fill_count_d0 = index.constant 4 : offset
+      %fill_at_d0 = index.add %o_d, %fill_begin_d0 : offset
+      buffer.fill %byte_d0, %down[%fill_at_d0], %fill_count_d0 : i8
       %lo_d1 = index.constant 4 : index
       %hi_d1 = index.constant 8 : index
       %byte_d1 = scalar.constant 1 : i8
-      scf.for %i_d1 = [%lo_d1 to %hi_d1 step %one] {
-        view.store %byte_d1, %bytes_d[%i_d1] : i8, view<176xi8>
-      }
+      %fill_begin_d1 = index.constant 4 : offset
+      %fill_count_d1 = index.constant 4 : offset
+      %fill_at_d1 = index.add %o_d, %fill_begin_d1 : offset
+      buffer.fill %byte_d1, %down[%fill_at_d1], %fill_count_d1 : i8
       %lo_d2 = index.constant 8 : index
       %hi_d2 = index.constant 12 : index
       %byte_d2 = scalar.constant 0 : i8
-      scf.for %i_d2 = [%lo_d2 to %hi_d2 step %one] {
-        view.store %byte_d2, %bytes_d[%i_d2] : i8, view<176xi8>
-      }
+      %fill_begin_d2 = index.constant 8 : offset
+      %fill_count_d2 = index.constant 4 : offset
+      %fill_at_d2 = index.add %o_d, %fill_begin_d2 : offset
+      buffer.fill %byte_d2, %down[%fill_at_d2], %fill_count_d2 : i8
       %lo_d3 = index.constant 12 : index
       %hi_d3 = index.constant 16 : index
       %byte_d3 = scalar.constant 1 : i8
-      scf.for %i_d3 = [%lo_d3 to %hi_d3 step %one] {
-        view.store %byte_d3, %bytes_d[%i_d3] : i8, view<176xi8>
-      }
+      %fill_begin_d3 = index.constant 12 : offset
+      %fill_count_d3 = index.constant 4 : offset
+      %fill_at_d3 = index.add %o_d, %fill_begin_d3 : offset
+      buffer.fill %byte_d3, %down[%fill_at_d3], %fill_count_d3 : i8
       %lo_d4 = index.constant 16 : index
       %hi_d4 = index.constant 48 : index
       %byte_d4 = scalar.constant 0 : i8
-      scf.for %i_d4 = [%lo_d4 to %hi_d4 step %one] {
-        view.store %byte_d4, %bytes_d[%i_d4] : i8, view<176xi8>
-      }
+      %fill_begin_d4 = index.constant 16 : offset
+      %fill_count_d4 = index.constant 32 : offset
+      %fill_at_d4 = index.add %o_d, %fill_begin_d4 : offset
+      buffer.fill %byte_d4, %down[%fill_at_d4], %fill_count_d4 : i8
       %lo_d5 = index.constant 48 : index
       %hi_d5 = index.constant 176 : index
       %byte_d5 = scalar.constant 17 : i8
-      scf.for %i_d5 = [%lo_d5 to %hi_d5 step %one] {
-        view.store %byte_d5, %bytes_d[%i_d5] : i8, view<176xi8>
-      }
+      %fill_begin_d5 = index.constant 48 : offset
+      %fill_count_d5 = index.constant 128 : offset
+      %fill_at_d5 = index.add %o_d, %fill_begin_d5 : offset
+      buffer.fill %byte_d5, %down[%fill_at_d5], %fill_count_d5 : i8
       %divisor_d = scalar.constant 4096.0 : f32
       %cf_i_d = index.cast %channel_factor : index to i32
       %cf_f_d = scalar.uitofp %cf_i_d : i32 to f32
@@ -7566,39 +7642,45 @@ func.def @test.init.ffn_1_1.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_g0 = index.constant 0 : index
     %hi_g0 = index.constant 4 : index
     %byte_g0 = scalar.constant 0 : i8
-    scf.for %i_g0 = [%lo_g0 to %hi_g0 step %one] {
-      view.store %byte_g0, %bytes_g[%i_g0] : i8, view<176xi8>
-    }
+    %fill_begin_g0 = index.constant 0 : offset
+    %fill_count_g0 = index.constant 4 : offset
+    %fill_at_g0 = index.add %o_g, %fill_begin_g0 : offset
+    buffer.fill %byte_g0, %gate[%fill_at_g0], %fill_count_g0 : i8
     %lo_g1 = index.constant 4 : index
     %hi_g1 = index.constant 8 : index
     %byte_g1 = scalar.constant 1 : i8
-    scf.for %i_g1 = [%lo_g1 to %hi_g1 step %one] {
-      view.store %byte_g1, %bytes_g[%i_g1] : i8, view<176xi8>
-    }
+    %fill_begin_g1 = index.constant 4 : offset
+    %fill_count_g1 = index.constant 4 : offset
+    %fill_at_g1 = index.add %o_g, %fill_begin_g1 : offset
+    buffer.fill %byte_g1, %gate[%fill_at_g1], %fill_count_g1 : i8
     %lo_g2 = index.constant 8 : index
     %hi_g2 = index.constant 12 : index
     %byte_g2 = scalar.constant 0 : i8
-    scf.for %i_g2 = [%lo_g2 to %hi_g2 step %one] {
-      view.store %byte_g2, %bytes_g[%i_g2] : i8, view<176xi8>
-    }
+    %fill_begin_g2 = index.constant 8 : offset
+    %fill_count_g2 = index.constant 4 : offset
+    %fill_at_g2 = index.add %o_g, %fill_begin_g2 : offset
+    buffer.fill %byte_g2, %gate[%fill_at_g2], %fill_count_g2 : i8
     %lo_g3 = index.constant 12 : index
     %hi_g3 = index.constant 16 : index
     %byte_g3 = scalar.constant 1 : i8
-    scf.for %i_g3 = [%lo_g3 to %hi_g3 step %one] {
-      view.store %byte_g3, %bytes_g[%i_g3] : i8, view<176xi8>
-    }
+    %fill_begin_g3 = index.constant 12 : offset
+    %fill_count_g3 = index.constant 4 : offset
+    %fill_at_g3 = index.add %o_g, %fill_begin_g3 : offset
+    buffer.fill %byte_g3, %gate[%fill_at_g3], %fill_count_g3 : i8
     %lo_g4 = index.constant 16 : index
     %hi_g4 = index.constant 48 : index
     %byte_g4 = scalar.constant 0 : i8
-    scf.for %i_g4 = [%lo_g4 to %hi_g4 step %one] {
-      view.store %byte_g4, %bytes_g[%i_g4] : i8, view<176xi8>
-    }
+    %fill_begin_g4 = index.constant 16 : offset
+    %fill_count_g4 = index.constant 32 : offset
+    %fill_at_g4 = index.add %o_g, %fill_begin_g4 : offset
+    buffer.fill %byte_g4, %gate[%fill_at_g4], %fill_count_g4 : i8
     %lo_g5 = index.constant 48 : index
     %hi_g5 = index.constant 176 : index
     %byte_g5 = scalar.constant 17 : i8
-    scf.for %i_g5 = [%lo_g5 to %hi_g5 step %one] {
-      view.store %byte_g5, %bytes_g[%i_g5] : i8, view<176xi8>
-    }
+    %fill_begin_g5 = index.constant 48 : offset
+    %fill_count_g5 = index.constant 128 : offset
+    %fill_at_g5 = index.add %o_g, %fill_begin_g5 : offset
+    buffer.fill %byte_g5, %gate[%fill_at_g5], %fill_count_g5 : i8
     %divisor_g = scalar.constant 4096.0 : f32
     %cf_i_g = index.cast %channel_factor : index to i32
     %cf_f_g = scalar.uitofp %cf_i_g : i32 to f32
@@ -7628,39 +7710,45 @@ func.def @test.init.ffn_1_1.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_u0 = index.constant 0 : index
     %hi_u0 = index.constant 4 : index
     %byte_u0 = scalar.constant 0 : i8
-    scf.for %i_u0 = [%lo_u0 to %hi_u0 step %one] {
-      view.store %byte_u0, %bytes_u[%i_u0] : i8, view<176xi8>
-    }
+    %fill_begin_u0 = index.constant 0 : offset
+    %fill_count_u0 = index.constant 4 : offset
+    %fill_at_u0 = index.add %o_u, %fill_begin_u0 : offset
+    buffer.fill %byte_u0, %up[%fill_at_u0], %fill_count_u0 : i8
     %lo_u1 = index.constant 4 : index
     %hi_u1 = index.constant 8 : index
     %byte_u1 = scalar.constant 1 : i8
-    scf.for %i_u1 = [%lo_u1 to %hi_u1 step %one] {
-      view.store %byte_u1, %bytes_u[%i_u1] : i8, view<176xi8>
-    }
+    %fill_begin_u1 = index.constant 4 : offset
+    %fill_count_u1 = index.constant 4 : offset
+    %fill_at_u1 = index.add %o_u, %fill_begin_u1 : offset
+    buffer.fill %byte_u1, %up[%fill_at_u1], %fill_count_u1 : i8
     %lo_u2 = index.constant 8 : index
     %hi_u2 = index.constant 12 : index
     %byte_u2 = scalar.constant 0 : i8
-    scf.for %i_u2 = [%lo_u2 to %hi_u2 step %one] {
-      view.store %byte_u2, %bytes_u[%i_u2] : i8, view<176xi8>
-    }
+    %fill_begin_u2 = index.constant 8 : offset
+    %fill_count_u2 = index.constant 4 : offset
+    %fill_at_u2 = index.add %o_u, %fill_begin_u2 : offset
+    buffer.fill %byte_u2, %up[%fill_at_u2], %fill_count_u2 : i8
     %lo_u3 = index.constant 12 : index
     %hi_u3 = index.constant 16 : index
     %byte_u3 = scalar.constant 1 : i8
-    scf.for %i_u3 = [%lo_u3 to %hi_u3 step %one] {
-      view.store %byte_u3, %bytes_u[%i_u3] : i8, view<176xi8>
-    }
+    %fill_begin_u3 = index.constant 12 : offset
+    %fill_count_u3 = index.constant 4 : offset
+    %fill_at_u3 = index.add %o_u, %fill_begin_u3 : offset
+    buffer.fill %byte_u3, %up[%fill_at_u3], %fill_count_u3 : i8
     %lo_u4 = index.constant 16 : index
     %hi_u4 = index.constant 48 : index
     %byte_u4 = scalar.constant 0 : i8
-    scf.for %i_u4 = [%lo_u4 to %hi_u4 step %one] {
-      view.store %byte_u4, %bytes_u[%i_u4] : i8, view<176xi8>
-    }
+    %fill_begin_u4 = index.constant 16 : offset
+    %fill_count_u4 = index.constant 32 : offset
+    %fill_at_u4 = index.add %o_u, %fill_begin_u4 : offset
+    buffer.fill %byte_u4, %up[%fill_at_u4], %fill_count_u4 : i8
     %lo_u5 = index.constant 48 : index
     %hi_u5 = index.constant 176 : index
     %byte_u5 = scalar.constant 17 : i8
-    scf.for %i_u5 = [%lo_u5 to %hi_u5 step %one] {
-      view.store %byte_u5, %bytes_u[%i_u5] : i8, view<176xi8>
-    }
+    %fill_begin_u5 = index.constant 48 : offset
+    %fill_count_u5 = index.constant 128 : offset
+    %fill_at_u5 = index.add %o_u, %fill_begin_u5 : offset
+    buffer.fill %byte_u5, %up[%fill_at_u5], %fill_count_u5 : i8
     %divisor_u = scalar.constant 8192.0 : f32
     %cf_i_u = index.cast %inverse_channel : index to i32
     %cf_f_u = scalar.uitofp %cf_i_u : i32 to f32
@@ -7693,27 +7781,31 @@ func.def @test.init.ffn_1_1.body(%channel0: index, %input: buffer, %gate: buffer
       %lo_d0 = index.constant 0 : index
       %hi_d0 = index.constant 128 : index
       %byte_d0 = scalar.constant 17 : i8
-      scf.for %i_d0 = [%lo_d0 to %hi_d0 step %one] {
-        view.store %byte_d0, %bytes_d[%i_d0] : i8, view<210xi8>
-      }
+      %fill_begin_d0 = index.constant 0 : offset
+      %fill_count_d0 = index.constant 128 : offset
+      %fill_at_d0 = index.add %o_d, %fill_begin_d0 : offset
+      buffer.fill %byte_d0, %down[%fill_at_d0], %fill_count_d0 : i8
       %lo_d1 = index.constant 128 : index
       %hi_d1 = index.constant 192 : index
       %byte_d1 = scalar.constant -86 : i8
-      scf.for %i_d1 = [%lo_d1 to %hi_d1 step %one] {
-        view.store %byte_d1, %bytes_d[%i_d1] : i8, view<210xi8>
-      }
+      %fill_begin_d1 = index.constant 128 : offset
+      %fill_count_d1 = index.constant 64 : offset
+      %fill_at_d1 = index.add %o_d, %fill_begin_d1 : offset
+      buffer.fill %byte_d1, %down[%fill_at_d1], %fill_count_d1 : i8
       %lo_d2 = index.constant 192 : index
       %hi_d2 = index.constant 208 : index
       %byte_d2 = scalar.constant 1 : i8
-      scf.for %i_d2 = [%lo_d2 to %hi_d2 step %one] {
-        view.store %byte_d2, %bytes_d[%i_d2] : i8, view<210xi8>
-      }
+      %fill_begin_d2 = index.constant 192 : offset
+      %fill_count_d2 = index.constant 16 : offset
+      %fill_at_d2 = index.add %o_d, %fill_begin_d2 : offset
+      buffer.fill %byte_d2, %down[%fill_at_d2], %fill_count_d2 : i8
       %lo_d3 = index.constant 208 : index
       %hi_d3 = index.constant 210 : index
       %byte_d3 = scalar.constant 0 : i8
-      scf.for %i_d3 = [%lo_d3 to %hi_d3 step %one] {
-        view.store %byte_d3, %bytes_d[%i_d3] : i8, view<210xi8>
-      }
+      %fill_begin_d3 = index.constant 208 : offset
+      %fill_count_d3 = index.constant 2 : offset
+      %fill_at_d3 = index.add %o_d, %fill_begin_d3 : offset
+      buffer.fill %byte_d3, %down[%fill_at_d3], %fill_count_d3 : i8
       %divisor_d = scalar.constant 4096.0 : f32
       %cf_i_d = index.cast %channel_factor : index to i32
       %cf_f_d = scalar.uitofp %cf_i_d : i32 to f32
@@ -7898,27 +7990,31 @@ func.def @test.init.ffn_2_1.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_g0 = index.constant 0 : index
     %hi_g0 = index.constant 128 : index
     %byte_g0 = scalar.constant 17 : i8
-    scf.for %i_g0 = [%lo_g0 to %hi_g0 step %one] {
-      view.store %byte_g0, %bytes_g[%i_g0] : i8, view<210xi8>
-    }
+    %fill_begin_g0 = index.constant 0 : offset
+    %fill_count_g0 = index.constant 128 : offset
+    %fill_at_g0 = index.add %o_g, %fill_begin_g0 : offset
+    buffer.fill %byte_g0, %gate[%fill_at_g0], %fill_count_g0 : i8
     %lo_g1 = index.constant 128 : index
     %hi_g1 = index.constant 192 : index
     %byte_g1 = scalar.constant -86 : i8
-    scf.for %i_g1 = [%lo_g1 to %hi_g1 step %one] {
-      view.store %byte_g1, %bytes_g[%i_g1] : i8, view<210xi8>
-    }
+    %fill_begin_g1 = index.constant 128 : offset
+    %fill_count_g1 = index.constant 64 : offset
+    %fill_at_g1 = index.add %o_g, %fill_begin_g1 : offset
+    buffer.fill %byte_g1, %gate[%fill_at_g1], %fill_count_g1 : i8
     %lo_g2 = index.constant 192 : index
     %hi_g2 = index.constant 208 : index
     %byte_g2 = scalar.constant 1 : i8
-    scf.for %i_g2 = [%lo_g2 to %hi_g2 step %one] {
-      view.store %byte_g2, %bytes_g[%i_g2] : i8, view<210xi8>
-    }
+    %fill_begin_g2 = index.constant 192 : offset
+    %fill_count_g2 = index.constant 16 : offset
+    %fill_at_g2 = index.add %o_g, %fill_begin_g2 : offset
+    buffer.fill %byte_g2, %gate[%fill_at_g2], %fill_count_g2 : i8
     %lo_g3 = index.constant 208 : index
     %hi_g3 = index.constant 210 : index
     %byte_g3 = scalar.constant 0 : i8
-    scf.for %i_g3 = [%lo_g3 to %hi_g3 step %one] {
-      view.store %byte_g3, %bytes_g[%i_g3] : i8, view<210xi8>
-    }
+    %fill_begin_g3 = index.constant 208 : offset
+    %fill_count_g3 = index.constant 2 : offset
+    %fill_at_g3 = index.add %o_g, %fill_begin_g3 : offset
+    buffer.fill %byte_g3, %gate[%fill_at_g3], %fill_count_g3 : i8
     %divisor_g = scalar.constant 4096.0 : f32
     %cf_i_g = index.cast %channel_factor : index to i32
     %cf_f_g = scalar.uitofp %cf_i_g : i32 to f32
@@ -7942,27 +8038,31 @@ func.def @test.init.ffn_2_1.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_u0 = index.constant 0 : index
     %hi_u0 = index.constant 128 : index
     %byte_u0 = scalar.constant 17 : i8
-    scf.for %i_u0 = [%lo_u0 to %hi_u0 step %one] {
-      view.store %byte_u0, %bytes_u[%i_u0] : i8, view<210xi8>
-    }
+    %fill_begin_u0 = index.constant 0 : offset
+    %fill_count_u0 = index.constant 128 : offset
+    %fill_at_u0 = index.add %o_u, %fill_begin_u0 : offset
+    buffer.fill %byte_u0, %up[%fill_at_u0], %fill_count_u0 : i8
     %lo_u1 = index.constant 128 : index
     %hi_u1 = index.constant 192 : index
     %byte_u1 = scalar.constant -86 : i8
-    scf.for %i_u1 = [%lo_u1 to %hi_u1 step %one] {
-      view.store %byte_u1, %bytes_u[%i_u1] : i8, view<210xi8>
-    }
+    %fill_begin_u1 = index.constant 128 : offset
+    %fill_count_u1 = index.constant 64 : offset
+    %fill_at_u1 = index.add %o_u, %fill_begin_u1 : offset
+    buffer.fill %byte_u1, %up[%fill_at_u1], %fill_count_u1 : i8
     %lo_u2 = index.constant 192 : index
     %hi_u2 = index.constant 208 : index
     %byte_u2 = scalar.constant 1 : i8
-    scf.for %i_u2 = [%lo_u2 to %hi_u2 step %one] {
-      view.store %byte_u2, %bytes_u[%i_u2] : i8, view<210xi8>
-    }
+    %fill_begin_u2 = index.constant 192 : offset
+    %fill_count_u2 = index.constant 16 : offset
+    %fill_at_u2 = index.add %o_u, %fill_begin_u2 : offset
+    buffer.fill %byte_u2, %up[%fill_at_u2], %fill_count_u2 : i8
     %lo_u3 = index.constant 208 : index
     %hi_u3 = index.constant 210 : index
     %byte_u3 = scalar.constant 0 : i8
-    scf.for %i_u3 = [%lo_u3 to %hi_u3 step %one] {
-      view.store %byte_u3, %bytes_u[%i_u3] : i8, view<210xi8>
-    }
+    %fill_begin_u3 = index.constant 208 : offset
+    %fill_count_u3 = index.constant 2 : offset
+    %fill_at_u3 = index.add %o_u, %fill_begin_u3 : offset
+    buffer.fill %byte_u3, %up[%fill_at_u3], %fill_count_u3 : i8
     %divisor_u = scalar.constant 8192.0 : f32
     %cf_i_u = index.cast %inverse_channel : index to i32
     %cf_f_u = scalar.uitofp %cf_i_u : i32 to f32
@@ -7989,39 +8089,45 @@ func.def @test.init.ffn_2_1.body(%channel0: index, %input: buffer, %gate: buffer
       %lo_d0 = index.constant 0 : index
       %hi_d0 = index.constant 4 : index
       %byte_d0 = scalar.constant 0 : i8
-      scf.for %i_d0 = [%lo_d0 to %hi_d0 step %one] {
-        view.store %byte_d0, %bytes_d[%i_d0] : i8, view<176xi8>
-      }
+      %fill_begin_d0 = index.constant 0 : offset
+      %fill_count_d0 = index.constant 4 : offset
+      %fill_at_d0 = index.add %o_d, %fill_begin_d0 : offset
+      buffer.fill %byte_d0, %down[%fill_at_d0], %fill_count_d0 : i8
       %lo_d1 = index.constant 4 : index
       %hi_d1 = index.constant 8 : index
       %byte_d1 = scalar.constant 1 : i8
-      scf.for %i_d1 = [%lo_d1 to %hi_d1 step %one] {
-        view.store %byte_d1, %bytes_d[%i_d1] : i8, view<176xi8>
-      }
+      %fill_begin_d1 = index.constant 4 : offset
+      %fill_count_d1 = index.constant 4 : offset
+      %fill_at_d1 = index.add %o_d, %fill_begin_d1 : offset
+      buffer.fill %byte_d1, %down[%fill_at_d1], %fill_count_d1 : i8
       %lo_d2 = index.constant 8 : index
       %hi_d2 = index.constant 12 : index
       %byte_d2 = scalar.constant 0 : i8
-      scf.for %i_d2 = [%lo_d2 to %hi_d2 step %one] {
-        view.store %byte_d2, %bytes_d[%i_d2] : i8, view<176xi8>
-      }
+      %fill_begin_d2 = index.constant 8 : offset
+      %fill_count_d2 = index.constant 4 : offset
+      %fill_at_d2 = index.add %o_d, %fill_begin_d2 : offset
+      buffer.fill %byte_d2, %down[%fill_at_d2], %fill_count_d2 : i8
       %lo_d3 = index.constant 12 : index
       %hi_d3 = index.constant 16 : index
       %byte_d3 = scalar.constant 1 : i8
-      scf.for %i_d3 = [%lo_d3 to %hi_d3 step %one] {
-        view.store %byte_d3, %bytes_d[%i_d3] : i8, view<176xi8>
-      }
+      %fill_begin_d3 = index.constant 12 : offset
+      %fill_count_d3 = index.constant 4 : offset
+      %fill_at_d3 = index.add %o_d, %fill_begin_d3 : offset
+      buffer.fill %byte_d3, %down[%fill_at_d3], %fill_count_d3 : i8
       %lo_d4 = index.constant 16 : index
       %hi_d4 = index.constant 48 : index
       %byte_d4 = scalar.constant 0 : i8
-      scf.for %i_d4 = [%lo_d4 to %hi_d4 step %one] {
-        view.store %byte_d4, %bytes_d[%i_d4] : i8, view<176xi8>
-      }
+      %fill_begin_d4 = index.constant 16 : offset
+      %fill_count_d4 = index.constant 32 : offset
+      %fill_at_d4 = index.add %o_d, %fill_begin_d4 : offset
+      buffer.fill %byte_d4, %down[%fill_at_d4], %fill_count_d4 : i8
       %lo_d5 = index.constant 48 : index
       %hi_d5 = index.constant 176 : index
       %byte_d5 = scalar.constant 17 : i8
-      scf.for %i_d5 = [%lo_d5 to %hi_d5 step %one] {
-        view.store %byte_d5, %bytes_d[%i_d5] : i8, view<176xi8>
-      }
+      %fill_begin_d5 = index.constant 48 : offset
+      %fill_count_d5 = index.constant 128 : offset
+      %fill_at_d5 = index.add %o_d, %fill_begin_d5 : offset
+      buffer.fill %byte_d5, %down[%fill_at_d5], %fill_count_d5 : i8
       %divisor_d = scalar.constant 4096.0 : f32
       %cf_i_d = index.cast %channel_factor : index to i32
       %cf_f_d = scalar.uitofp %cf_i_d : i32 to f32
@@ -8212,33 +8318,38 @@ func.def @test.init.ffn_3_1.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_g0 = index.constant 0 : index
     %hi_g0 = index.constant 4 : index
     %byte_g0 = scalar.constant 0 : i8
-    scf.for %i_g0 = [%lo_g0 to %hi_g0 step %one] {
-      view.store %byte_g0, %bytes_g[%i_g0] : i8, view<144xi8>
-    }
+    %fill_begin_g0 = index.constant 0 : offset
+    %fill_count_g0 = index.constant 4 : offset
+    %fill_at_g0 = index.add %o_g, %fill_begin_g0 : offset
+    buffer.fill %byte_g0, %gate[%fill_at_g0], %fill_count_g0 : i8
     %lo_g1 = index.constant 4 : index
     %hi_g1 = index.constant 8 : index
     %byte_g1 = scalar.constant 1 : i8
-    scf.for %i_g1 = [%lo_g1 to %hi_g1 step %one] {
-      view.store %byte_g1, %bytes_g[%i_g1] : i8, view<144xi8>
-    }
+    %fill_begin_g1 = index.constant 4 : offset
+    %fill_count_g1 = index.constant 4 : offset
+    %fill_at_g1 = index.add %o_g, %fill_begin_g1 : offset
+    buffer.fill %byte_g1, %gate[%fill_at_g1], %fill_count_g1 : i8
     %lo_g2 = index.constant 8 : index
     %hi_g2 = index.constant 12 : index
     %byte_g2 = scalar.constant 0 : i8
-    scf.for %i_g2 = [%lo_g2 to %hi_g2 step %one] {
-      view.store %byte_g2, %bytes_g[%i_g2] : i8, view<144xi8>
-    }
+    %fill_begin_g2 = index.constant 8 : offset
+    %fill_count_g2 = index.constant 4 : offset
+    %fill_at_g2 = index.add %o_g, %fill_begin_g2 : offset
+    buffer.fill %byte_g2, %gate[%fill_at_g2], %fill_count_g2 : i8
     %lo_g3 = index.constant 12 : index
     %hi_g3 = index.constant 16 : index
     %byte_g3 = scalar.constant 1 : i8
-    scf.for %i_g3 = [%lo_g3 to %hi_g3 step %one] {
-      view.store %byte_g3, %bytes_g[%i_g3] : i8, view<144xi8>
-    }
+    %fill_begin_g3 = index.constant 12 : offset
+    %fill_count_g3 = index.constant 4 : offset
+    %fill_at_g3 = index.add %o_g, %fill_begin_g3 : offset
+    buffer.fill %byte_g3, %gate[%fill_at_g3], %fill_count_g3 : i8
     %lo_g4 = index.constant 16 : index
     %hi_g4 = index.constant 144 : index
     %byte_g4 = scalar.constant 17 : i8
-    scf.for %i_g4 = [%lo_g4 to %hi_g4 step %one] {
-      view.store %byte_g4, %bytes_g[%i_g4] : i8, view<144xi8>
-    }
+    %fill_begin_g4 = index.constant 16 : offset
+    %fill_count_g4 = index.constant 128 : offset
+    %fill_at_g4 = index.add %o_g, %fill_begin_g4 : offset
+    buffer.fill %byte_g4, %gate[%fill_at_g4], %fill_count_g4 : i8
     %divisor_g = scalar.constant 4096.0 : f32
     %cf_i_g = index.cast %channel_factor : index to i32
     %cf_f_g = scalar.uitofp %cf_i_g : i32 to f32
@@ -8268,33 +8379,38 @@ func.def @test.init.ffn_3_1.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_u0 = index.constant 0 : index
     %hi_u0 = index.constant 4 : index
     %byte_u0 = scalar.constant 0 : i8
-    scf.for %i_u0 = [%lo_u0 to %hi_u0 step %one] {
-      view.store %byte_u0, %bytes_u[%i_u0] : i8, view<144xi8>
-    }
+    %fill_begin_u0 = index.constant 0 : offset
+    %fill_count_u0 = index.constant 4 : offset
+    %fill_at_u0 = index.add %o_u, %fill_begin_u0 : offset
+    buffer.fill %byte_u0, %up[%fill_at_u0], %fill_count_u0 : i8
     %lo_u1 = index.constant 4 : index
     %hi_u1 = index.constant 8 : index
     %byte_u1 = scalar.constant 1 : i8
-    scf.for %i_u1 = [%lo_u1 to %hi_u1 step %one] {
-      view.store %byte_u1, %bytes_u[%i_u1] : i8, view<144xi8>
-    }
+    %fill_begin_u1 = index.constant 4 : offset
+    %fill_count_u1 = index.constant 4 : offset
+    %fill_at_u1 = index.add %o_u, %fill_begin_u1 : offset
+    buffer.fill %byte_u1, %up[%fill_at_u1], %fill_count_u1 : i8
     %lo_u2 = index.constant 8 : index
     %hi_u2 = index.constant 12 : index
     %byte_u2 = scalar.constant 0 : i8
-    scf.for %i_u2 = [%lo_u2 to %hi_u2 step %one] {
-      view.store %byte_u2, %bytes_u[%i_u2] : i8, view<144xi8>
-    }
+    %fill_begin_u2 = index.constant 8 : offset
+    %fill_count_u2 = index.constant 4 : offset
+    %fill_at_u2 = index.add %o_u, %fill_begin_u2 : offset
+    buffer.fill %byte_u2, %up[%fill_at_u2], %fill_count_u2 : i8
     %lo_u3 = index.constant 12 : index
     %hi_u3 = index.constant 16 : index
     %byte_u3 = scalar.constant 1 : i8
-    scf.for %i_u3 = [%lo_u3 to %hi_u3 step %one] {
-      view.store %byte_u3, %bytes_u[%i_u3] : i8, view<144xi8>
-    }
+    %fill_begin_u3 = index.constant 12 : offset
+    %fill_count_u3 = index.constant 4 : offset
+    %fill_at_u3 = index.add %o_u, %fill_begin_u3 : offset
+    buffer.fill %byte_u3, %up[%fill_at_u3], %fill_count_u3 : i8
     %lo_u4 = index.constant 16 : index
     %hi_u4 = index.constant 144 : index
     %byte_u4 = scalar.constant 17 : i8
-    scf.for %i_u4 = [%lo_u4 to %hi_u4 step %one] {
-      view.store %byte_u4, %bytes_u[%i_u4] : i8, view<144xi8>
-    }
+    %fill_begin_u4 = index.constant 16 : offset
+    %fill_count_u4 = index.constant 128 : offset
+    %fill_at_u4 = index.add %o_u, %fill_begin_u4 : offset
+    buffer.fill %byte_u4, %up[%fill_at_u4], %fill_count_u4 : i8
     %divisor_u = scalar.constant 8192.0 : f32
     %cf_i_u = index.cast %inverse_channel : index to i32
     %cf_f_u = scalar.uitofp %cf_i_u : i32 to f32
@@ -8327,27 +8443,31 @@ func.def @test.init.ffn_3_1.body(%channel0: index, %input: buffer, %gate: buffer
       %lo_d0 = index.constant 0 : index
       %hi_d0 = index.constant 128 : index
       %byte_d0 = scalar.constant 17 : i8
-      scf.for %i_d0 = [%lo_d0 to %hi_d0 step %one] {
-        view.store %byte_d0, %bytes_d[%i_d0] : i8, view<210xi8>
-      }
+      %fill_begin_d0 = index.constant 0 : offset
+      %fill_count_d0 = index.constant 128 : offset
+      %fill_at_d0 = index.add %o_d, %fill_begin_d0 : offset
+      buffer.fill %byte_d0, %down[%fill_at_d0], %fill_count_d0 : i8
       %lo_d1 = index.constant 128 : index
       %hi_d1 = index.constant 192 : index
       %byte_d1 = scalar.constant -86 : i8
-      scf.for %i_d1 = [%lo_d1 to %hi_d1 step %one] {
-        view.store %byte_d1, %bytes_d[%i_d1] : i8, view<210xi8>
-      }
+      %fill_begin_d1 = index.constant 128 : offset
+      %fill_count_d1 = index.constant 64 : offset
+      %fill_at_d1 = index.add %o_d, %fill_begin_d1 : offset
+      buffer.fill %byte_d1, %down[%fill_at_d1], %fill_count_d1 : i8
       %lo_d2 = index.constant 192 : index
       %hi_d2 = index.constant 208 : index
       %byte_d2 = scalar.constant 1 : i8
-      scf.for %i_d2 = [%lo_d2 to %hi_d2 step %one] {
-        view.store %byte_d2, %bytes_d[%i_d2] : i8, view<210xi8>
-      }
+      %fill_begin_d2 = index.constant 192 : offset
+      %fill_count_d2 = index.constant 16 : offset
+      %fill_at_d2 = index.add %o_d, %fill_begin_d2 : offset
+      buffer.fill %byte_d2, %down[%fill_at_d2], %fill_count_d2 : i8
       %lo_d3 = index.constant 208 : index
       %hi_d3 = index.constant 210 : index
       %byte_d3 = scalar.constant 0 : i8
-      scf.for %i_d3 = [%lo_d3 to %hi_d3 step %one] {
-        view.store %byte_d3, %bytes_d[%i_d3] : i8, view<210xi8>
-      }
+      %fill_begin_d3 = index.constant 208 : offset
+      %fill_count_d3 = index.constant 2 : offset
+      %fill_at_d3 = index.add %o_d, %fill_begin_d3 : offset
+      buffer.fill %byte_d3, %down[%fill_at_d3], %fill_count_d3 : i8
       %divisor_d = scalar.constant 4096.0 : f32
       %cf_i_d = index.cast %channel_factor : index to i32
       %cf_f_d = scalar.uitofp %cf_i_d : i32 to f32
@@ -8532,39 +8652,45 @@ func.def @test.init.ffn_4_1.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_g0 = index.constant 0 : index
     %hi_g0 = index.constant 4 : index
     %byte_g0 = scalar.constant 0 : i8
-    scf.for %i_g0 = [%lo_g0 to %hi_g0 step %one] {
-      view.store %byte_g0, %bytes_g[%i_g0] : i8, view<176xi8>
-    }
+    %fill_begin_g0 = index.constant 0 : offset
+    %fill_count_g0 = index.constant 4 : offset
+    %fill_at_g0 = index.add %o_g, %fill_begin_g0 : offset
+    buffer.fill %byte_g0, %gate[%fill_at_g0], %fill_count_g0 : i8
     %lo_g1 = index.constant 4 : index
     %hi_g1 = index.constant 8 : index
     %byte_g1 = scalar.constant 1 : i8
-    scf.for %i_g1 = [%lo_g1 to %hi_g1 step %one] {
-      view.store %byte_g1, %bytes_g[%i_g1] : i8, view<176xi8>
-    }
+    %fill_begin_g1 = index.constant 4 : offset
+    %fill_count_g1 = index.constant 4 : offset
+    %fill_at_g1 = index.add %o_g, %fill_begin_g1 : offset
+    buffer.fill %byte_g1, %gate[%fill_at_g1], %fill_count_g1 : i8
     %lo_g2 = index.constant 8 : index
     %hi_g2 = index.constant 12 : index
     %byte_g2 = scalar.constant 0 : i8
-    scf.for %i_g2 = [%lo_g2 to %hi_g2 step %one] {
-      view.store %byte_g2, %bytes_g[%i_g2] : i8, view<176xi8>
-    }
+    %fill_begin_g2 = index.constant 8 : offset
+    %fill_count_g2 = index.constant 4 : offset
+    %fill_at_g2 = index.add %o_g, %fill_begin_g2 : offset
+    buffer.fill %byte_g2, %gate[%fill_at_g2], %fill_count_g2 : i8
     %lo_g3 = index.constant 12 : index
     %hi_g3 = index.constant 16 : index
     %byte_g3 = scalar.constant 1 : i8
-    scf.for %i_g3 = [%lo_g3 to %hi_g3 step %one] {
-      view.store %byte_g3, %bytes_g[%i_g3] : i8, view<176xi8>
-    }
+    %fill_begin_g3 = index.constant 12 : offset
+    %fill_count_g3 = index.constant 4 : offset
+    %fill_at_g3 = index.add %o_g, %fill_begin_g3 : offset
+    buffer.fill %byte_g3, %gate[%fill_at_g3], %fill_count_g3 : i8
     %lo_g4 = index.constant 16 : index
     %hi_g4 = index.constant 48 : index
     %byte_g4 = scalar.constant 0 : i8
-    scf.for %i_g4 = [%lo_g4 to %hi_g4 step %one] {
-      view.store %byte_g4, %bytes_g[%i_g4] : i8, view<176xi8>
-    }
+    %fill_begin_g4 = index.constant 16 : offset
+    %fill_count_g4 = index.constant 32 : offset
+    %fill_at_g4 = index.add %o_g, %fill_begin_g4 : offset
+    buffer.fill %byte_g4, %gate[%fill_at_g4], %fill_count_g4 : i8
     %lo_g5 = index.constant 48 : index
     %hi_g5 = index.constant 176 : index
     %byte_g5 = scalar.constant 17 : i8
-    scf.for %i_g5 = [%lo_g5 to %hi_g5 step %one] {
-      view.store %byte_g5, %bytes_g[%i_g5] : i8, view<176xi8>
-    }
+    %fill_begin_g5 = index.constant 48 : offset
+    %fill_count_g5 = index.constant 128 : offset
+    %fill_at_g5 = index.add %o_g, %fill_begin_g5 : offset
+    buffer.fill %byte_g5, %gate[%fill_at_g5], %fill_count_g5 : i8
     %divisor_g = scalar.constant 4096.0 : f32
     %cf_i_g = index.cast %channel_factor : index to i32
     %cf_f_g = scalar.uitofp %cf_i_g : i32 to f32
@@ -8594,39 +8720,45 @@ func.def @test.init.ffn_4_1.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_u0 = index.constant 0 : index
     %hi_u0 = index.constant 4 : index
     %byte_u0 = scalar.constant 0 : i8
-    scf.for %i_u0 = [%lo_u0 to %hi_u0 step %one] {
-      view.store %byte_u0, %bytes_u[%i_u0] : i8, view<176xi8>
-    }
+    %fill_begin_u0 = index.constant 0 : offset
+    %fill_count_u0 = index.constant 4 : offset
+    %fill_at_u0 = index.add %o_u, %fill_begin_u0 : offset
+    buffer.fill %byte_u0, %up[%fill_at_u0], %fill_count_u0 : i8
     %lo_u1 = index.constant 4 : index
     %hi_u1 = index.constant 8 : index
     %byte_u1 = scalar.constant 1 : i8
-    scf.for %i_u1 = [%lo_u1 to %hi_u1 step %one] {
-      view.store %byte_u1, %bytes_u[%i_u1] : i8, view<176xi8>
-    }
+    %fill_begin_u1 = index.constant 4 : offset
+    %fill_count_u1 = index.constant 4 : offset
+    %fill_at_u1 = index.add %o_u, %fill_begin_u1 : offset
+    buffer.fill %byte_u1, %up[%fill_at_u1], %fill_count_u1 : i8
     %lo_u2 = index.constant 8 : index
     %hi_u2 = index.constant 12 : index
     %byte_u2 = scalar.constant 0 : i8
-    scf.for %i_u2 = [%lo_u2 to %hi_u2 step %one] {
-      view.store %byte_u2, %bytes_u[%i_u2] : i8, view<176xi8>
-    }
+    %fill_begin_u2 = index.constant 8 : offset
+    %fill_count_u2 = index.constant 4 : offset
+    %fill_at_u2 = index.add %o_u, %fill_begin_u2 : offset
+    buffer.fill %byte_u2, %up[%fill_at_u2], %fill_count_u2 : i8
     %lo_u3 = index.constant 12 : index
     %hi_u3 = index.constant 16 : index
     %byte_u3 = scalar.constant 1 : i8
-    scf.for %i_u3 = [%lo_u3 to %hi_u3 step %one] {
-      view.store %byte_u3, %bytes_u[%i_u3] : i8, view<176xi8>
-    }
+    %fill_begin_u3 = index.constant 12 : offset
+    %fill_count_u3 = index.constant 4 : offset
+    %fill_at_u3 = index.add %o_u, %fill_begin_u3 : offset
+    buffer.fill %byte_u3, %up[%fill_at_u3], %fill_count_u3 : i8
     %lo_u4 = index.constant 16 : index
     %hi_u4 = index.constant 48 : index
     %byte_u4 = scalar.constant 0 : i8
-    scf.for %i_u4 = [%lo_u4 to %hi_u4 step %one] {
-      view.store %byte_u4, %bytes_u[%i_u4] : i8, view<176xi8>
-    }
+    %fill_begin_u4 = index.constant 16 : offset
+    %fill_count_u4 = index.constant 32 : offset
+    %fill_at_u4 = index.add %o_u, %fill_begin_u4 : offset
+    buffer.fill %byte_u4, %up[%fill_at_u4], %fill_count_u4 : i8
     %lo_u5 = index.constant 48 : index
     %hi_u5 = index.constant 176 : index
     %byte_u5 = scalar.constant 17 : i8
-    scf.for %i_u5 = [%lo_u5 to %hi_u5 step %one] {
-      view.store %byte_u5, %bytes_u[%i_u5] : i8, view<176xi8>
-    }
+    %fill_begin_u5 = index.constant 48 : offset
+    %fill_count_u5 = index.constant 128 : offset
+    %fill_at_u5 = index.add %o_u, %fill_begin_u5 : offset
+    buffer.fill %byte_u5, %up[%fill_at_u5], %fill_count_u5 : i8
     %divisor_u = scalar.constant 8192.0 : f32
     %cf_i_u = index.cast %inverse_channel : index to i32
     %cf_f_u = scalar.uitofp %cf_i_u : i32 to f32
@@ -8659,39 +8791,45 @@ func.def @test.init.ffn_4_1.body(%channel0: index, %input: buffer, %gate: buffer
       %lo_d0 = index.constant 0 : index
       %hi_d0 = index.constant 4 : index
       %byte_d0 = scalar.constant 0 : i8
-      scf.for %i_d0 = [%lo_d0 to %hi_d0 step %one] {
-        view.store %byte_d0, %bytes_d[%i_d0] : i8, view<176xi8>
-      }
+      %fill_begin_d0 = index.constant 0 : offset
+      %fill_count_d0 = index.constant 4 : offset
+      %fill_at_d0 = index.add %o_d, %fill_begin_d0 : offset
+      buffer.fill %byte_d0, %down[%fill_at_d0], %fill_count_d0 : i8
       %lo_d1 = index.constant 4 : index
       %hi_d1 = index.constant 8 : index
       %byte_d1 = scalar.constant 1 : i8
-      scf.for %i_d1 = [%lo_d1 to %hi_d1 step %one] {
-        view.store %byte_d1, %bytes_d[%i_d1] : i8, view<176xi8>
-      }
+      %fill_begin_d1 = index.constant 4 : offset
+      %fill_count_d1 = index.constant 4 : offset
+      %fill_at_d1 = index.add %o_d, %fill_begin_d1 : offset
+      buffer.fill %byte_d1, %down[%fill_at_d1], %fill_count_d1 : i8
       %lo_d2 = index.constant 8 : index
       %hi_d2 = index.constant 12 : index
       %byte_d2 = scalar.constant 0 : i8
-      scf.for %i_d2 = [%lo_d2 to %hi_d2 step %one] {
-        view.store %byte_d2, %bytes_d[%i_d2] : i8, view<176xi8>
-      }
+      %fill_begin_d2 = index.constant 8 : offset
+      %fill_count_d2 = index.constant 4 : offset
+      %fill_at_d2 = index.add %o_d, %fill_begin_d2 : offset
+      buffer.fill %byte_d2, %down[%fill_at_d2], %fill_count_d2 : i8
       %lo_d3 = index.constant 12 : index
       %hi_d3 = index.constant 16 : index
       %byte_d3 = scalar.constant 1 : i8
-      scf.for %i_d3 = [%lo_d3 to %hi_d3 step %one] {
-        view.store %byte_d3, %bytes_d[%i_d3] : i8, view<176xi8>
-      }
+      %fill_begin_d3 = index.constant 12 : offset
+      %fill_count_d3 = index.constant 4 : offset
+      %fill_at_d3 = index.add %o_d, %fill_begin_d3 : offset
+      buffer.fill %byte_d3, %down[%fill_at_d3], %fill_count_d3 : i8
       %lo_d4 = index.constant 16 : index
       %hi_d4 = index.constant 48 : index
       %byte_d4 = scalar.constant 0 : i8
-      scf.for %i_d4 = [%lo_d4 to %hi_d4 step %one] {
-        view.store %byte_d4, %bytes_d[%i_d4] : i8, view<176xi8>
-      }
+      %fill_begin_d4 = index.constant 16 : offset
+      %fill_count_d4 = index.constant 32 : offset
+      %fill_at_d4 = index.add %o_d, %fill_begin_d4 : offset
+      buffer.fill %byte_d4, %down[%fill_at_d4], %fill_count_d4 : i8
       %lo_d5 = index.constant 48 : index
       %hi_d5 = index.constant 176 : index
       %byte_d5 = scalar.constant 17 : i8
-      scf.for %i_d5 = [%lo_d5 to %hi_d5 step %one] {
-        view.store %byte_d5, %bytes_d[%i_d5] : i8, view<176xi8>
-      }
+      %fill_begin_d5 = index.constant 48 : offset
+      %fill_count_d5 = index.constant 128 : offset
+      %fill_at_d5 = index.add %o_d, %fill_begin_d5 : offset
+      buffer.fill %byte_d5, %down[%fill_at_d5], %fill_count_d5 : i8
       %divisor_d = scalar.constant 4096.0 : f32
       %cf_i_d = index.cast %channel_factor : index to i32
       %cf_f_d = scalar.uitofp %cf_i_d : i32 to f32
@@ -8882,27 +9020,31 @@ func.def @test.init.ffn_5_1.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_g0 = index.constant 0 : index
     %hi_g0 = index.constant 128 : index
     %byte_g0 = scalar.constant 17 : i8
-    scf.for %i_g0 = [%lo_g0 to %hi_g0 step %one] {
-      view.store %byte_g0, %bytes_g[%i_g0] : i8, view<210xi8>
-    }
+    %fill_begin_g0 = index.constant 0 : offset
+    %fill_count_g0 = index.constant 128 : offset
+    %fill_at_g0 = index.add %o_g, %fill_begin_g0 : offset
+    buffer.fill %byte_g0, %gate[%fill_at_g0], %fill_count_g0 : i8
     %lo_g1 = index.constant 128 : index
     %hi_g1 = index.constant 192 : index
     %byte_g1 = scalar.constant -86 : i8
-    scf.for %i_g1 = [%lo_g1 to %hi_g1 step %one] {
-      view.store %byte_g1, %bytes_g[%i_g1] : i8, view<210xi8>
-    }
+    %fill_begin_g1 = index.constant 128 : offset
+    %fill_count_g1 = index.constant 64 : offset
+    %fill_at_g1 = index.add %o_g, %fill_begin_g1 : offset
+    buffer.fill %byte_g1, %gate[%fill_at_g1], %fill_count_g1 : i8
     %lo_g2 = index.constant 192 : index
     %hi_g2 = index.constant 208 : index
     %byte_g2 = scalar.constant 1 : i8
-    scf.for %i_g2 = [%lo_g2 to %hi_g2 step %one] {
-      view.store %byte_g2, %bytes_g[%i_g2] : i8, view<210xi8>
-    }
+    %fill_begin_g2 = index.constant 192 : offset
+    %fill_count_g2 = index.constant 16 : offset
+    %fill_at_g2 = index.add %o_g, %fill_begin_g2 : offset
+    buffer.fill %byte_g2, %gate[%fill_at_g2], %fill_count_g2 : i8
     %lo_g3 = index.constant 208 : index
     %hi_g3 = index.constant 210 : index
     %byte_g3 = scalar.constant 0 : i8
-    scf.for %i_g3 = [%lo_g3 to %hi_g3 step %one] {
-      view.store %byte_g3, %bytes_g[%i_g3] : i8, view<210xi8>
-    }
+    %fill_begin_g3 = index.constant 208 : offset
+    %fill_count_g3 = index.constant 2 : offset
+    %fill_at_g3 = index.add %o_g, %fill_begin_g3 : offset
+    buffer.fill %byte_g3, %gate[%fill_at_g3], %fill_count_g3 : i8
     %divisor_g = scalar.constant 4096.0 : f32
     %cf_i_g = index.cast %channel_factor : index to i32
     %cf_f_g = scalar.uitofp %cf_i_g : i32 to f32
@@ -8926,27 +9068,31 @@ func.def @test.init.ffn_5_1.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_u0 = index.constant 0 : index
     %hi_u0 = index.constant 128 : index
     %byte_u0 = scalar.constant 17 : i8
-    scf.for %i_u0 = [%lo_u0 to %hi_u0 step %one] {
-      view.store %byte_u0, %bytes_u[%i_u0] : i8, view<210xi8>
-    }
+    %fill_begin_u0 = index.constant 0 : offset
+    %fill_count_u0 = index.constant 128 : offset
+    %fill_at_u0 = index.add %o_u, %fill_begin_u0 : offset
+    buffer.fill %byte_u0, %up[%fill_at_u0], %fill_count_u0 : i8
     %lo_u1 = index.constant 128 : index
     %hi_u1 = index.constant 192 : index
     %byte_u1 = scalar.constant -86 : i8
-    scf.for %i_u1 = [%lo_u1 to %hi_u1 step %one] {
-      view.store %byte_u1, %bytes_u[%i_u1] : i8, view<210xi8>
-    }
+    %fill_begin_u1 = index.constant 128 : offset
+    %fill_count_u1 = index.constant 64 : offset
+    %fill_at_u1 = index.add %o_u, %fill_begin_u1 : offset
+    buffer.fill %byte_u1, %up[%fill_at_u1], %fill_count_u1 : i8
     %lo_u2 = index.constant 192 : index
     %hi_u2 = index.constant 208 : index
     %byte_u2 = scalar.constant 1 : i8
-    scf.for %i_u2 = [%lo_u2 to %hi_u2 step %one] {
-      view.store %byte_u2, %bytes_u[%i_u2] : i8, view<210xi8>
-    }
+    %fill_begin_u2 = index.constant 192 : offset
+    %fill_count_u2 = index.constant 16 : offset
+    %fill_at_u2 = index.add %o_u, %fill_begin_u2 : offset
+    buffer.fill %byte_u2, %up[%fill_at_u2], %fill_count_u2 : i8
     %lo_u3 = index.constant 208 : index
     %hi_u3 = index.constant 210 : index
     %byte_u3 = scalar.constant 0 : i8
-    scf.for %i_u3 = [%lo_u3 to %hi_u3 step %one] {
-      view.store %byte_u3, %bytes_u[%i_u3] : i8, view<210xi8>
-    }
+    %fill_begin_u3 = index.constant 208 : offset
+    %fill_count_u3 = index.constant 2 : offset
+    %fill_at_u3 = index.add %o_u, %fill_begin_u3 : offset
+    buffer.fill %byte_u3, %up[%fill_at_u3], %fill_count_u3 : i8
     %divisor_u = scalar.constant 8192.0 : f32
     %cf_i_u = index.cast %inverse_channel : index to i32
     %cf_f_u = scalar.uitofp %cf_i_u : i32 to f32
@@ -8973,27 +9119,31 @@ func.def @test.init.ffn_5_1.body(%channel0: index, %input: buffer, %gate: buffer
       %lo_d0 = index.constant 0 : index
       %hi_d0 = index.constant 128 : index
       %byte_d0 = scalar.constant 17 : i8
-      scf.for %i_d0 = [%lo_d0 to %hi_d0 step %one] {
-        view.store %byte_d0, %bytes_d[%i_d0] : i8, view<210xi8>
-      }
+      %fill_begin_d0 = index.constant 0 : offset
+      %fill_count_d0 = index.constant 128 : offset
+      %fill_at_d0 = index.add %o_d, %fill_begin_d0 : offset
+      buffer.fill %byte_d0, %down[%fill_at_d0], %fill_count_d0 : i8
       %lo_d1 = index.constant 128 : index
       %hi_d1 = index.constant 192 : index
       %byte_d1 = scalar.constant -86 : i8
-      scf.for %i_d1 = [%lo_d1 to %hi_d1 step %one] {
-        view.store %byte_d1, %bytes_d[%i_d1] : i8, view<210xi8>
-      }
+      %fill_begin_d1 = index.constant 128 : offset
+      %fill_count_d1 = index.constant 64 : offset
+      %fill_at_d1 = index.add %o_d, %fill_begin_d1 : offset
+      buffer.fill %byte_d1, %down[%fill_at_d1], %fill_count_d1 : i8
       %lo_d2 = index.constant 192 : index
       %hi_d2 = index.constant 208 : index
       %byte_d2 = scalar.constant 1 : i8
-      scf.for %i_d2 = [%lo_d2 to %hi_d2 step %one] {
-        view.store %byte_d2, %bytes_d[%i_d2] : i8, view<210xi8>
-      }
+      %fill_begin_d2 = index.constant 192 : offset
+      %fill_count_d2 = index.constant 16 : offset
+      %fill_at_d2 = index.add %o_d, %fill_begin_d2 : offset
+      buffer.fill %byte_d2, %down[%fill_at_d2], %fill_count_d2 : i8
       %lo_d3 = index.constant 208 : index
       %hi_d3 = index.constant 210 : index
       %byte_d3 = scalar.constant 0 : i8
-      scf.for %i_d3 = [%lo_d3 to %hi_d3 step %one] {
-        view.store %byte_d3, %bytes_d[%i_d3] : i8, view<210xi8>
-      }
+      %fill_begin_d3 = index.constant 208 : offset
+      %fill_count_d3 = index.constant 2 : offset
+      %fill_at_d3 = index.add %o_d, %fill_begin_d3 : offset
+      buffer.fill %byte_d3, %down[%fill_at_d3], %fill_count_d3 : i8
       %divisor_d = scalar.constant 4096.0 : f32
       %cf_i_d = index.cast %channel_factor : index to i32
       %cf_f_d = scalar.uitofp %cf_i_d : i32 to f32
@@ -9178,33 +9328,38 @@ func.def @test.init.ffn_0_3.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_g0 = index.constant 0 : index
     %hi_g0 = index.constant 4 : index
     %byte_g0 = scalar.constant 0 : i8
-    scf.for %i_g0 = [%lo_g0 to %hi_g0 step %one] {
-      view.store %byte_g0, %bytes_g[%i_g0] : i8, view<144xi8>
-    }
+    %fill_begin_g0 = index.constant 0 : offset
+    %fill_count_g0 = index.constant 4 : offset
+    %fill_at_g0 = index.add %o_g, %fill_begin_g0 : offset
+    buffer.fill %byte_g0, %gate[%fill_at_g0], %fill_count_g0 : i8
     %lo_g1 = index.constant 4 : index
     %hi_g1 = index.constant 8 : index
     %byte_g1 = scalar.constant 1 : i8
-    scf.for %i_g1 = [%lo_g1 to %hi_g1 step %one] {
-      view.store %byte_g1, %bytes_g[%i_g1] : i8, view<144xi8>
-    }
+    %fill_begin_g1 = index.constant 4 : offset
+    %fill_count_g1 = index.constant 4 : offset
+    %fill_at_g1 = index.add %o_g, %fill_begin_g1 : offset
+    buffer.fill %byte_g1, %gate[%fill_at_g1], %fill_count_g1 : i8
     %lo_g2 = index.constant 8 : index
     %hi_g2 = index.constant 12 : index
     %byte_g2 = scalar.constant 0 : i8
-    scf.for %i_g2 = [%lo_g2 to %hi_g2 step %one] {
-      view.store %byte_g2, %bytes_g[%i_g2] : i8, view<144xi8>
-    }
+    %fill_begin_g2 = index.constant 8 : offset
+    %fill_count_g2 = index.constant 4 : offset
+    %fill_at_g2 = index.add %o_g, %fill_begin_g2 : offset
+    buffer.fill %byte_g2, %gate[%fill_at_g2], %fill_count_g2 : i8
     %lo_g3 = index.constant 12 : index
     %hi_g3 = index.constant 16 : index
     %byte_g3 = scalar.constant 1 : i8
-    scf.for %i_g3 = [%lo_g3 to %hi_g3 step %one] {
-      view.store %byte_g3, %bytes_g[%i_g3] : i8, view<144xi8>
-    }
+    %fill_begin_g3 = index.constant 12 : offset
+    %fill_count_g3 = index.constant 4 : offset
+    %fill_at_g3 = index.add %o_g, %fill_begin_g3 : offset
+    buffer.fill %byte_g3, %gate[%fill_at_g3], %fill_count_g3 : i8
     %lo_g4 = index.constant 16 : index
     %hi_g4 = index.constant 144 : index
     %byte_g4 = scalar.constant 17 : i8
-    scf.for %i_g4 = [%lo_g4 to %hi_g4 step %one] {
-      view.store %byte_g4, %bytes_g[%i_g4] : i8, view<144xi8>
-    }
+    %fill_begin_g4 = index.constant 16 : offset
+    %fill_count_g4 = index.constant 128 : offset
+    %fill_at_g4 = index.add %o_g, %fill_begin_g4 : offset
+    buffer.fill %byte_g4, %gate[%fill_at_g4], %fill_count_g4 : i8
     %divisor_g = scalar.constant 4096.0 : f32
     %cf_i_g = index.cast %channel_factor : index to i32
     %cf_f_g = scalar.uitofp %cf_i_g : i32 to f32
@@ -9234,33 +9389,38 @@ func.def @test.init.ffn_0_3.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_u0 = index.constant 0 : index
     %hi_u0 = index.constant 4 : index
     %byte_u0 = scalar.constant 0 : i8
-    scf.for %i_u0 = [%lo_u0 to %hi_u0 step %one] {
-      view.store %byte_u0, %bytes_u[%i_u0] : i8, view<144xi8>
-    }
+    %fill_begin_u0 = index.constant 0 : offset
+    %fill_count_u0 = index.constant 4 : offset
+    %fill_at_u0 = index.add %o_u, %fill_begin_u0 : offset
+    buffer.fill %byte_u0, %up[%fill_at_u0], %fill_count_u0 : i8
     %lo_u1 = index.constant 4 : index
     %hi_u1 = index.constant 8 : index
     %byte_u1 = scalar.constant 1 : i8
-    scf.for %i_u1 = [%lo_u1 to %hi_u1 step %one] {
-      view.store %byte_u1, %bytes_u[%i_u1] : i8, view<144xi8>
-    }
+    %fill_begin_u1 = index.constant 4 : offset
+    %fill_count_u1 = index.constant 4 : offset
+    %fill_at_u1 = index.add %o_u, %fill_begin_u1 : offset
+    buffer.fill %byte_u1, %up[%fill_at_u1], %fill_count_u1 : i8
     %lo_u2 = index.constant 8 : index
     %hi_u2 = index.constant 12 : index
     %byte_u2 = scalar.constant 0 : i8
-    scf.for %i_u2 = [%lo_u2 to %hi_u2 step %one] {
-      view.store %byte_u2, %bytes_u[%i_u2] : i8, view<144xi8>
-    }
+    %fill_begin_u2 = index.constant 8 : offset
+    %fill_count_u2 = index.constant 4 : offset
+    %fill_at_u2 = index.add %o_u, %fill_begin_u2 : offset
+    buffer.fill %byte_u2, %up[%fill_at_u2], %fill_count_u2 : i8
     %lo_u3 = index.constant 12 : index
     %hi_u3 = index.constant 16 : index
     %byte_u3 = scalar.constant 1 : i8
-    scf.for %i_u3 = [%lo_u3 to %hi_u3 step %one] {
-      view.store %byte_u3, %bytes_u[%i_u3] : i8, view<144xi8>
-    }
+    %fill_begin_u3 = index.constant 12 : offset
+    %fill_count_u3 = index.constant 4 : offset
+    %fill_at_u3 = index.add %o_u, %fill_begin_u3 : offset
+    buffer.fill %byte_u3, %up[%fill_at_u3], %fill_count_u3 : i8
     %lo_u4 = index.constant 16 : index
     %hi_u4 = index.constant 144 : index
     %byte_u4 = scalar.constant 17 : i8
-    scf.for %i_u4 = [%lo_u4 to %hi_u4 step %one] {
-      view.store %byte_u4, %bytes_u[%i_u4] : i8, view<144xi8>
-    }
+    %fill_begin_u4 = index.constant 16 : offset
+    %fill_count_u4 = index.constant 128 : offset
+    %fill_at_u4 = index.add %o_u, %fill_begin_u4 : offset
+    buffer.fill %byte_u4, %up[%fill_at_u4], %fill_count_u4 : i8
     %divisor_u = scalar.constant 8192.0 : f32
     %cf_i_u = index.cast %inverse_channel : index to i32
     %cf_f_u = scalar.uitofp %cf_i_u : i32 to f32
@@ -9293,39 +9453,45 @@ func.def @test.init.ffn_0_3.body(%channel0: index, %input: buffer, %gate: buffer
       %lo_d0 = index.constant 0 : index
       %hi_d0 = index.constant 4 : index
       %byte_d0 = scalar.constant 0 : i8
-      scf.for %i_d0 = [%lo_d0 to %hi_d0 step %one] {
-        view.store %byte_d0, %bytes_d[%i_d0] : i8, view<176xi8>
-      }
+      %fill_begin_d0 = index.constant 0 : offset
+      %fill_count_d0 = index.constant 4 : offset
+      %fill_at_d0 = index.add %o_d, %fill_begin_d0 : offset
+      buffer.fill %byte_d0, %down[%fill_at_d0], %fill_count_d0 : i8
       %lo_d1 = index.constant 4 : index
       %hi_d1 = index.constant 8 : index
       %byte_d1 = scalar.constant 1 : i8
-      scf.for %i_d1 = [%lo_d1 to %hi_d1 step %one] {
-        view.store %byte_d1, %bytes_d[%i_d1] : i8, view<176xi8>
-      }
+      %fill_begin_d1 = index.constant 4 : offset
+      %fill_count_d1 = index.constant 4 : offset
+      %fill_at_d1 = index.add %o_d, %fill_begin_d1 : offset
+      buffer.fill %byte_d1, %down[%fill_at_d1], %fill_count_d1 : i8
       %lo_d2 = index.constant 8 : index
       %hi_d2 = index.constant 12 : index
       %byte_d2 = scalar.constant 0 : i8
-      scf.for %i_d2 = [%lo_d2 to %hi_d2 step %one] {
-        view.store %byte_d2, %bytes_d[%i_d2] : i8, view<176xi8>
-      }
+      %fill_begin_d2 = index.constant 8 : offset
+      %fill_count_d2 = index.constant 4 : offset
+      %fill_at_d2 = index.add %o_d, %fill_begin_d2 : offset
+      buffer.fill %byte_d2, %down[%fill_at_d2], %fill_count_d2 : i8
       %lo_d3 = index.constant 12 : index
       %hi_d3 = index.constant 16 : index
       %byte_d3 = scalar.constant 1 : i8
-      scf.for %i_d3 = [%lo_d3 to %hi_d3 step %one] {
-        view.store %byte_d3, %bytes_d[%i_d3] : i8, view<176xi8>
-      }
+      %fill_begin_d3 = index.constant 12 : offset
+      %fill_count_d3 = index.constant 4 : offset
+      %fill_at_d3 = index.add %o_d, %fill_begin_d3 : offset
+      buffer.fill %byte_d3, %down[%fill_at_d3], %fill_count_d3 : i8
       %lo_d4 = index.constant 16 : index
       %hi_d4 = index.constant 48 : index
       %byte_d4 = scalar.constant 0 : i8
-      scf.for %i_d4 = [%lo_d4 to %hi_d4 step %one] {
-        view.store %byte_d4, %bytes_d[%i_d4] : i8, view<176xi8>
-      }
+      %fill_begin_d4 = index.constant 16 : offset
+      %fill_count_d4 = index.constant 32 : offset
+      %fill_at_d4 = index.add %o_d, %fill_begin_d4 : offset
+      buffer.fill %byte_d4, %down[%fill_at_d4], %fill_count_d4 : i8
       %lo_d5 = index.constant 48 : index
       %hi_d5 = index.constant 176 : index
       %byte_d5 = scalar.constant 17 : i8
-      scf.for %i_d5 = [%lo_d5 to %hi_d5 step %one] {
-        view.store %byte_d5, %bytes_d[%i_d5] : i8, view<176xi8>
-      }
+      %fill_begin_d5 = index.constant 48 : offset
+      %fill_count_d5 = index.constant 128 : offset
+      %fill_at_d5 = index.add %o_d, %fill_begin_d5 : offset
+      buffer.fill %byte_d5, %down[%fill_at_d5], %fill_count_d5 : i8
       %divisor_d = scalar.constant 4096.0 : f32
       %cf_i_d = index.cast %channel_factor : index to i32
       %cf_f_d = scalar.uitofp %cf_i_d : i32 to f32
@@ -9606,39 +9772,45 @@ func.def @test.init.ffn_1_3.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_g0 = index.constant 0 : index
     %hi_g0 = index.constant 4 : index
     %byte_g0 = scalar.constant 0 : i8
-    scf.for %i_g0 = [%lo_g0 to %hi_g0 step %one] {
-      view.store %byte_g0, %bytes_g[%i_g0] : i8, view<176xi8>
-    }
+    %fill_begin_g0 = index.constant 0 : offset
+    %fill_count_g0 = index.constant 4 : offset
+    %fill_at_g0 = index.add %o_g, %fill_begin_g0 : offset
+    buffer.fill %byte_g0, %gate[%fill_at_g0], %fill_count_g0 : i8
     %lo_g1 = index.constant 4 : index
     %hi_g1 = index.constant 8 : index
     %byte_g1 = scalar.constant 1 : i8
-    scf.for %i_g1 = [%lo_g1 to %hi_g1 step %one] {
-      view.store %byte_g1, %bytes_g[%i_g1] : i8, view<176xi8>
-    }
+    %fill_begin_g1 = index.constant 4 : offset
+    %fill_count_g1 = index.constant 4 : offset
+    %fill_at_g1 = index.add %o_g, %fill_begin_g1 : offset
+    buffer.fill %byte_g1, %gate[%fill_at_g1], %fill_count_g1 : i8
     %lo_g2 = index.constant 8 : index
     %hi_g2 = index.constant 12 : index
     %byte_g2 = scalar.constant 0 : i8
-    scf.for %i_g2 = [%lo_g2 to %hi_g2 step %one] {
-      view.store %byte_g2, %bytes_g[%i_g2] : i8, view<176xi8>
-    }
+    %fill_begin_g2 = index.constant 8 : offset
+    %fill_count_g2 = index.constant 4 : offset
+    %fill_at_g2 = index.add %o_g, %fill_begin_g2 : offset
+    buffer.fill %byte_g2, %gate[%fill_at_g2], %fill_count_g2 : i8
     %lo_g3 = index.constant 12 : index
     %hi_g3 = index.constant 16 : index
     %byte_g3 = scalar.constant 1 : i8
-    scf.for %i_g3 = [%lo_g3 to %hi_g3 step %one] {
-      view.store %byte_g3, %bytes_g[%i_g3] : i8, view<176xi8>
-    }
+    %fill_begin_g3 = index.constant 12 : offset
+    %fill_count_g3 = index.constant 4 : offset
+    %fill_at_g3 = index.add %o_g, %fill_begin_g3 : offset
+    buffer.fill %byte_g3, %gate[%fill_at_g3], %fill_count_g3 : i8
     %lo_g4 = index.constant 16 : index
     %hi_g4 = index.constant 48 : index
     %byte_g4 = scalar.constant 0 : i8
-    scf.for %i_g4 = [%lo_g4 to %hi_g4 step %one] {
-      view.store %byte_g4, %bytes_g[%i_g4] : i8, view<176xi8>
-    }
+    %fill_begin_g4 = index.constant 16 : offset
+    %fill_count_g4 = index.constant 32 : offset
+    %fill_at_g4 = index.add %o_g, %fill_begin_g4 : offset
+    buffer.fill %byte_g4, %gate[%fill_at_g4], %fill_count_g4 : i8
     %lo_g5 = index.constant 48 : index
     %hi_g5 = index.constant 176 : index
     %byte_g5 = scalar.constant 17 : i8
-    scf.for %i_g5 = [%lo_g5 to %hi_g5 step %one] {
-      view.store %byte_g5, %bytes_g[%i_g5] : i8, view<176xi8>
-    }
+    %fill_begin_g5 = index.constant 48 : offset
+    %fill_count_g5 = index.constant 128 : offset
+    %fill_at_g5 = index.add %o_g, %fill_begin_g5 : offset
+    buffer.fill %byte_g5, %gate[%fill_at_g5], %fill_count_g5 : i8
     %divisor_g = scalar.constant 4096.0 : f32
     %cf_i_g = index.cast %channel_factor : index to i32
     %cf_f_g = scalar.uitofp %cf_i_g : i32 to f32
@@ -9668,39 +9840,45 @@ func.def @test.init.ffn_1_3.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_u0 = index.constant 0 : index
     %hi_u0 = index.constant 4 : index
     %byte_u0 = scalar.constant 0 : i8
-    scf.for %i_u0 = [%lo_u0 to %hi_u0 step %one] {
-      view.store %byte_u0, %bytes_u[%i_u0] : i8, view<176xi8>
-    }
+    %fill_begin_u0 = index.constant 0 : offset
+    %fill_count_u0 = index.constant 4 : offset
+    %fill_at_u0 = index.add %o_u, %fill_begin_u0 : offset
+    buffer.fill %byte_u0, %up[%fill_at_u0], %fill_count_u0 : i8
     %lo_u1 = index.constant 4 : index
     %hi_u1 = index.constant 8 : index
     %byte_u1 = scalar.constant 1 : i8
-    scf.for %i_u1 = [%lo_u1 to %hi_u1 step %one] {
-      view.store %byte_u1, %bytes_u[%i_u1] : i8, view<176xi8>
-    }
+    %fill_begin_u1 = index.constant 4 : offset
+    %fill_count_u1 = index.constant 4 : offset
+    %fill_at_u1 = index.add %o_u, %fill_begin_u1 : offset
+    buffer.fill %byte_u1, %up[%fill_at_u1], %fill_count_u1 : i8
     %lo_u2 = index.constant 8 : index
     %hi_u2 = index.constant 12 : index
     %byte_u2 = scalar.constant 0 : i8
-    scf.for %i_u2 = [%lo_u2 to %hi_u2 step %one] {
-      view.store %byte_u2, %bytes_u[%i_u2] : i8, view<176xi8>
-    }
+    %fill_begin_u2 = index.constant 8 : offset
+    %fill_count_u2 = index.constant 4 : offset
+    %fill_at_u2 = index.add %o_u, %fill_begin_u2 : offset
+    buffer.fill %byte_u2, %up[%fill_at_u2], %fill_count_u2 : i8
     %lo_u3 = index.constant 12 : index
     %hi_u3 = index.constant 16 : index
     %byte_u3 = scalar.constant 1 : i8
-    scf.for %i_u3 = [%lo_u3 to %hi_u3 step %one] {
-      view.store %byte_u3, %bytes_u[%i_u3] : i8, view<176xi8>
-    }
+    %fill_begin_u3 = index.constant 12 : offset
+    %fill_count_u3 = index.constant 4 : offset
+    %fill_at_u3 = index.add %o_u, %fill_begin_u3 : offset
+    buffer.fill %byte_u3, %up[%fill_at_u3], %fill_count_u3 : i8
     %lo_u4 = index.constant 16 : index
     %hi_u4 = index.constant 48 : index
     %byte_u4 = scalar.constant 0 : i8
-    scf.for %i_u4 = [%lo_u4 to %hi_u4 step %one] {
-      view.store %byte_u4, %bytes_u[%i_u4] : i8, view<176xi8>
-    }
+    %fill_begin_u4 = index.constant 16 : offset
+    %fill_count_u4 = index.constant 32 : offset
+    %fill_at_u4 = index.add %o_u, %fill_begin_u4 : offset
+    buffer.fill %byte_u4, %up[%fill_at_u4], %fill_count_u4 : i8
     %lo_u5 = index.constant 48 : index
     %hi_u5 = index.constant 176 : index
     %byte_u5 = scalar.constant 17 : i8
-    scf.for %i_u5 = [%lo_u5 to %hi_u5 step %one] {
-      view.store %byte_u5, %bytes_u[%i_u5] : i8, view<176xi8>
-    }
+    %fill_begin_u5 = index.constant 48 : offset
+    %fill_count_u5 = index.constant 128 : offset
+    %fill_at_u5 = index.add %o_u, %fill_begin_u5 : offset
+    buffer.fill %byte_u5, %up[%fill_at_u5], %fill_count_u5 : i8
     %divisor_u = scalar.constant 8192.0 : f32
     %cf_i_u = index.cast %inverse_channel : index to i32
     %cf_f_u = scalar.uitofp %cf_i_u : i32 to f32
@@ -9733,27 +9911,31 @@ func.def @test.init.ffn_1_3.body(%channel0: index, %input: buffer, %gate: buffer
       %lo_d0 = index.constant 0 : index
       %hi_d0 = index.constant 128 : index
       %byte_d0 = scalar.constant 17 : i8
-      scf.for %i_d0 = [%lo_d0 to %hi_d0 step %one] {
-        view.store %byte_d0, %bytes_d[%i_d0] : i8, view<210xi8>
-      }
+      %fill_begin_d0 = index.constant 0 : offset
+      %fill_count_d0 = index.constant 128 : offset
+      %fill_at_d0 = index.add %o_d, %fill_begin_d0 : offset
+      buffer.fill %byte_d0, %down[%fill_at_d0], %fill_count_d0 : i8
       %lo_d1 = index.constant 128 : index
       %hi_d1 = index.constant 192 : index
       %byte_d1 = scalar.constant -86 : i8
-      scf.for %i_d1 = [%lo_d1 to %hi_d1 step %one] {
-        view.store %byte_d1, %bytes_d[%i_d1] : i8, view<210xi8>
-      }
+      %fill_begin_d1 = index.constant 128 : offset
+      %fill_count_d1 = index.constant 64 : offset
+      %fill_at_d1 = index.add %o_d, %fill_begin_d1 : offset
+      buffer.fill %byte_d1, %down[%fill_at_d1], %fill_count_d1 : i8
       %lo_d2 = index.constant 192 : index
       %hi_d2 = index.constant 208 : index
       %byte_d2 = scalar.constant 1 : i8
-      scf.for %i_d2 = [%lo_d2 to %hi_d2 step %one] {
-        view.store %byte_d2, %bytes_d[%i_d2] : i8, view<210xi8>
-      }
+      %fill_begin_d2 = index.constant 192 : offset
+      %fill_count_d2 = index.constant 16 : offset
+      %fill_at_d2 = index.add %o_d, %fill_begin_d2 : offset
+      buffer.fill %byte_d2, %down[%fill_at_d2], %fill_count_d2 : i8
       %lo_d3 = index.constant 208 : index
       %hi_d3 = index.constant 210 : index
       %byte_d3 = scalar.constant 0 : i8
-      scf.for %i_d3 = [%lo_d3 to %hi_d3 step %one] {
-        view.store %byte_d3, %bytes_d[%i_d3] : i8, view<210xi8>
-      }
+      %fill_begin_d3 = index.constant 208 : offset
+      %fill_count_d3 = index.constant 2 : offset
+      %fill_at_d3 = index.add %o_d, %fill_begin_d3 : offset
+      buffer.fill %byte_d3, %down[%fill_at_d3], %fill_count_d3 : i8
       %divisor_d = scalar.constant 4096.0 : f32
       %cf_i_d = index.cast %channel_factor : index to i32
       %cf_f_d = scalar.uitofp %cf_i_d : i32 to f32
@@ -10028,27 +10210,31 @@ func.def @test.init.ffn_2_3.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_g0 = index.constant 0 : index
     %hi_g0 = index.constant 128 : index
     %byte_g0 = scalar.constant 17 : i8
-    scf.for %i_g0 = [%lo_g0 to %hi_g0 step %one] {
-      view.store %byte_g0, %bytes_g[%i_g0] : i8, view<210xi8>
-    }
+    %fill_begin_g0 = index.constant 0 : offset
+    %fill_count_g0 = index.constant 128 : offset
+    %fill_at_g0 = index.add %o_g, %fill_begin_g0 : offset
+    buffer.fill %byte_g0, %gate[%fill_at_g0], %fill_count_g0 : i8
     %lo_g1 = index.constant 128 : index
     %hi_g1 = index.constant 192 : index
     %byte_g1 = scalar.constant -86 : i8
-    scf.for %i_g1 = [%lo_g1 to %hi_g1 step %one] {
-      view.store %byte_g1, %bytes_g[%i_g1] : i8, view<210xi8>
-    }
+    %fill_begin_g1 = index.constant 128 : offset
+    %fill_count_g1 = index.constant 64 : offset
+    %fill_at_g1 = index.add %o_g, %fill_begin_g1 : offset
+    buffer.fill %byte_g1, %gate[%fill_at_g1], %fill_count_g1 : i8
     %lo_g2 = index.constant 192 : index
     %hi_g2 = index.constant 208 : index
     %byte_g2 = scalar.constant 1 : i8
-    scf.for %i_g2 = [%lo_g2 to %hi_g2 step %one] {
-      view.store %byte_g2, %bytes_g[%i_g2] : i8, view<210xi8>
-    }
+    %fill_begin_g2 = index.constant 192 : offset
+    %fill_count_g2 = index.constant 16 : offset
+    %fill_at_g2 = index.add %o_g, %fill_begin_g2 : offset
+    buffer.fill %byte_g2, %gate[%fill_at_g2], %fill_count_g2 : i8
     %lo_g3 = index.constant 208 : index
     %hi_g3 = index.constant 210 : index
     %byte_g3 = scalar.constant 0 : i8
-    scf.for %i_g3 = [%lo_g3 to %hi_g3 step %one] {
-      view.store %byte_g3, %bytes_g[%i_g3] : i8, view<210xi8>
-    }
+    %fill_begin_g3 = index.constant 208 : offset
+    %fill_count_g3 = index.constant 2 : offset
+    %fill_at_g3 = index.add %o_g, %fill_begin_g3 : offset
+    buffer.fill %byte_g3, %gate[%fill_at_g3], %fill_count_g3 : i8
     %divisor_g = scalar.constant 4096.0 : f32
     %cf_i_g = index.cast %channel_factor : index to i32
     %cf_f_g = scalar.uitofp %cf_i_g : i32 to f32
@@ -10072,27 +10258,31 @@ func.def @test.init.ffn_2_3.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_u0 = index.constant 0 : index
     %hi_u0 = index.constant 128 : index
     %byte_u0 = scalar.constant 17 : i8
-    scf.for %i_u0 = [%lo_u0 to %hi_u0 step %one] {
-      view.store %byte_u0, %bytes_u[%i_u0] : i8, view<210xi8>
-    }
+    %fill_begin_u0 = index.constant 0 : offset
+    %fill_count_u0 = index.constant 128 : offset
+    %fill_at_u0 = index.add %o_u, %fill_begin_u0 : offset
+    buffer.fill %byte_u0, %up[%fill_at_u0], %fill_count_u0 : i8
     %lo_u1 = index.constant 128 : index
     %hi_u1 = index.constant 192 : index
     %byte_u1 = scalar.constant -86 : i8
-    scf.for %i_u1 = [%lo_u1 to %hi_u1 step %one] {
-      view.store %byte_u1, %bytes_u[%i_u1] : i8, view<210xi8>
-    }
+    %fill_begin_u1 = index.constant 128 : offset
+    %fill_count_u1 = index.constant 64 : offset
+    %fill_at_u1 = index.add %o_u, %fill_begin_u1 : offset
+    buffer.fill %byte_u1, %up[%fill_at_u1], %fill_count_u1 : i8
     %lo_u2 = index.constant 192 : index
     %hi_u2 = index.constant 208 : index
     %byte_u2 = scalar.constant 1 : i8
-    scf.for %i_u2 = [%lo_u2 to %hi_u2 step %one] {
-      view.store %byte_u2, %bytes_u[%i_u2] : i8, view<210xi8>
-    }
+    %fill_begin_u2 = index.constant 192 : offset
+    %fill_count_u2 = index.constant 16 : offset
+    %fill_at_u2 = index.add %o_u, %fill_begin_u2 : offset
+    buffer.fill %byte_u2, %up[%fill_at_u2], %fill_count_u2 : i8
     %lo_u3 = index.constant 208 : index
     %hi_u3 = index.constant 210 : index
     %byte_u3 = scalar.constant 0 : i8
-    scf.for %i_u3 = [%lo_u3 to %hi_u3 step %one] {
-      view.store %byte_u3, %bytes_u[%i_u3] : i8, view<210xi8>
-    }
+    %fill_begin_u3 = index.constant 208 : offset
+    %fill_count_u3 = index.constant 2 : offset
+    %fill_at_u3 = index.add %o_u, %fill_begin_u3 : offset
+    buffer.fill %byte_u3, %up[%fill_at_u3], %fill_count_u3 : i8
     %divisor_u = scalar.constant 8192.0 : f32
     %cf_i_u = index.cast %inverse_channel : index to i32
     %cf_f_u = scalar.uitofp %cf_i_u : i32 to f32
@@ -10119,39 +10309,45 @@ func.def @test.init.ffn_2_3.body(%channel0: index, %input: buffer, %gate: buffer
       %lo_d0 = index.constant 0 : index
       %hi_d0 = index.constant 4 : index
       %byte_d0 = scalar.constant 0 : i8
-      scf.for %i_d0 = [%lo_d0 to %hi_d0 step %one] {
-        view.store %byte_d0, %bytes_d[%i_d0] : i8, view<176xi8>
-      }
+      %fill_begin_d0 = index.constant 0 : offset
+      %fill_count_d0 = index.constant 4 : offset
+      %fill_at_d0 = index.add %o_d, %fill_begin_d0 : offset
+      buffer.fill %byte_d0, %down[%fill_at_d0], %fill_count_d0 : i8
       %lo_d1 = index.constant 4 : index
       %hi_d1 = index.constant 8 : index
       %byte_d1 = scalar.constant 1 : i8
-      scf.for %i_d1 = [%lo_d1 to %hi_d1 step %one] {
-        view.store %byte_d1, %bytes_d[%i_d1] : i8, view<176xi8>
-      }
+      %fill_begin_d1 = index.constant 4 : offset
+      %fill_count_d1 = index.constant 4 : offset
+      %fill_at_d1 = index.add %o_d, %fill_begin_d1 : offset
+      buffer.fill %byte_d1, %down[%fill_at_d1], %fill_count_d1 : i8
       %lo_d2 = index.constant 8 : index
       %hi_d2 = index.constant 12 : index
       %byte_d2 = scalar.constant 0 : i8
-      scf.for %i_d2 = [%lo_d2 to %hi_d2 step %one] {
-        view.store %byte_d2, %bytes_d[%i_d2] : i8, view<176xi8>
-      }
+      %fill_begin_d2 = index.constant 8 : offset
+      %fill_count_d2 = index.constant 4 : offset
+      %fill_at_d2 = index.add %o_d, %fill_begin_d2 : offset
+      buffer.fill %byte_d2, %down[%fill_at_d2], %fill_count_d2 : i8
       %lo_d3 = index.constant 12 : index
       %hi_d3 = index.constant 16 : index
       %byte_d3 = scalar.constant 1 : i8
-      scf.for %i_d3 = [%lo_d3 to %hi_d3 step %one] {
-        view.store %byte_d3, %bytes_d[%i_d3] : i8, view<176xi8>
-      }
+      %fill_begin_d3 = index.constant 12 : offset
+      %fill_count_d3 = index.constant 4 : offset
+      %fill_at_d3 = index.add %o_d, %fill_begin_d3 : offset
+      buffer.fill %byte_d3, %down[%fill_at_d3], %fill_count_d3 : i8
       %lo_d4 = index.constant 16 : index
       %hi_d4 = index.constant 48 : index
       %byte_d4 = scalar.constant 0 : i8
-      scf.for %i_d4 = [%lo_d4 to %hi_d4 step %one] {
-        view.store %byte_d4, %bytes_d[%i_d4] : i8, view<176xi8>
-      }
+      %fill_begin_d4 = index.constant 16 : offset
+      %fill_count_d4 = index.constant 32 : offset
+      %fill_at_d4 = index.add %o_d, %fill_begin_d4 : offset
+      buffer.fill %byte_d4, %down[%fill_at_d4], %fill_count_d4 : i8
       %lo_d5 = index.constant 48 : index
       %hi_d5 = index.constant 176 : index
       %byte_d5 = scalar.constant 17 : i8
-      scf.for %i_d5 = [%lo_d5 to %hi_d5 step %one] {
-        view.store %byte_d5, %bytes_d[%i_d5] : i8, view<176xi8>
-      }
+      %fill_begin_d5 = index.constant 48 : offset
+      %fill_count_d5 = index.constant 128 : offset
+      %fill_at_d5 = index.add %o_d, %fill_begin_d5 : offset
+      buffer.fill %byte_d5, %down[%fill_at_d5], %fill_count_d5 : i8
       %divisor_d = scalar.constant 4096.0 : f32
       %cf_i_d = index.cast %channel_factor : index to i32
       %cf_f_d = scalar.uitofp %cf_i_d : i32 to f32
@@ -10432,33 +10628,38 @@ func.def @test.init.ffn_3_3.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_g0 = index.constant 0 : index
     %hi_g0 = index.constant 4 : index
     %byte_g0 = scalar.constant 0 : i8
-    scf.for %i_g0 = [%lo_g0 to %hi_g0 step %one] {
-      view.store %byte_g0, %bytes_g[%i_g0] : i8, view<144xi8>
-    }
+    %fill_begin_g0 = index.constant 0 : offset
+    %fill_count_g0 = index.constant 4 : offset
+    %fill_at_g0 = index.add %o_g, %fill_begin_g0 : offset
+    buffer.fill %byte_g0, %gate[%fill_at_g0], %fill_count_g0 : i8
     %lo_g1 = index.constant 4 : index
     %hi_g1 = index.constant 8 : index
     %byte_g1 = scalar.constant 1 : i8
-    scf.for %i_g1 = [%lo_g1 to %hi_g1 step %one] {
-      view.store %byte_g1, %bytes_g[%i_g1] : i8, view<144xi8>
-    }
+    %fill_begin_g1 = index.constant 4 : offset
+    %fill_count_g1 = index.constant 4 : offset
+    %fill_at_g1 = index.add %o_g, %fill_begin_g1 : offset
+    buffer.fill %byte_g1, %gate[%fill_at_g1], %fill_count_g1 : i8
     %lo_g2 = index.constant 8 : index
     %hi_g2 = index.constant 12 : index
     %byte_g2 = scalar.constant 0 : i8
-    scf.for %i_g2 = [%lo_g2 to %hi_g2 step %one] {
-      view.store %byte_g2, %bytes_g[%i_g2] : i8, view<144xi8>
-    }
+    %fill_begin_g2 = index.constant 8 : offset
+    %fill_count_g2 = index.constant 4 : offset
+    %fill_at_g2 = index.add %o_g, %fill_begin_g2 : offset
+    buffer.fill %byte_g2, %gate[%fill_at_g2], %fill_count_g2 : i8
     %lo_g3 = index.constant 12 : index
     %hi_g3 = index.constant 16 : index
     %byte_g3 = scalar.constant 1 : i8
-    scf.for %i_g3 = [%lo_g3 to %hi_g3 step %one] {
-      view.store %byte_g3, %bytes_g[%i_g3] : i8, view<144xi8>
-    }
+    %fill_begin_g3 = index.constant 12 : offset
+    %fill_count_g3 = index.constant 4 : offset
+    %fill_at_g3 = index.add %o_g, %fill_begin_g3 : offset
+    buffer.fill %byte_g3, %gate[%fill_at_g3], %fill_count_g3 : i8
     %lo_g4 = index.constant 16 : index
     %hi_g4 = index.constant 144 : index
     %byte_g4 = scalar.constant 17 : i8
-    scf.for %i_g4 = [%lo_g4 to %hi_g4 step %one] {
-      view.store %byte_g4, %bytes_g[%i_g4] : i8, view<144xi8>
-    }
+    %fill_begin_g4 = index.constant 16 : offset
+    %fill_count_g4 = index.constant 128 : offset
+    %fill_at_g4 = index.add %o_g, %fill_begin_g4 : offset
+    buffer.fill %byte_g4, %gate[%fill_at_g4], %fill_count_g4 : i8
     %divisor_g = scalar.constant 4096.0 : f32
     %cf_i_g = index.cast %channel_factor : index to i32
     %cf_f_g = scalar.uitofp %cf_i_g : i32 to f32
@@ -10488,33 +10689,38 @@ func.def @test.init.ffn_3_3.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_u0 = index.constant 0 : index
     %hi_u0 = index.constant 4 : index
     %byte_u0 = scalar.constant 0 : i8
-    scf.for %i_u0 = [%lo_u0 to %hi_u0 step %one] {
-      view.store %byte_u0, %bytes_u[%i_u0] : i8, view<144xi8>
-    }
+    %fill_begin_u0 = index.constant 0 : offset
+    %fill_count_u0 = index.constant 4 : offset
+    %fill_at_u0 = index.add %o_u, %fill_begin_u0 : offset
+    buffer.fill %byte_u0, %up[%fill_at_u0], %fill_count_u0 : i8
     %lo_u1 = index.constant 4 : index
     %hi_u1 = index.constant 8 : index
     %byte_u1 = scalar.constant 1 : i8
-    scf.for %i_u1 = [%lo_u1 to %hi_u1 step %one] {
-      view.store %byte_u1, %bytes_u[%i_u1] : i8, view<144xi8>
-    }
+    %fill_begin_u1 = index.constant 4 : offset
+    %fill_count_u1 = index.constant 4 : offset
+    %fill_at_u1 = index.add %o_u, %fill_begin_u1 : offset
+    buffer.fill %byte_u1, %up[%fill_at_u1], %fill_count_u1 : i8
     %lo_u2 = index.constant 8 : index
     %hi_u2 = index.constant 12 : index
     %byte_u2 = scalar.constant 0 : i8
-    scf.for %i_u2 = [%lo_u2 to %hi_u2 step %one] {
-      view.store %byte_u2, %bytes_u[%i_u2] : i8, view<144xi8>
-    }
+    %fill_begin_u2 = index.constant 8 : offset
+    %fill_count_u2 = index.constant 4 : offset
+    %fill_at_u2 = index.add %o_u, %fill_begin_u2 : offset
+    buffer.fill %byte_u2, %up[%fill_at_u2], %fill_count_u2 : i8
     %lo_u3 = index.constant 12 : index
     %hi_u3 = index.constant 16 : index
     %byte_u3 = scalar.constant 1 : i8
-    scf.for %i_u3 = [%lo_u3 to %hi_u3 step %one] {
-      view.store %byte_u3, %bytes_u[%i_u3] : i8, view<144xi8>
-    }
+    %fill_begin_u3 = index.constant 12 : offset
+    %fill_count_u3 = index.constant 4 : offset
+    %fill_at_u3 = index.add %o_u, %fill_begin_u3 : offset
+    buffer.fill %byte_u3, %up[%fill_at_u3], %fill_count_u3 : i8
     %lo_u4 = index.constant 16 : index
     %hi_u4 = index.constant 144 : index
     %byte_u4 = scalar.constant 17 : i8
-    scf.for %i_u4 = [%lo_u4 to %hi_u4 step %one] {
-      view.store %byte_u4, %bytes_u[%i_u4] : i8, view<144xi8>
-    }
+    %fill_begin_u4 = index.constant 16 : offset
+    %fill_count_u4 = index.constant 128 : offset
+    %fill_at_u4 = index.add %o_u, %fill_begin_u4 : offset
+    buffer.fill %byte_u4, %up[%fill_at_u4], %fill_count_u4 : i8
     %divisor_u = scalar.constant 8192.0 : f32
     %cf_i_u = index.cast %inverse_channel : index to i32
     %cf_f_u = scalar.uitofp %cf_i_u : i32 to f32
@@ -10547,27 +10753,31 @@ func.def @test.init.ffn_3_3.body(%channel0: index, %input: buffer, %gate: buffer
       %lo_d0 = index.constant 0 : index
       %hi_d0 = index.constant 128 : index
       %byte_d0 = scalar.constant 17 : i8
-      scf.for %i_d0 = [%lo_d0 to %hi_d0 step %one] {
-        view.store %byte_d0, %bytes_d[%i_d0] : i8, view<210xi8>
-      }
+      %fill_begin_d0 = index.constant 0 : offset
+      %fill_count_d0 = index.constant 128 : offset
+      %fill_at_d0 = index.add %o_d, %fill_begin_d0 : offset
+      buffer.fill %byte_d0, %down[%fill_at_d0], %fill_count_d0 : i8
       %lo_d1 = index.constant 128 : index
       %hi_d1 = index.constant 192 : index
       %byte_d1 = scalar.constant -86 : i8
-      scf.for %i_d1 = [%lo_d1 to %hi_d1 step %one] {
-        view.store %byte_d1, %bytes_d[%i_d1] : i8, view<210xi8>
-      }
+      %fill_begin_d1 = index.constant 128 : offset
+      %fill_count_d1 = index.constant 64 : offset
+      %fill_at_d1 = index.add %o_d, %fill_begin_d1 : offset
+      buffer.fill %byte_d1, %down[%fill_at_d1], %fill_count_d1 : i8
       %lo_d2 = index.constant 192 : index
       %hi_d2 = index.constant 208 : index
       %byte_d2 = scalar.constant 1 : i8
-      scf.for %i_d2 = [%lo_d2 to %hi_d2 step %one] {
-        view.store %byte_d2, %bytes_d[%i_d2] : i8, view<210xi8>
-      }
+      %fill_begin_d2 = index.constant 192 : offset
+      %fill_count_d2 = index.constant 16 : offset
+      %fill_at_d2 = index.add %o_d, %fill_begin_d2 : offset
+      buffer.fill %byte_d2, %down[%fill_at_d2], %fill_count_d2 : i8
       %lo_d3 = index.constant 208 : index
       %hi_d3 = index.constant 210 : index
       %byte_d3 = scalar.constant 0 : i8
-      scf.for %i_d3 = [%lo_d3 to %hi_d3 step %one] {
-        view.store %byte_d3, %bytes_d[%i_d3] : i8, view<210xi8>
-      }
+      %fill_begin_d3 = index.constant 208 : offset
+      %fill_count_d3 = index.constant 2 : offset
+      %fill_at_d3 = index.add %o_d, %fill_begin_d3 : offset
+      buffer.fill %byte_d3, %down[%fill_at_d3], %fill_count_d3 : i8
       %divisor_d = scalar.constant 4096.0 : f32
       %cf_i_d = index.cast %channel_factor : index to i32
       %cf_f_d = scalar.uitofp %cf_i_d : i32 to f32
@@ -10842,39 +11052,45 @@ func.def @test.init.ffn_4_3.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_g0 = index.constant 0 : index
     %hi_g0 = index.constant 4 : index
     %byte_g0 = scalar.constant 0 : i8
-    scf.for %i_g0 = [%lo_g0 to %hi_g0 step %one] {
-      view.store %byte_g0, %bytes_g[%i_g0] : i8, view<176xi8>
-    }
+    %fill_begin_g0 = index.constant 0 : offset
+    %fill_count_g0 = index.constant 4 : offset
+    %fill_at_g0 = index.add %o_g, %fill_begin_g0 : offset
+    buffer.fill %byte_g0, %gate[%fill_at_g0], %fill_count_g0 : i8
     %lo_g1 = index.constant 4 : index
     %hi_g1 = index.constant 8 : index
     %byte_g1 = scalar.constant 1 : i8
-    scf.for %i_g1 = [%lo_g1 to %hi_g1 step %one] {
-      view.store %byte_g1, %bytes_g[%i_g1] : i8, view<176xi8>
-    }
+    %fill_begin_g1 = index.constant 4 : offset
+    %fill_count_g1 = index.constant 4 : offset
+    %fill_at_g1 = index.add %o_g, %fill_begin_g1 : offset
+    buffer.fill %byte_g1, %gate[%fill_at_g1], %fill_count_g1 : i8
     %lo_g2 = index.constant 8 : index
     %hi_g2 = index.constant 12 : index
     %byte_g2 = scalar.constant 0 : i8
-    scf.for %i_g2 = [%lo_g2 to %hi_g2 step %one] {
-      view.store %byte_g2, %bytes_g[%i_g2] : i8, view<176xi8>
-    }
+    %fill_begin_g2 = index.constant 8 : offset
+    %fill_count_g2 = index.constant 4 : offset
+    %fill_at_g2 = index.add %o_g, %fill_begin_g2 : offset
+    buffer.fill %byte_g2, %gate[%fill_at_g2], %fill_count_g2 : i8
     %lo_g3 = index.constant 12 : index
     %hi_g3 = index.constant 16 : index
     %byte_g3 = scalar.constant 1 : i8
-    scf.for %i_g3 = [%lo_g3 to %hi_g3 step %one] {
-      view.store %byte_g3, %bytes_g[%i_g3] : i8, view<176xi8>
-    }
+    %fill_begin_g3 = index.constant 12 : offset
+    %fill_count_g3 = index.constant 4 : offset
+    %fill_at_g3 = index.add %o_g, %fill_begin_g3 : offset
+    buffer.fill %byte_g3, %gate[%fill_at_g3], %fill_count_g3 : i8
     %lo_g4 = index.constant 16 : index
     %hi_g4 = index.constant 48 : index
     %byte_g4 = scalar.constant 0 : i8
-    scf.for %i_g4 = [%lo_g4 to %hi_g4 step %one] {
-      view.store %byte_g4, %bytes_g[%i_g4] : i8, view<176xi8>
-    }
+    %fill_begin_g4 = index.constant 16 : offset
+    %fill_count_g4 = index.constant 32 : offset
+    %fill_at_g4 = index.add %o_g, %fill_begin_g4 : offset
+    buffer.fill %byte_g4, %gate[%fill_at_g4], %fill_count_g4 : i8
     %lo_g5 = index.constant 48 : index
     %hi_g5 = index.constant 176 : index
     %byte_g5 = scalar.constant 17 : i8
-    scf.for %i_g5 = [%lo_g5 to %hi_g5 step %one] {
-      view.store %byte_g5, %bytes_g[%i_g5] : i8, view<176xi8>
-    }
+    %fill_begin_g5 = index.constant 48 : offset
+    %fill_count_g5 = index.constant 128 : offset
+    %fill_at_g5 = index.add %o_g, %fill_begin_g5 : offset
+    buffer.fill %byte_g5, %gate[%fill_at_g5], %fill_count_g5 : i8
     %divisor_g = scalar.constant 4096.0 : f32
     %cf_i_g = index.cast %channel_factor : index to i32
     %cf_f_g = scalar.uitofp %cf_i_g : i32 to f32
@@ -10904,39 +11120,45 @@ func.def @test.init.ffn_4_3.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_u0 = index.constant 0 : index
     %hi_u0 = index.constant 4 : index
     %byte_u0 = scalar.constant 0 : i8
-    scf.for %i_u0 = [%lo_u0 to %hi_u0 step %one] {
-      view.store %byte_u0, %bytes_u[%i_u0] : i8, view<176xi8>
-    }
+    %fill_begin_u0 = index.constant 0 : offset
+    %fill_count_u0 = index.constant 4 : offset
+    %fill_at_u0 = index.add %o_u, %fill_begin_u0 : offset
+    buffer.fill %byte_u0, %up[%fill_at_u0], %fill_count_u0 : i8
     %lo_u1 = index.constant 4 : index
     %hi_u1 = index.constant 8 : index
     %byte_u1 = scalar.constant 1 : i8
-    scf.for %i_u1 = [%lo_u1 to %hi_u1 step %one] {
-      view.store %byte_u1, %bytes_u[%i_u1] : i8, view<176xi8>
-    }
+    %fill_begin_u1 = index.constant 4 : offset
+    %fill_count_u1 = index.constant 4 : offset
+    %fill_at_u1 = index.add %o_u, %fill_begin_u1 : offset
+    buffer.fill %byte_u1, %up[%fill_at_u1], %fill_count_u1 : i8
     %lo_u2 = index.constant 8 : index
     %hi_u2 = index.constant 12 : index
     %byte_u2 = scalar.constant 0 : i8
-    scf.for %i_u2 = [%lo_u2 to %hi_u2 step %one] {
-      view.store %byte_u2, %bytes_u[%i_u2] : i8, view<176xi8>
-    }
+    %fill_begin_u2 = index.constant 8 : offset
+    %fill_count_u2 = index.constant 4 : offset
+    %fill_at_u2 = index.add %o_u, %fill_begin_u2 : offset
+    buffer.fill %byte_u2, %up[%fill_at_u2], %fill_count_u2 : i8
     %lo_u3 = index.constant 12 : index
     %hi_u3 = index.constant 16 : index
     %byte_u3 = scalar.constant 1 : i8
-    scf.for %i_u3 = [%lo_u3 to %hi_u3 step %one] {
-      view.store %byte_u3, %bytes_u[%i_u3] : i8, view<176xi8>
-    }
+    %fill_begin_u3 = index.constant 12 : offset
+    %fill_count_u3 = index.constant 4 : offset
+    %fill_at_u3 = index.add %o_u, %fill_begin_u3 : offset
+    buffer.fill %byte_u3, %up[%fill_at_u3], %fill_count_u3 : i8
     %lo_u4 = index.constant 16 : index
     %hi_u4 = index.constant 48 : index
     %byte_u4 = scalar.constant 0 : i8
-    scf.for %i_u4 = [%lo_u4 to %hi_u4 step %one] {
-      view.store %byte_u4, %bytes_u[%i_u4] : i8, view<176xi8>
-    }
+    %fill_begin_u4 = index.constant 16 : offset
+    %fill_count_u4 = index.constant 32 : offset
+    %fill_at_u4 = index.add %o_u, %fill_begin_u4 : offset
+    buffer.fill %byte_u4, %up[%fill_at_u4], %fill_count_u4 : i8
     %lo_u5 = index.constant 48 : index
     %hi_u5 = index.constant 176 : index
     %byte_u5 = scalar.constant 17 : i8
-    scf.for %i_u5 = [%lo_u5 to %hi_u5 step %one] {
-      view.store %byte_u5, %bytes_u[%i_u5] : i8, view<176xi8>
-    }
+    %fill_begin_u5 = index.constant 48 : offset
+    %fill_count_u5 = index.constant 128 : offset
+    %fill_at_u5 = index.add %o_u, %fill_begin_u5 : offset
+    buffer.fill %byte_u5, %up[%fill_at_u5], %fill_count_u5 : i8
     %divisor_u = scalar.constant 8192.0 : f32
     %cf_i_u = index.cast %inverse_channel : index to i32
     %cf_f_u = scalar.uitofp %cf_i_u : i32 to f32
@@ -10969,39 +11191,45 @@ func.def @test.init.ffn_4_3.body(%channel0: index, %input: buffer, %gate: buffer
       %lo_d0 = index.constant 0 : index
       %hi_d0 = index.constant 4 : index
       %byte_d0 = scalar.constant 0 : i8
-      scf.for %i_d0 = [%lo_d0 to %hi_d0 step %one] {
-        view.store %byte_d0, %bytes_d[%i_d0] : i8, view<176xi8>
-      }
+      %fill_begin_d0 = index.constant 0 : offset
+      %fill_count_d0 = index.constant 4 : offset
+      %fill_at_d0 = index.add %o_d, %fill_begin_d0 : offset
+      buffer.fill %byte_d0, %down[%fill_at_d0], %fill_count_d0 : i8
       %lo_d1 = index.constant 4 : index
       %hi_d1 = index.constant 8 : index
       %byte_d1 = scalar.constant 1 : i8
-      scf.for %i_d1 = [%lo_d1 to %hi_d1 step %one] {
-        view.store %byte_d1, %bytes_d[%i_d1] : i8, view<176xi8>
-      }
+      %fill_begin_d1 = index.constant 4 : offset
+      %fill_count_d1 = index.constant 4 : offset
+      %fill_at_d1 = index.add %o_d, %fill_begin_d1 : offset
+      buffer.fill %byte_d1, %down[%fill_at_d1], %fill_count_d1 : i8
       %lo_d2 = index.constant 8 : index
       %hi_d2 = index.constant 12 : index
       %byte_d2 = scalar.constant 0 : i8
-      scf.for %i_d2 = [%lo_d2 to %hi_d2 step %one] {
-        view.store %byte_d2, %bytes_d[%i_d2] : i8, view<176xi8>
-      }
+      %fill_begin_d2 = index.constant 8 : offset
+      %fill_count_d2 = index.constant 4 : offset
+      %fill_at_d2 = index.add %o_d, %fill_begin_d2 : offset
+      buffer.fill %byte_d2, %down[%fill_at_d2], %fill_count_d2 : i8
       %lo_d3 = index.constant 12 : index
       %hi_d3 = index.constant 16 : index
       %byte_d3 = scalar.constant 1 : i8
-      scf.for %i_d3 = [%lo_d3 to %hi_d3 step %one] {
-        view.store %byte_d3, %bytes_d[%i_d3] : i8, view<176xi8>
-      }
+      %fill_begin_d3 = index.constant 12 : offset
+      %fill_count_d3 = index.constant 4 : offset
+      %fill_at_d3 = index.add %o_d, %fill_begin_d3 : offset
+      buffer.fill %byte_d3, %down[%fill_at_d3], %fill_count_d3 : i8
       %lo_d4 = index.constant 16 : index
       %hi_d4 = index.constant 48 : index
       %byte_d4 = scalar.constant 0 : i8
-      scf.for %i_d4 = [%lo_d4 to %hi_d4 step %one] {
-        view.store %byte_d4, %bytes_d[%i_d4] : i8, view<176xi8>
-      }
+      %fill_begin_d4 = index.constant 16 : offset
+      %fill_count_d4 = index.constant 32 : offset
+      %fill_at_d4 = index.add %o_d, %fill_begin_d4 : offset
+      buffer.fill %byte_d4, %down[%fill_at_d4], %fill_count_d4 : i8
       %lo_d5 = index.constant 48 : index
       %hi_d5 = index.constant 176 : index
       %byte_d5 = scalar.constant 17 : i8
-      scf.for %i_d5 = [%lo_d5 to %hi_d5 step %one] {
-        view.store %byte_d5, %bytes_d[%i_d5] : i8, view<176xi8>
-      }
+      %fill_begin_d5 = index.constant 48 : offset
+      %fill_count_d5 = index.constant 128 : offset
+      %fill_at_d5 = index.add %o_d, %fill_begin_d5 : offset
+      buffer.fill %byte_d5, %down[%fill_at_d5], %fill_count_d5 : i8
       %divisor_d = scalar.constant 4096.0 : f32
       %cf_i_d = index.cast %channel_factor : index to i32
       %cf_f_d = scalar.uitofp %cf_i_d : i32 to f32
@@ -11282,27 +11510,31 @@ func.def @test.init.ffn_5_3.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_g0 = index.constant 0 : index
     %hi_g0 = index.constant 128 : index
     %byte_g0 = scalar.constant 17 : i8
-    scf.for %i_g0 = [%lo_g0 to %hi_g0 step %one] {
-      view.store %byte_g0, %bytes_g[%i_g0] : i8, view<210xi8>
-    }
+    %fill_begin_g0 = index.constant 0 : offset
+    %fill_count_g0 = index.constant 128 : offset
+    %fill_at_g0 = index.add %o_g, %fill_begin_g0 : offset
+    buffer.fill %byte_g0, %gate[%fill_at_g0], %fill_count_g0 : i8
     %lo_g1 = index.constant 128 : index
     %hi_g1 = index.constant 192 : index
     %byte_g1 = scalar.constant -86 : i8
-    scf.for %i_g1 = [%lo_g1 to %hi_g1 step %one] {
-      view.store %byte_g1, %bytes_g[%i_g1] : i8, view<210xi8>
-    }
+    %fill_begin_g1 = index.constant 128 : offset
+    %fill_count_g1 = index.constant 64 : offset
+    %fill_at_g1 = index.add %o_g, %fill_begin_g1 : offset
+    buffer.fill %byte_g1, %gate[%fill_at_g1], %fill_count_g1 : i8
     %lo_g2 = index.constant 192 : index
     %hi_g2 = index.constant 208 : index
     %byte_g2 = scalar.constant 1 : i8
-    scf.for %i_g2 = [%lo_g2 to %hi_g2 step %one] {
-      view.store %byte_g2, %bytes_g[%i_g2] : i8, view<210xi8>
-    }
+    %fill_begin_g2 = index.constant 192 : offset
+    %fill_count_g2 = index.constant 16 : offset
+    %fill_at_g2 = index.add %o_g, %fill_begin_g2 : offset
+    buffer.fill %byte_g2, %gate[%fill_at_g2], %fill_count_g2 : i8
     %lo_g3 = index.constant 208 : index
     %hi_g3 = index.constant 210 : index
     %byte_g3 = scalar.constant 0 : i8
-    scf.for %i_g3 = [%lo_g3 to %hi_g3 step %one] {
-      view.store %byte_g3, %bytes_g[%i_g3] : i8, view<210xi8>
-    }
+    %fill_begin_g3 = index.constant 208 : offset
+    %fill_count_g3 = index.constant 2 : offset
+    %fill_at_g3 = index.add %o_g, %fill_begin_g3 : offset
+    buffer.fill %byte_g3, %gate[%fill_at_g3], %fill_count_g3 : i8
     %divisor_g = scalar.constant 4096.0 : f32
     %cf_i_g = index.cast %channel_factor : index to i32
     %cf_f_g = scalar.uitofp %cf_i_g : i32 to f32
@@ -11326,27 +11558,31 @@ func.def @test.init.ffn_5_3.body(%channel0: index, %input: buffer, %gate: buffer
     %lo_u0 = index.constant 0 : index
     %hi_u0 = index.constant 128 : index
     %byte_u0 = scalar.constant 17 : i8
-    scf.for %i_u0 = [%lo_u0 to %hi_u0 step %one] {
-      view.store %byte_u0, %bytes_u[%i_u0] : i8, view<210xi8>
-    }
+    %fill_begin_u0 = index.constant 0 : offset
+    %fill_count_u0 = index.constant 128 : offset
+    %fill_at_u0 = index.add %o_u, %fill_begin_u0 : offset
+    buffer.fill %byte_u0, %up[%fill_at_u0], %fill_count_u0 : i8
     %lo_u1 = index.constant 128 : index
     %hi_u1 = index.constant 192 : index
     %byte_u1 = scalar.constant -86 : i8
-    scf.for %i_u1 = [%lo_u1 to %hi_u1 step %one] {
-      view.store %byte_u1, %bytes_u[%i_u1] : i8, view<210xi8>
-    }
+    %fill_begin_u1 = index.constant 128 : offset
+    %fill_count_u1 = index.constant 64 : offset
+    %fill_at_u1 = index.add %o_u, %fill_begin_u1 : offset
+    buffer.fill %byte_u1, %up[%fill_at_u1], %fill_count_u1 : i8
     %lo_u2 = index.constant 192 : index
     %hi_u2 = index.constant 208 : index
     %byte_u2 = scalar.constant 1 : i8
-    scf.for %i_u2 = [%lo_u2 to %hi_u2 step %one] {
-      view.store %byte_u2, %bytes_u[%i_u2] : i8, view<210xi8>
-    }
+    %fill_begin_u2 = index.constant 192 : offset
+    %fill_count_u2 = index.constant 16 : offset
+    %fill_at_u2 = index.add %o_u, %fill_begin_u2 : offset
+    buffer.fill %byte_u2, %up[%fill_at_u2], %fill_count_u2 : i8
     %lo_u3 = index.constant 208 : index
     %hi_u3 = index.constant 210 : index
     %byte_u3 = scalar.constant 0 : i8
-    scf.for %i_u3 = [%lo_u3 to %hi_u3 step %one] {
-      view.store %byte_u3, %bytes_u[%i_u3] : i8, view<210xi8>
-    }
+    %fill_begin_u3 = index.constant 208 : offset
+    %fill_count_u3 = index.constant 2 : offset
+    %fill_at_u3 = index.add %o_u, %fill_begin_u3 : offset
+    buffer.fill %byte_u3, %up[%fill_at_u3], %fill_count_u3 : i8
     %divisor_u = scalar.constant 8192.0 : f32
     %cf_i_u = index.cast %inverse_channel : index to i32
     %cf_f_u = scalar.uitofp %cf_i_u : i32 to f32
@@ -11373,27 +11609,31 @@ func.def @test.init.ffn_5_3.body(%channel0: index, %input: buffer, %gate: buffer
       %lo_d0 = index.constant 0 : index
       %hi_d0 = index.constant 128 : index
       %byte_d0 = scalar.constant 17 : i8
-      scf.for %i_d0 = [%lo_d0 to %hi_d0 step %one] {
-        view.store %byte_d0, %bytes_d[%i_d0] : i8, view<210xi8>
-      }
+      %fill_begin_d0 = index.constant 0 : offset
+      %fill_count_d0 = index.constant 128 : offset
+      %fill_at_d0 = index.add %o_d, %fill_begin_d0 : offset
+      buffer.fill %byte_d0, %down[%fill_at_d0], %fill_count_d0 : i8
       %lo_d1 = index.constant 128 : index
       %hi_d1 = index.constant 192 : index
       %byte_d1 = scalar.constant -86 : i8
-      scf.for %i_d1 = [%lo_d1 to %hi_d1 step %one] {
-        view.store %byte_d1, %bytes_d[%i_d1] : i8, view<210xi8>
-      }
+      %fill_begin_d1 = index.constant 128 : offset
+      %fill_count_d1 = index.constant 64 : offset
+      %fill_at_d1 = index.add %o_d, %fill_begin_d1 : offset
+      buffer.fill %byte_d1, %down[%fill_at_d1], %fill_count_d1 : i8
       %lo_d2 = index.constant 192 : index
       %hi_d2 = index.constant 208 : index
       %byte_d2 = scalar.constant 1 : i8
-      scf.for %i_d2 = [%lo_d2 to %hi_d2 step %one] {
-        view.store %byte_d2, %bytes_d[%i_d2] : i8, view<210xi8>
-      }
+      %fill_begin_d2 = index.constant 192 : offset
+      %fill_count_d2 = index.constant 16 : offset
+      %fill_at_d2 = index.add %o_d, %fill_begin_d2 : offset
+      buffer.fill %byte_d2, %down[%fill_at_d2], %fill_count_d2 : i8
       %lo_d3 = index.constant 208 : index
       %hi_d3 = index.constant 210 : index
       %byte_d3 = scalar.constant 0 : i8
-      scf.for %i_d3 = [%lo_d3 to %hi_d3 step %one] {
-        view.store %byte_d3, %bytes_d[%i_d3] : i8, view<210xi8>
-      }
+      %fill_begin_d3 = index.constant 208 : offset
+      %fill_count_d3 = index.constant 2 : offset
+      %fill_at_d3 = index.add %o_d, %fill_begin_d3 : offset
+      buffer.fill %byte_d3, %down[%fill_at_d3], %fill_count_d3 : i8
       %divisor_d = scalar.constant 4096.0 : f32
       %cf_i_d = index.cast %channel_factor : index to i32
       %cf_f_d = scalar.uitofp %cf_i_d : i32 to f32
