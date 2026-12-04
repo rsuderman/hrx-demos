@@ -379,9 +379,29 @@ genrule(
     "bc",
 ]]
 
+# Prepare only the classic correctness test's fast bytecode input. The original
+# text and bytecode aggregations remain available for source-level diagnostics.
+# Root selection and simplification run in the build rather than repeatedly in
+# the hardware test's per-scenario compiler preparation.
+genrule(
+    name = "independent_classic_prepared_bc",
+    testonly = True,
+    srcs = [":independent_classic_text"],
+    outs = ["independent_classic_prepared.loombc"],
+    cmd = "set -o pipefail; " +
+          "$(execpath @hrx_system//loom/src/loom/tools/loom-link) $(location :independent_classic_text) " +
+          "--mode=link --include-input-tests --strip-debug --to=bc --output=- | " +
+          "$(execpath @hrx_system//loom/src/loom/tools/loom-opt) " +
+          "--pass=canonicalize --pass=cse --to=bytecode --output=$@",
+    tools = [
+        "@hrx_system//loom/src/loom/tools/loom-link",
+        "@hrx_system//loom/src/loom/tools/loom-opt",
+    ],
+)
+
 [loom_test(
     name = "independent_" + mode + "_" + format + "_test",
-    srcs = [":independent_" + mode + "_" + format],
+    srcs = [":independent_classic_prepared_bc"] if mode == "classic" and format == "bc" else [":independent_" + mode + "_" + format],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     tags = ["manual"] if format == "text" else [],
