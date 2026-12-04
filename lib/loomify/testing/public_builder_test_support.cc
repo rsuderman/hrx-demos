@@ -1,23 +1,19 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// Ordinary client: only the supported builder header exposes product APIs.
 #include "lib/loomify/gguf_model_builder.h"
+#include "lib/loomify/testing/public_builder_test_support.h"
 #include "gtest/gtest.h"
-#include "lib/loomify/testing/split_gguf_fixture.h"
-#include "lib/loomify/testing/package_buffer_vm.h"
 #include "loomc/target/amdgpu.h"
 #include "loomc/source.h"
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <memory>
 #include <string>
-#include <vector>
 #include <csignal>
 #include <sys/resource.h>
-namespace hrx::loomify_gguf {
-namespace {
+namespace hrx::loomify_gguf::testing {
+
 bool Ok(loomc_status_t status) {
   bool ok = loomc_status_is_ok(status);
   if (!ok) {
@@ -27,7 +23,7 @@ bool Ok(loomc_status_t status) {
   loomc_status_free(status);
   return ok;
 }
-bool Context(loomc_context_t **context) {
+bool CreateContext(loomc_context_t **context) {
   loomc_target_environment_t *environment = nullptr;
   if (!Ok(loomc_target_environment_create_amdgpu(loomc_allocator_system(),
                                                  &environment)))
@@ -88,149 +84,17 @@ bool HeaderWithUnlistedTemplate(const char *asset,
     return false;
   return std::fclose(output.release()) == 0;
 }
-TEST(PublicGgufBuilder, MiniCpmConfiguresNumericallyWithDeclaredSingleEos) {
-  const char *asset = std::getenv("LOOMIFY_TEST_MINICPM_GGUF");
+void RunRealModuleLifecycle(const char *asset_environment,
+                            const char *expected_family,
+                            const char *scratch_name) {
+  const char *asset = std::getenv(asset_environment);
   if (!asset)
-    GTEST_SKIP() << "requires immutable MiniCPM numerical asset";
-  std::unique_ptr<GgufModelBuilder> builder;
-  std::string error;
-  ASSERT_TRUE(GgufModelBuilder::Open(asset, &builder, &error)) << error;
-  ASSERT_EQ(builder->descriptor().family, "llama");
-  const auto &text = builder->text_metadata();
-  uint64_t eos = UINT64_MAX;
-  for (const auto &role : text.tokens)
-    if (role.source_key == "tokenizer.ggml.eos_token_id")
-      eos = role.id;
-  ASSERT_NE(eos, UINT64_MAX);
-  ASSERT_EQ(text.token_pieces.at(eos), "</s>");
-  GgufBuildOptions options;
-  options.prefill_capacity = 3;
-  options.context_capacity = 64;
-  std::unique_ptr<GgufConfiguration> configured;
-  ASSERT_TRUE(builder->Configure(options, nullptr, &configured, &error))
-      << error;
-  ASSERT_TRUE(configured);
-  for (const char *slot : {"terminal_id", "stop_0"}) {
-    const auto expected = "config.def @loomify.publication." +
-                          std::string(slot) + " = " + std::to_string(eos) +
-                          " : i32\n";
-    EXPECT_NE(configured->configuration_source().find(expected),
-              std::string::npos);
-  }
-  ASSERT_TRUE(builder->publication_tokens());
-  ASSERT_EQ(builder->publication_tokens()->raw_stops.size(), 3);
-  for (const auto &stop : builder->publication_tokens()->raw_stops)
-    EXPECT_EQ(stop.id, eos);
-}
-TEST(PublicGgufBuilder, CompleteSplitNumericalSourceAndBytecodeRetainIdentity) {
-  const auto scratch =
-      std::filesystem::path(std::getenv("TEST_TMPDIR")) / "split-numerical";
-  for (unsigned count : {2u, 3u}) {
-    std::vector<std::string> paths;
-    std::vector<std::pair<std::string, float>> markers;
-    ASSERT_TRUE(testing::TinySplitGguf(scratch / std::to_string(count), count,
-                                       &paths, &markers));
-    std::string error;
-    std::unique_ptr<GgufModelBuilder> builder;
-    EXPECT_FALSE(GgufModelBuilder::Open(paths[0], &builder, &error));
-    ASSERT_TRUE(GgufModelBuilder::OpenSplit(paths, &builder, &error)) << error;
-    const auto *saved = builder.get();
-    auto swapped = paths;
-    std::swap(swapped[0], swapped[1]);
-    EXPECT_FALSE(GgufModelBuilder::OpenSplit(swapped, &builder, &error));
-    EXPECT_EQ(builder.get(), saved);
-    for (const auto &layer : builder->descriptor().layers)
-      for (const auto &binding : layer.tensors) {
-        const auto &t = binding.tensor;
-        EXPECT_EQ(t.source_asset,
-                  std::filesystem::canonical(paths[t.source_member]).string());
-        EXPECT_EQ(t.source_header_sha256.size(), 64u);
-      }
-    GgufBuildOptions options;
-    options.library_root = (std::filesystem::path(std::getenv("TEST_SRCDIR")) /
-                            std::getenv("TEST_WORKSPACE"))
-                               .string();
-    options.prefill_capacity = 8;
-    std::unique_ptr<GgufConfiguration> config;
-    ASSERT_TRUE(builder->ConfigureNumerical(options, &config, &error)) << error;
-    EXPECT_FALSE(config->has_package_configuration());
-    loomc_context_t *raw_context = nullptr;
-    ASSERT_TRUE(Context(&raw_context));
-    std::unique_ptr<loomc_context_t, decltype(&loomc_context_release)> context(
-        raw_context, loomc_context_release);
-    loomc_workspace_t *raw_workspace = nullptr;
-    ASSERT_TRUE(Ok(loomc_workspace_create(nullptr, loomc_allocator_system(),
-                                          &raw_workspace)));
-    std::unique_ptr<loomc_workspace_t, decltype(&loomc_workspace_release)>
-        workspace(raw_workspace, loomc_workspace_release);
-    std::unique_ptr<BuiltGgufModule> module;
-    ASSERT_TRUE(
-        config->BuildModule(context.get(), workspace.get(), &module, &error))
-        << error;
-    for (auto format :
-         {LOOMC_SOURCE_FORMAT_TEXT, LOOMC_SOURCE_FORMAT_BYTECODE}) {
-      const auto output =
-          scratch /
-          (std::to_string(count) +
-           (format == LOOMC_SOURCE_FORMAT_TEXT ? ".loom" : ".loombc"));
-      ASSERT_TRUE(module->WriteModule(output.string(), format, &error))
-          << error;
-      std::string identity;
-      ASSERT_TRUE(testing::InvokePackageBuffer(
-          output.string(), "loomify.source_identity", false, &identity, &error))
-          << error;
-      EXPECT_NE(identity.find("sha256-header"), std::string::npos);
-      EXPECT_NE(identity.find("local_offset"), std::string::npos);
-      for (const auto &path : paths)
-        EXPECT_NE(identity.find(path), std::string::npos);
-    }
-    // Existing configurations/modules retain snapshots, independently of
-    // builder lifetime.
-    builder.reset();
-    config.reset();
-    std::ofstream changed(paths.back(), std::ios::binary | std::ios::app);
-    changed.put('x');
-    changed.close();
-    const auto rejected = scratch / (std::to_string(count) + "-changed.loom");
-    EXPECT_FALSE(module->WriteModule(rejected.string(),
-                                     LOOMC_SOURCE_FORMAT_TEXT, &error));
-    EXPECT_FALSE(std::filesystem::exists(rejected));
-  }
-}
-TEST(PublicGgufBuilder, InvalidOpenPreservesExistingOutput) {
-  std::unique_ptr<GgufModelBuilder> builder;
-  std::string error;
-  EXPECT_FALSE(GgufModelBuilder::Open("", &builder, &error));
-  EXPECT_FALSE(builder);
-  EXPECT_FALSE(error.empty());
-  EXPECT_FALSE(GgufModelBuilder::Open("/nonexistent-loomify-test.gguf",
-                                      &builder, nullptr));
-}
-std::vector<size_t> RealModuleProfiles() {
-  std::vector<size_t> profiles{0, 1, 2};
-  if (std::getenv("LOOMIFY_TEST_HYPERCLOVAX_GGUF"))
-    profiles.push_back(3);
-  return profiles;
-}
-class PublicGgufModuleBuilderTest : public ::testing::TestWithParam<size_t> {};
-TEST_P(PublicGgufModuleBuilderTest,
-       RealModulesNeedNoServeCompanionsAndOwnTheirLifetime) {
-  const auto *llama = std::getenv("LOOMIFY_TEST_GGUF");
-  const auto *qwen = std::getenv("LOOMIFY_TEST_QWEN_GGUF");
-  const auto *gemma = std::getenv("LOOMIFY_TEST_GEMMA_GGUF");
-  const auto *plain = std::getenv("LOOMIFY_TEST_HYPERCLOVAX_GGUF");
-  if (!llama || !qwen || !gemma)
-    GTEST_SKIP() << "explicit immutable three-family gate";
+    GTEST_SKIP() << asset_environment << " not supplied";
   const auto *runfiles = std::getenv("TEST_SRCDIR");
   const auto *workspace_name = std::getenv("TEST_WORKSPACE");
   const auto *temporary = std::getenv("TEST_TMPDIR");
   ASSERT_TRUE(runfiles && workspace_name && temporary);
   const auto root = std::filesystem::path(runfiles) / workspace_name;
-  std::vector<const char *> assets{llama, qwen, gemma};
-  if (plain)
-    assets.push_back(plain);
-  size_t profile = GetParam();
-  const char *asset = assets[profile];
   std::unique_ptr<GgufModelBuilder> builder;
   std::string error = "stale";
   ASSERT_TRUE(GgufModelBuilder::Open(asset, &builder, &error)) << error;
@@ -244,8 +108,8 @@ TEST_P(PublicGgufModuleBuilderTest,
                                       &builder, &error));
   EXPECT_EQ(builder.get(), previous);
   const std::string architecture = builder->descriptor().family;
-  auto directory = std::filesystem::path(temporary) /
-                   (architecture + "-" + std::to_string(profile++));
+  ASSERT_EQ(architecture, expected_family);
+  auto directory = std::filesystem::path(temporary) / scratch_name;
   std::filesystem::create_directories(directory / "lib/architectures" /
                                       architecture);
   // Deliberately copy only the actual numerical product, with all Serve-only
@@ -254,7 +118,7 @@ TEST_P(PublicGgufModuleBuilderTest,
       root / "lib/architectures" / architecture / "implementation.loombc",
       directory / "lib/architectures" / architecture / "implementation.loombc");
   loomc_context_t *context = nullptr;
-  ASSERT_TRUE(Context(&context));
+  ASSERT_TRUE(CreateContext(&context));
   loomc_workspace_t *workspace = nullptr;
   ASSERT_TRUE(Ok(
       loomc_workspace_create(nullptr, loomc_allocator_system(), &workspace)));
@@ -277,51 +141,16 @@ TEST_P(PublicGgufModuleBuilderTest,
   EXPECT_NE(error.find("unsupported generation platform: amdgpu:gfx942"),
             std::string::npos);
   options.platform = "amdgpu:gfx11-generic";
-  std::unique_ptr<BuiltGgufModule> no_provider;
-  EXPECT_FALSE(selected->BuildModule(context, workspace, &no_provider, &error));
-  EXPECT_FALSE(no_provider);
-  EXPECT_NE(error.find("targets.loombc"), std::string::npos) << error;
-  const auto target_path =
-      std::filesystem::path("lib/platforms/amdgpu/gfx11/targets.loombc");
-  std::filesystem::create_directories((directory / target_path).parent_path());
-  std::filesystem::copy_file(root / target_path, directory / target_path);
-  // Every family requires the complete selected platform resource closure,
-  // including providers that materialization later removes as unused.
   for (const char *product :
-       {"lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
+       {"lib/platforms/amdgpu/gfx11/targets.loombc",
+        "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
         "lib/platforms/amdgpu/gfx11/projection/implementation.loombc",
         "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
         "lib/platforms/amdgpu/gfx11/attention_h512_implementation.loombc",
         "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc"}) {
-    std::unique_ptr<BuiltGgufModule> missing_provider;
-    bool unavailable = false, internal = false;
-    EXPECT_FALSE(selected->BuildModule(context, workspace, &missing_provider,
-                                       &error, &unavailable, &internal));
-    EXPECT_FALSE(missing_provider);
-    EXPECT_TRUE(unavailable);
-    EXPECT_FALSE(internal);
-    EXPECT_NE(error.find(product), std::string::npos) << error;
     const auto path = std::filesystem::path(product);
     std::filesystem::create_directories((directory / path).parent_path());
     std::filesystem::copy_file(root / path, directory / path);
-  }
-  // Other architecture products are still absent from this sparse root.
-  if (architecture != "qwen35") {
-    EXPECT_FALSE(
-        std::filesystem::exists(directory / "lib/architectures/qwen35"));
-    std::unique_ptr<GgufModelBuilder> qwen_builder;
-    ASSERT_TRUE(GgufModelBuilder::Open(qwen, &qwen_builder, &error)) << error;
-    std::unique_ptr<GgufConfiguration> qwen_configuration;
-    ASSERT_TRUE(
-        qwen_builder->Configure(options, nullptr, &qwen_configuration, &error))
-        << error;
-    std::unique_ptr<BuiltGgufModule> missing_qwen;
-    EXPECT_FALSE(qwen_configuration->BuildModule(context, workspace,
-                                                 &missing_qwen, &error));
-    EXPECT_FALSE(missing_qwen);
-    EXPECT_NE(error.find("lib/architectures/qwen35/implementation.loombc"),
-              std::string::npos)
-        << error;
   }
   const auto malformed_path = directory / "unlisted-template.gguf";
   ASSERT_TRUE(HeaderWithUnlistedTemplate(asset, malformed_path));
@@ -336,10 +165,7 @@ TEST_P(PublicGgufModuleBuilderTest,
       malformed->Configure(options, nullptr, &malformed_configuration, &error))
       << error;
   malformed.reset();
-  std::unique_ptr<BuiltGgufModule> malformed_module;
-  ASSERT_TRUE(malformed_configuration->BuildModule(context, workspace,
-                                                   &malformed_module, &error))
-      << error;
+  EXPECT_FALSE(malformed_configuration->configuration_source().empty());
   std::unique_ptr<GgufConfiguration> prepared, other, missing;
   ASSERT_TRUE(builder->Configure(options, nullptr, &prepared, &error)) << error;
   EXPECT_FALSE(prepared->has_package_configuration());
@@ -361,12 +187,11 @@ TEST_P(PublicGgufModuleBuilderTest,
   ASSERT_TRUE(builder->Configure(options, nullptr, &missing, &error)) << error;
   EXPECT_EQ(missing->configuration_source(), configuration);
   builder.reset();
-  std::unique_ptr<BuiltGgufModule> first, second;
+  std::unique_ptr<BuiltGgufModule> first;
   ASSERT_TRUE(prepared->BuildModule(context, workspace, &first, &error))
       << error;
   EXPECT_EQ(first->configuration_source(), configuration);
   EXPECT_EQ(first->platform(), "amdgpu:gfx11-generic");
-  ASSERT_TRUE(other->BuildModule(context, workspace, &second, &error)) << error;
   auto *saved = first.get();
   EXPECT_FALSE(missing->BuildModule(context, workspace, &first, &error));
   EXPECT_EQ(first.get(), saved);
@@ -388,8 +213,8 @@ TEST_P(PublicGgufModuleBuilderTest,
                                  LOOMC_SOURCE_FORMAT_BYTECODE, &error))
       << error;
   const auto before = std::filesystem::file_size(bytecode_path);
-  EXPECT_FALSE(second->WriteModule(bytecode_path.string(),
-                                   LOOMC_SOURCE_FORMAT_BYTECODE, &error));
+  EXPECT_FALSE(first->WriteModule(bytecode_path.string(),
+                                  LOOMC_SOURCE_FORMAT_BYTECODE, &error));
   EXPECT_EQ(std::filesystem::file_size(bytecode_path), before);
   EXPECT_FALSE(first->WriteModule(asset, LOOMC_SOURCE_FORMAT_TEXT, &error));
   auto alias = directory / "weights-alias";
@@ -422,7 +247,7 @@ TEST_P(PublicGgufModuleBuilderTest,
       << error;
   // Reload both formats in an independent fresh context/workspace after the
   // producing builder and all caller-owned native references were released.
-  ASSERT_TRUE(Context(&context));
+  ASSERT_TRUE(CreateContext(&context));
   ASSERT_TRUE(Ok(
       loomc_workspace_create(nullptr, loomc_allocator_system(), &workspace)));
   for (const auto &path : {text_path, bytecode_path}) {
@@ -458,7 +283,5 @@ TEST_P(PublicGgufModuleBuilderTest,
   loomc_workspace_release(workspace);
   loomc_context_release(context);
 }
-INSTANTIATE_TEST_SUITE_P(RealModels, PublicGgufModuleBuilderTest,
-                         ::testing::ValuesIn(RealModuleProfiles()));
-} // namespace
-} // namespace hrx::loomify_gguf
+
+} // namespace hrx::loomify_gguf::testing

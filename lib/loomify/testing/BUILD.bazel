@@ -231,32 +231,94 @@ iree_cc_library(
     ],
 )
 
+_PUBLIC_BUILDER_PLATFORM_DATA = [
+    "//lib/platforms/amdgpu/gfx11:targets",
+    "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
+    "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
+    "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
+    "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
+    "//lib/platforms/amdgpu/gfx11/projection:implementation",
+]
+
+iree_cc_library(
+    name = "public_builder_test_support",
+    testonly = True,
+    srcs = ["public_builder_test_support.cc"],
+    hdrs = ["public_builder_test_support.h"],
+    cxxopts = _CXXOPTS,
+    deps = [
+        "//lib/loomify:gguf_model_builder",
+        "@googletest//:gtest",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)
+
 cc_test(
-    name = "public_builder_test",
+    name = "public_builder_core_test",
     size = "medium",
     srcs = [
-        "public_builder_test.cc",
+        "public_builder_core_test.cc",
         "split_gguf_fixture.h",
     ],
     copts = _CXXOPTS,
-    data = [
-        "//lib/serving:export_products",
-        "//lib/architectures/llama:implementation",
-        "//lib/architectures/lfm3:implementation",
-        "//lib/architectures/qwen35:implementation",
-        "//lib/architectures/gemma3:implementation",
-        "//lib/platforms/amdgpu/gfx11:targets",
-        "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
-        "//lib/platforms/amdgpu/gfx11/projection:implementation",
-    ],
+    data = ["//lib/architectures/qwen3:implementation"] + _PUBLIC_BUILDER_PLATFORM_DATA,
     linkstatic = True,
-    shard_count = 4,
     deps = [
-        ":qwen3_fixture",
         ":package_buffer_vm",
+        ":public_builder_test_support",
+        ":qwen3_fixture",
         "//lib/loomify:gguf_model_builder",
         "@googletest//:gtest_main",
-        "@hrx_system//loom/binding/c/target/amdgpu",
+    ],
+)
+
+cc_test(
+    name = "public_builder_llama_test",
+    size = "medium",
+    srcs = ["public_builder_llama_test.cc"],
+    copts = _CXXOPTS,
+    data = ["//lib/architectures/llama:implementation"] + _PUBLIC_BUILDER_PLATFORM_DATA,
+    linkstatic = True,
+    deps = [
+        ":public_builder_test_support",
+        "//lib/loomify:gguf_model_builder",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "public_builder_qwen35_test",
+    size = "medium",
+    srcs = ["public_builder_qwen35_test.cc"],
+    copts = _CXXOPTS,
+    data = ["//lib/architectures/qwen35:implementation"] + _PUBLIC_BUILDER_PLATFORM_DATA,
+    linkstatic = True,
+    deps = [
+        ":public_builder_test_support",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "public_builder_gemma3_test",
+    size = "medium",
+    srcs = ["public_builder_gemma3_test.cc"],
+    copts = _CXXOPTS,
+    data = ["//lib/architectures/gemma3:implementation"] + _PUBLIC_BUILDER_PLATFORM_DATA,
+    linkstatic = True,
+    deps = [
+        ":public_builder_test_support",
+        "@googletest//:gtest_main",
+    ],
+)
+
+test_suite(
+    name = "public_builder_test",
+    tests = [
+        ":public_builder_core_test",
+        ":public_builder_gemma3_test",
+        ":public_builder_llama_test",
+        ":public_builder_qwen35_test",
     ],
 )
 
