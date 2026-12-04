@@ -256,7 +256,7 @@ bool GgufConfiguration::BuildModule(loomc_context_t *context,
           impl_->numerical.source, architecture, *impl_->platform, &module,
           error, !impl_->members.empty(), resources_unavailable, internal_error,
           impl_->numerical.runtime_pool_defaults,
-          impl_->options.prefill_capacity))
+          impl_->options.prefill_capacity, impl_->numerical.qwen3_full_flash2))
     return false;
   auto built_impl = std::make_unique<BuiltGgufModule::Impl>();
   built_impl->module.reset(module);

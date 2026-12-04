@@ -193,13 +193,16 @@ bool HasGeneratedPrefillRoots(loomc_module_t *provider, const char *prefill,
 }
 } // namespace
 
-bool LinkNumericalProducts(
-    loomc_context_t *context, loomc_workspace_t *workspace,
-    const std::string &library_root, const std::string &configuration,
-    const ArchitectureFiles &architecture, const PlatformFiles &platform,
-    loomc_module_t **out, std::string *error, bool retain_source_identity,
-    bool *resources_unavailable, bool *internal_error,
-    const hrx::loom::LateConfiguration &late, uint64_t prefill_capacity) {
+bool LinkNumericalProducts(loomc_context_t *context,
+                           loomc_workspace_t *workspace,
+                           const std::string &library_root,
+                           const std::string &configuration,
+                           const ArchitectureFiles &architecture,
+                           const PlatformFiles &platform, loomc_module_t **out,
+                           std::string *error, bool retain_source_identity,
+                           bool *resources_unavailable, bool *internal_error,
+                           const hrx::loom::LateConfiguration &late,
+                           uint64_t prefill_capacity, bool qwen3_full_flash2) {
   const auto fail = [&](const char *reason) {
     if (error)
       *error = std::string("numerical composition for ") + architecture.family +
@@ -294,6 +297,10 @@ bool LinkNumericalProducts(
                               "llm.platform.projection.donor_q4_plain_m256"),
                           loomc_make_cstring_view("1")});
     }
+    if (prefill_capacity == 512 && qwen3_full_flash2)
+      bindings.push_back({loomc_make_cstring_view(
+                              "llm.platform.attention.qwen3_full_flash2_gqa4"),
+                          loomc_make_cstring_view("1")});
     loomc_module_config_options_t options{};
     options.config.bindings = bindings.data();
     options.config.binding_count = bindings.size();

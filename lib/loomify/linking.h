@@ -12,16 +12,14 @@ struct ArchitectureFiles;
 struct PlatformFiles;
 // The common numerical composition path. Platform operation products are
 // required BUILD-owned inputs, selected before native materialization.
-bool LinkNumericalProducts(loomc_context_t *, loomc_workspace_t *,
-                           const std::string &library_root,
-                           const std::string &configuration,
-                           const ArchitectureFiles &, const PlatformFiles &,
-                           loomc_module_t **out, std::string *error,
-                           bool retain_source_identity = false,
-                           bool *resources_unavailable = nullptr,
-                           bool *internal_error = nullptr,
-                           const hrx::loom::LateConfiguration &late = {},
-                           uint64_t prefill_capacity = 0);
+bool LinkNumericalProducts(
+    loomc_context_t *, loomc_workspace_t *, const std::string &library_root,
+    const std::string &configuration, const ArchitectureFiles &,
+    const PlatformFiles &, loomc_module_t **out, std::string *error,
+    bool retain_source_identity = false, bool *resources_unavailable = nullptr,
+    bool *internal_error = nullptr,
+    const hrx::loom::LateConfiguration &late = {},
+    uint64_t prefill_capacity = 0, bool qwen3_full_flash2 = false);
 // Loomify composition policy over the shared strict LINK operation. Numerical
 // normalization, when requested, precedes concrete-root validation. Only the
 // selected products are read. Returns one owning result; failure preserves

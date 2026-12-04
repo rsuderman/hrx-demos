@@ -19,6 +19,7 @@ filegroup(
 filegroup(
     name = "implementation_sources",
     srcs = [
+        "prefill_policy.loom",
         ":backbone_sources",
         "//lib/programs/decoder:ffn.loom",
         "//lib/kernels/publication:epoch_two_stops.loom",

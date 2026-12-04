@@ -44,6 +44,7 @@ struct ConfigurationFacts {
   std::string source;
   // Derived numerical execution policy, not a GGUF metadata field.
   bool specialized_decode = false;
+  bool qwen3_full_flash2 = false;
   bool pool_geometry_valid = true;
   std::vector<std::string> attention_pool_keys;
   std::vector<std::pair<std::string, std::string>> runtime_pool_defaults;
