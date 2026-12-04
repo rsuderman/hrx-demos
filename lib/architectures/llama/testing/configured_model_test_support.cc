@@ -284,18 +284,19 @@ void ConfiguredLlamaModelTest::InspectPrepared(
   EXPECT_EQ(layer, layers);
   // Inspect native inlining of that prepared call sequence, not maintained
   // source text: concrete parameter identities must follow each layer's ABI.
-  const bool raw_model =
+  const bool use_export_materialization =
       std::any_of(descriptor.globals.begin(), descriptor.globals.end(),
                   [](const auto &binding) {
                     return binding.role == "token_embedding" &&
-                           binding.tensor.storage_type == 1;
+                           (binding.tensor.storage_type == 1 ||
+                            binding.tensor.storage_type == 8);
                   });
   loomc_module_t *raw = nullptr;
   ASSERT_TRUE(Ok(
       loomc_module_clone(module, workspace, loomc_allocator_system(), &raw)));
   std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> expanded(
       raw, loomc_module_release);
-  if (!raw_model) {
+  if (!use_export_materialization) {
     loomc_pass_program_t *passes = nullptr;
     result = nullptr;
     ASSERT_TRUE(Ok(loomc_pass_program_create_from_pipeline_text(
@@ -315,11 +316,9 @@ void ConfiguredLlamaModelTest::InspectPrepared(
     ASSERT_TRUE(result && loomc_result_succeeded(result))
         << Diagnostics(result);
     loomc_result_release(result);
-  }
-  if (raw_model) {
-    // Normalize original linked source, before the legacy inspector rewrites
-    // device templates in a different preparation context. Use the same
-    // fixed-point materialization as real exports, without guessing passes.
+  } else {
+    // Inspect the real export materialization. The legacy inspector expands
+    // the larger Q8 variants past the bytecode SSA reference limit.
     loomc_source_t *raw_source = nullptr;
     ASSERT_TRUE(Ok(loomc_module_serialize_text_to_source(
         module, nullptr, loomc_allocator_system(), &raw_source)));

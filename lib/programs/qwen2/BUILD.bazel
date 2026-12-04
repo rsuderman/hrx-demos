@@ -6,6 +6,7 @@ filegroup(
     name = "implementation_sources",
     srcs = [
         "prefill_policy.loom",
+        "prefill_rope.loom",
         "//lib/programs/decoder:layer.loom",
         "//lib/programs/decoder:ffn.loom",
         "//lib/programs/output:configured_norm.loom",

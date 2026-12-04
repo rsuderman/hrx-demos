@@ -279,7 +279,14 @@ bool LinkNumericalProducts(
       bindings.push_back(
           {loomc_make_cstring_view("llm.platform.projection.donor_swiglu_m256"),
            loomc_make_cstring_view("1")});
+      bindings.push_back(
+          {loomc_make_cstring_view("llm.platform.projection.donor_q6_m256"),
+           loomc_make_cstring_view("1")});
     }
+    if (prefill_capacity == 512 && family == "llama")
+      bindings.push_back({loomc_make_cstring_view(
+                              "llm.platform.projection.donor_q4_down_m256"),
+                          loomc_make_cstring_view("1")});
     loomc_module_config_options_t options{};
     options.config.bindings = bindings.data();
     options.config.binding_count = bindings.size();

@@ -769,6 +769,12 @@ genrule(
     cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@",
 )
 
+# Split the complete GPU matrix before bytecode encoding so SSA references fit.
+_CONTEXT_SHARDS = [
+    "gpu_0_",
+    "gpu_1_",
+]
+
 [genrule(
     name = prefix + "fixtures",
     testonly = True,
@@ -777,11 +783,8 @@ genrule(
         "gpu_setup.py",
     ],
     outs = [prefix + "checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --gpu-init" + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
-) for prefix in [
-    "gpu_",
-    "setup_bridge_",
-]]
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --gpu-init" + (" --setup-bridge" if prefix == "setup_bridge_" else " --context-shard=" + prefix[4] + "/2"),
+) for prefix in _CONTEXT_SHARDS + ["setup_bridge_"]]
 
 [loom_merge(
     name = prefix + "module_" + form,
@@ -807,9 +810,8 @@ genrule(
     canonicalize = True,
     declarations = "//lib/serving:model_config.loom",
     output_format = form,
-) for prefix in [
+) for prefix in _CONTEXT_SHARDS + [
     "",
-    "gpu_",
     "setup_bridge_",
 ] for form in [
     "text",
@@ -817,13 +819,21 @@ genrule(
 ]]
 
 [loom_test(
-    name = "context_" + form + "_test",
-    # The complete matrix has 468 scenarios per form, including short contexts.
+    name = prefix + "context_" + form + "_test",
     size = "medium",
-    srcs = [":gpu_module_" + form],
+    srcs = [":" + prefix + "module_" + form],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     tags = ["manual"] if form == "text" else [],
+) for form in [
+    "text",
+    "bc",
+] for prefix in _CONTEXT_SHARDS]
+
+[test_suite(
+    name = "context_" + form + "_test",
+    tags = ["manual"] if form == "text" else [],
+    tests = [":" + prefix + "context_" + form + "_test" for prefix in _CONTEXT_SHARDS],
 ) for form in [
     "text",
     "bc",

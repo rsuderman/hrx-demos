@@ -1,0 +1,184 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+template.decl @llm.decoder.prepare_attention(%variant: index, %layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+func.decl @llm.decoder.qk_store_cache_layout(%layer: index, %pool: index, %capacity: index, %kv: index, %cache_base: offset) -> (offset, offset, offset)
+
+kernel.decl @llm.attention.qk_rope_store_h128(%C: index, %QH: index, %KH: index, %policy: index) launch(%mode: index, %qh: index, %kh: index, %capacity: index, %pool: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_parameter: buffer, %k_parameter: buffer, %v_bias: buffer, %query: buffer, %cache: buffer)
+
+func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
+
+func.decl @qwen38_kv_position(%capacity: index, %map: buffer, %origin: offset, %position: index, %pool: index) -> (index)
+
+template.decl @llm.attention.rope_neox_rotate(%own: f32, %other: f32, %sine: f32, %cosine: f32, %lower: i1) -> (f32)
+
+template.decl @llm.decoder.flash2_prefill_enabled() -> (i1)
+
+// Loom-fun Qwen2.5-1.5B revision db22f779bd2eb1dcc5aacceb2ef91e6919ad2fe3,
+// program/llm.loom. Keep the token-owned wave schedule and reuse the local
+// RoPE coefficients and paged cache layout.
+amdgpu.target<gfx1151> @llm.attention.qwen2_donor.wave32 {subgroup_size = 32}
+
+template.decl @llm.attention.rope_neox_sincos(%pair: index, %log_frequency_step: f32, %position: i32, %factor: f32) -> (f32, f32)
+
+kernel.def target(@llm.attention.qwen2_donor.wave32) @llm.attention.qwen2_donor_rope_store(%tokens0: index) {
+  %tokens = index.assume %tokens0 [range(%tokens0, 0, 512)] : index
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%c1, %tokens, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%tokens_arg: index, %capacity: index, %pool: index, %step: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_bias: buffer, %k_bias: buffer, %v_bias: buffer, %query: buffer, %arena: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %token_id = kernel.workgroup.id<y> : index
+  %token = index.assume %token_id [range(%token_id, 0, 511), lt(%token_id, %tokens)] : index
+  %live, %position = func.call @llm.decoder.position(%token, %tokens, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
+  scf.if %live {
+    %wave_id = kernel.subgroup.id : index
+    %wave = index.assume %wave_id [range(%wave_id, 0, 7)] : index
+    %lane_id = kernel.subgroup.lane.id : index
+    %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
+    %zero = index.constant 0 : offset
+    %c0 = index.constant 0 : index
+    %c2 = index.constant 2 : index
+    %c3 = index.constant 3 : index
+    %c4 = index.constant 4 : index
+    %c8 = index.constant 8 : index
+    %c15 = index.constant 15 : index
+    %c16 = index.constant 16 : index
+    %cqh = index.constant 12 : index
+    %call = index.constant 14 : index
+    %c0_i32 = scalar.constant 0 : i32
+    %d1c = index.constant 32 : index
+    %d1 = index.add %lane, %d1c : index
+    %d2c = index.constant 64 : index
+    %d2 = index.add %lane, %d2c : index
+    %d3c = index.constant 96 : index
+    %d3 = index.add %lane, %d3c : index
+    %position_i32 = index.cast %position : index to i32
+    %one_f = scalar.constant 1.0 : f32
+    %zero_f = scalar.constant 0.0 : f32
+    %sin0, %cos0 = template.apply<@llm.attention.rope_neox_sincos>(%lane, %step, %position_i32, %one_f) : (index, f32, i32, f32) -> (f32, f32)
+    %sin1, %cos1 = template.apply<@llm.attention.rope_neox_sincos>(%d1, %step, %position_i32, %one_f) : (index, f32, i32, f32) -> (f32, f32)
+    %q_view = buffer.view %q[%zero] : buffer -> view<[%tokens]x12x128xf32>
+    %query_view = buffer.view %query[%zero] : buffer -> view<[%tokens]x12x128xf32>
+    %k_view = buffer.view %k[%zero] : buffer -> view<[%tokens]x2x128xf32>
+    %v_view = buffer.view %v[%zero] : buffer -> view<[%tokens]x2x128xf32>
+    %qb_view = buffer.view %q_bias[%zero] : buffer -> view<12x128xf32>
+    %kb_view = buffer.view %k_bias[%zero] : buffer -> view<2x128xf32>
+    %vb_view = buffer.view %v_bias[%zero] : buffer -> view<2x128xf32>
+    scf.for %head = [%wave to %call step %c8] {
+      %bh = index.assume %head [range(%head, 0, 13)] : index
+      %is_query = index.cmp ult, %bh, %cqh : index
+      %kvh_value = index.sub %bh, %cqh : index
+      %a0, %a1, %a2, %a3 = scf.if %is_query -> (f32, f32, f32, f32) {
+        %qh = index.assume %bh [range(%bh, 0, 11)] : index
+        %x0p = view.load %q_view[%token, %qh, %lane] : view<[%tokens]x12x128xf32> -> f32
+        %x0b = view.load %qb_view[%qh, %lane] : view<12x128xf32> -> f32
+        %x0 = scalar.addf %x0p, %x0b : f32
+        %x1p = view.load %q_view[%token, %qh, %d1] : view<[%tokens]x12x128xf32> -> f32
+        %x1b = view.load %qb_view[%qh, %d1] : view<12x128xf32> -> f32
+        %x1 = scalar.addf %x1p, %x1b : f32
+        %x2p = view.load %q_view[%token, %qh, %d2] : view<[%tokens]x12x128xf32> -> f32
+        %x2b = view.load %qb_view[%qh, %d2] : view<12x128xf32> -> f32
+        %x2 = scalar.addf %x2p, %x2b : f32
+        %x3p = view.load %q_view[%token, %qh, %d3] : view<[%tokens]x12x128xf32> -> f32
+        %x3b = view.load %qb_view[%qh, %d3] : view<12x128xf32> -> f32
+        %x3 = scalar.addf %x3p, %x3b : f32
+        scf.yield %x0, %x1, %x2, %x3 : f32, f32, f32, f32
+      } else {
+        %kh = index.assume %kvh_value [range(%kvh_value, 0, 1)] : index
+        %x0p = view.load %k_view[%token, %kh, %lane] : view<[%tokens]x2x128xf32> -> f32
+        %x0b = view.load %kb_view[%kh, %lane] : view<2x128xf32> -> f32
+        %x0 = scalar.addf %x0p, %x0b : f32
+        %x1p = view.load %k_view[%token, %kh, %d1] : view<[%tokens]x2x128xf32> -> f32
+        %x1b = view.load %kb_view[%kh, %d1] : view<2x128xf32> -> f32
+        %x1 = scalar.addf %x1p, %x1b : f32
+        %x2p = view.load %k_view[%token, %kh, %d2] : view<[%tokens]x2x128xf32> -> f32
+        %x2b = view.load %kb_view[%kh, %d2] : view<2x128xf32> -> f32
+        %x2 = scalar.addf %x2p, %x2b : f32
+        %x3p = view.load %k_view[%token, %kh, %d3] : view<[%tokens]x2x128xf32> -> f32
+        %x3b = view.load %kb_view[%kh, %d3] : view<2x128xf32> -> f32
+        %x3 = scalar.addf %x3p, %x3b : f32
+        scf.yield %x0, %x1, %x2, %x3 : f32, f32, f32, f32
+      }
+      %low = scalar.constant true : i1
+      %high = scalar.constant false : i1
+      %r0 = template.apply<@llm.attention.rope_neox_rotate>(%a0, %a2, %sin0, %cos0, %low) : (f32, f32, f32, f32, i1) -> (f32)
+      %r2 = template.apply<@llm.attention.rope_neox_rotate>(%a2, %a0, %sin0, %cos0, %high) : (f32, f32, f32, f32, i1) -> (f32)
+      %r1 = template.apply<@llm.attention.rope_neox_rotate>(%a1, %a3, %sin1, %cos1, %low) : (f32, f32, f32, f32, i1) -> (f32)
+      %r3 = template.apply<@llm.attention.rope_neox_rotate>(%a3, %a1, %sin1, %cos1, %high) : (f32, f32, f32, f32, i1) -> (f32)
+      scf.if %is_query {
+        %qh = index.assume %bh [range(%bh, 0, 11)] : index
+        view.store %r0, %query_view[%token, %qh, %lane] : f32, view<[%tokens]x12x128xf32>
+        view.store %r1, %query_view[%token, %qh, %d1] : f32, view<[%tokens]x12x128xf32>
+        view.store %r2, %query_view[%token, %qh, %d2] : f32, view<[%tokens]x12x128xf32>
+        view.store %r3, %query_view[%token, %qh, %d3] : f32, view<[%tokens]x12x128xf32>
+      } else {
+        scf.if %live {
+          %kh = index.assume %kvh_value [range(%kvh_value, 0, 1)] : index
+          %bounded = index.assume %position [lt(%position, %capacity)] : index
+          %physical = func.call @qwen38_kv_position(%capacity, %map, %map_origin, %bounded, %pool) : (index, buffer, offset, index, index) -> (index)
+          %bytes = index.scale %physical, %stride : index, offset -> offset
+          %k_offset = index.add %key_origin, %bytes : offset
+          %v_offset = index.add %value_origin, %bytes : offset
+          %k_cache = buffer.view %arena[%k_offset] : buffer -> view<2x128xf16>
+          %v_cache = buffer.view %arena[%v_offset] : buffer -> view<2x128xf16>
+          %h0 = scalar.fptrunc %r0 : f32 to f16
+          view.store %h0, %k_cache[%kh, %lane] : f16, view<2x128xf16>
+          %vv0p = view.load %v_view[%token, %kh, %lane] : view<[%tokens]x2x128xf32> -> f32
+          %vv0b = view.load %vb_view[%kh, %lane] : view<2x128xf32> -> f32
+          %vv0 = scalar.addf %vv0p, %vv0b : f32
+          %vh0 = scalar.fptrunc %vv0 : f32 to f16
+          view.store %vh0, %v_cache[%kh, %lane] : f16, view<2x128xf16>
+          %h1 = scalar.fptrunc %r1 : f32 to f16
+          view.store %h1, %k_cache[%kh, %d1] : f16, view<2x128xf16>
+          %vv1p = view.load %v_view[%token, %kh, %d1] : view<[%tokens]x2x128xf32> -> f32
+          %vv1b = view.load %vb_view[%kh, %d1] : view<2x128xf32> -> f32
+          %vv1 = scalar.addf %vv1p, %vv1b : f32
+          %vh1 = scalar.fptrunc %vv1 : f32 to f16
+          view.store %vh1, %v_cache[%kh, %d1] : f16, view<2x128xf16>
+          %h2 = scalar.fptrunc %r2 : f32 to f16
+          view.store %h2, %k_cache[%kh, %d2] : f16, view<2x128xf16>
+          %vv2p = view.load %v_view[%token, %kh, %d2] : view<[%tokens]x2x128xf32> -> f32
+          %vv2b = view.load %vb_view[%kh, %d2] : view<2x128xf32> -> f32
+          %vv2 = scalar.addf %vv2p, %vv2b : f32
+          %vh2 = scalar.fptrunc %vv2 : f32 to f16
+          view.store %vh2, %v_cache[%kh, %d2] : f16, view<2x128xf16>
+          %h3 = scalar.fptrunc %r3 : f32 to f16
+          view.store %h3, %k_cache[%kh, %d3] : f16, view<2x128xf16>
+          %vv3p = view.load %v_view[%token, %kh, %d3] : view<[%tokens]x2x128xf32> -> f32
+          %vv3b = view.load %vb_view[%kh, %d3] : view<2x128xf32> -> f32
+          %vv3 = scalar.addf %vv3p, %vv3b : f32
+          %vh3 = scalar.fptrunc %vv3 : f32 to f16
+          view.store %vh3, %v_cache[%kh, %d3] : f16, view<2x128xf16>
+        }
+      }
+    }
+  }
+  kernel.return
+}
+
+template.def<@llm.decoder.prepare_attention> priority(20) @llm_qwen2_prepare_attention_bias(%variant: index, %layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [eq(%variant, 1), eq(%rows, 512), eq(%capacity, 4096), eq(%pool, 4096), eq(%qh, 12), eq(%kh, 2), eq(%qwidth, 1536), eq(%kv, 256)] {
+  %stride, %key_origin, %value_origin = func.call @llm.decoder.qk_store_cache_layout(%layer, %pool, %capacity, %kv, %cache_base) : (index, index, index, index, offset) -> (offset, offset, offset)
+  %unused_index = index.constant 0 : index
+  %mode = index.constant 0 : index
+  %unused = scalar.constant 0.0 : f32
+  %qb = command.parameter %parameters, "blk.{}.attn_q.bias"[%layer] : view<[%qwidth]xf32>
+  %kb = command.parameter %parameters, "blk.{}.attn_k.bias"[%layer] : view<[%kv]xf32>
+  %vb = command.parameter %parameters, "blk.{}.attn_v.bias"[%layer] : view<[%kv]xf32>
+  %enabled = template.apply<@llm.decoder.flash2_prefill_enabled>() : () -> (i1)
+  %zero32 = scalar.constant 0 : i32
+  %rows32 = scalar.constant 512 : i32
+  %descriptor = buffer.view %epoch[%control_origin] : buffer -> view<2xi32>
+  %count32 = view.load %descriptor[0] : view<2xi32> -> i32
+  %position32 = view.load %descriptor[1] : view<2xi32> -> i32
+  %full = scalar.cmpi eq, %count32, %rows32 : i32
+  %fresh = scalar.cmpi eq, %position32, %zero32 : i32
+  %full_fresh = scalar.andi %full, %fresh : i1
+  %use_donor = scalar.andi %enabled, %full_fresh : i1
+  %donor_rows = scf.select %use_donor, %rows, %unused_index : index
+  %fallback_rows = scf.select %use_donor, %unused_index, %rows : index
+  kernel.launch @llm.attention.qwen2_donor_rope_store[%donor_rows](%rows, %capacity, %pool, %rope_step, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %epoch, %map, %q, %k, %v, %qb, %kb, %vb, %query, %cache) : [index](index, index, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, view<[%qwidth]xf32>, view<[%kv]xf32>, view<[%kv]xf32>, buffer, buffer)
+  kernel.launch @llm.attention.qk_rope_store_h128[%fallback_rows, %qh, %kh, %mode](%mode, %qh, %kh, %capacity, %pool, %unused_index, %rope_step, %epsilon, %unused, %unused, %unused, %unused, %unused_index, %unused, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %qb, %kb, %vb, %query, %cache) : [index, index, index, index](index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, view<[%qwidth]xf32>, view<[%kv]xf32>, view<[%kv]xf32>, buffer, buffer)
+  template.return
+}

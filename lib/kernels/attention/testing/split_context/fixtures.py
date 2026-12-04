@@ -1795,6 +1795,8 @@ check.scenario @{n}.qualified_counts.case {{
 """)
     # Supplement independent long-context F64 checks with exact preservation of
     # the existing short-prefix math and legacy phase1 packet (position word0).
+    if not any(case[0] == "parity_gqa3_legacy_short" for case in CASES):
+        return "".join(lines)
     n = "context_parity_gqa3_legacy_short"
     width = 24 * 128
     maps = 2048 // 4 + 4096 // 64 + 4
@@ -2055,6 +2057,20 @@ check.scenario @{n}.case {{
 
 
 if __name__ == "__main__":
+    context_shard = next(
+        (
+            arg.split("=", 1)[1]
+            for arg in sys.argv[2:]
+            if arg.startswith("--context-shard=")
+        ),
+        None,
+    )
+    if context_shard is not None:
+        shard, shard_count = map(int, context_shard.split("/"))
+        if not 0 <= shard < shard_count:
+            raise ValueError("Invalid context fixture shard")
+        CASES = CASES[shard::shard_count]
+
     Path(sys.argv[1]).write_text(
         gate_epilogue_fixtures()
         if "--gate-epilogues" in sys.argv[2:]

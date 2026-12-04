@@ -283,12 +283,28 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regu
   kernel.return
 }
 
+func.decl readonly @llm.platform.projection.full_count_rows(%rows: index, %count: buffer) -> (index, index)
+
+template.decl @llm.platform.projection.donor_q6_enabled() -> (i1)
+
+func.decl pure @llm.platform.projection.q6_m256_shape(%C: index, %P: index, %K: index, %N: index, %enabled: i1) -> (i1)
+
+kernel.decl @llm.platform.q6k_donor_m256(%rows: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
+
 template.def<@llm.platform.regular_projection> @llm_platform_regular_codec14(%tag: index, %C: index, %P: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%tag, 14)] {
-  %large = func.call pure @llm.projection.q6_m128_shape(%P, %K, %N) : (index, index, index) -> (i1)
-  scf.if %large {
-    kernel.launch @llm.platform.regular_projection.codec14_m128[%P, %K, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+  %enabled = template.apply<@llm.platform.projection.donor_q6_enabled>() : () -> (i1)
+  %m256 = func.call pure @llm.platform.projection.q6_m256_shape(%C, %P, %K, %N, %enabled) : (index, index, index, index, i1) -> (i1)
+  scf.if %m256 {
+    %full_rows, %fallback_rows = func.call readonly @llm.platform.projection.full_count_rows(%P, %count) : (index, buffer) -> (index, index)
+    kernel.launch @llm.platform.q6k_donor_m256[%full_rows, %N](%P, %K, %N, %input, %scales, %weight, %output) : [index, index](index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+    kernel.launch @llm.platform.regular_projection.codec14[%fallback_rows, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
   } else {
-    kernel.launch @llm.platform.regular_projection.codec14[%P, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+    %large = func.call pure @llm.projection.q6_m128_shape(%P, %K, %N) : (index, index, index) -> (i1)
+    scf.if %large {
+      kernel.launch @llm.platform.regular_projection.codec14_m128[%P, %K, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+    } else {
+      kernel.launch @llm.platform.regular_projection.codec14[%P, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+    }
   }
   template.return
 }
@@ -470,8 +486,6 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regu
 
 // The row workload selects the workgroup count. The launch argument still
 // carries the physical row extent for the shared panel and publication.
-func.decl readonly @llm.platform.projection.full_count_rows(%rows: index, %count: buffer) -> (index, index)
-
 kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec0_m128(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 128 : index

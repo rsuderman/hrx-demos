@@ -216,7 +216,8 @@ kernel.def @llm.attention.qk_rope_store_h64(%rows0: index, %qh0: index, %kh0: in
 }
 
 kernel.def @llm.attention.qk_rope_store_h128(%rows0: index, %qh0: index, %kh0: index, %mode0: index) {
-  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  // A fused publication route can supply zero rows to suppress this launch.
+  %rows = index.assume %rows0 [range(%rows0, 0, 512)] : index
   %qh = index.assume %qh0 [range(%qh0, 1, 128)] : index
   %kh = index.assume %kh0 [range(%kh0, 1, 128)] : index
   %roles = index.add %qh, %kh : index
