@@ -365,6 +365,8 @@ def fixtures(
     caller_cases=None,
     caller_capacity=None,
     caller_pool=None,
+    gpu_init=False,
+    setup_bridge=False,
 ):
     native_windows = native_windows or bool(sink_callers) or bool(gate_callers)
     region = region or bool(gate_callers)
@@ -378,6 +380,23 @@ def fixtures(
     region = region or adapters
     generalized = generalized or region or projection
     decode_state = decode_state or generalized
+    gpu_cases = []
+    if gpu_init and (
+        decode_state
+        or generalized
+        or region
+        or adapters
+        or projection
+        or partitions
+        or native_adapters
+        or shared_native
+        or model_adapters
+        or native_windows
+        or sink_callers
+        or gate_callers
+        or llama_adapters
+    ):
+        raise ValueError("GPU setup is currently qualified for context fixtures only")
     emitted_cache_tiles = set()
     lines = [
         "// Generated independent F64 anchors.\n",
@@ -1207,6 +1226,24 @@ kernel.def @{n}.snapshot() {{
             and (position >= 256 or count != 1)
         ):
             arms.append("llama")
+        if gpu_init:
+            gpu_cases.append(
+                dict(
+                    name=n,
+                    C=C,
+                    P=P,
+                    position=position,
+                    count=count,
+                    kh=kh,
+                    qh=qh,
+                    initial_length=initial_length,
+                    maps=maps,
+                    width=width,
+                    worksize=worksize,
+                    outsize=outsize,
+                    arms=tuple(arms),
+                )
+            )
         for arm in arms:
             lines.append(f"""command.def @{n}.{arm}() launch({args}) {{
   %R = index.constant 1 : index
@@ -1651,7 +1688,12 @@ check.scenario @{n}.counts.case {{
 """)
     lines.append(route_controls())
     lines.append(adaptive_counts())
-    return "".join(lines)
+    result = "".join(lines)
+    if gpu_init:
+        from gpu_setup import migrate
+
+        return migrate(result, gpu_cases, key, common_value, bridge=setup_bridge)
+    return result
 
 
 def route_controls():
@@ -1997,6 +2039,8 @@ if __name__ == "__main__":
         gate_epilogue_fixtures()
         if "--gate-epilogues" in sys.argv[2:]
         else fixtures(
+            gpu_init="--gpu-init" in sys.argv[2:],
+            setup_bridge="--setup-bridge" in sys.argv[2:],
             decode_state="--decode-state" in sys.argv[2:],
             generalized="--generalized-decode" in sys.argv[2:],
             region="--region-benchmarks" in sys.argv[2:],
