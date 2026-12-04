@@ -84,19 +84,40 @@ def bank(name, data):
     return f'global.rodata.def @{name} = bytes("{data.hex()}")\n'
 
 
-def copy_body(source, destination, size, kind):
-    return f"""  %origin_{destination} = index.constant 0 : offset
+def copy_body(source, destination, size, kind, *, destination_offset=0):
+    """Copy an immutable bank; destination_offset is a byte offset."""
+    if not isinstance(destination_offset, int) or destination_offset < 0:
+        raise ValueError("destination offset must be a nonnegative byte count")
+    text = f"""  %origin_{destination} = index.constant 0 : offset
   %zero_{destination} = index.constant 0 : index
   %one_{destination} = index.constant 1 : index
   %size_{destination} = index.constant {size} : index
   %bank_{destination} = global.load @{source} : buffer
   %src_{destination} = buffer.view %bank_{destination}[%origin_{destination}] : buffer -> view<{size}x{kind}>
-  %dst_{destination} = buffer.view %{destination}[%origin_{destination}] : buffer -> view<{size}x{kind}>
-  scf.for %i_{destination} = [%zero_{destination} to %size_{destination} step %one_{destination}] {{
+"""
+    target_origin = f"%origin_{destination}"
+    if destination_offset:
+        target_origin = f"%destination_origin_{destination}"
+        text += f"  {target_origin} = index.constant {destination_offset} : offset\n"
+    text += f"  %dst_{destination} = buffer.view %{destination}[{target_origin}] : buffer -> view<{size}x{kind}>\n"
+    # Keep the scalar fallback for other carriers/empty symbolic extents.
+    # Current bank callers use these four byte-addressable scalar types.
+    item_bytes = {"i8": 1, "i32": 4, "f32": 4, "f16": 2}.get(kind)
+    if item_bytes and isinstance(size, int) and size > 0:
+        return (
+            text
+            + f"""  %copy_byte_count_{destination} = index.constant {size*item_bytes} : offset
+  buffer.copy %bank_{destination}[%origin_{destination}], %{destination}[{target_origin}], %copy_byte_count_{destination}
+"""
+        )
+    return (
+        text
+        + f"""  scf.for %i_{destination} = [%zero_{destination} to %size_{destination} step %one_{destination}] {{
     %v_{destination} = view.load %src_{destination}[%i_{destination}] : view<{size}x{kind}> -> {kind}
     view.store %v_{destination}, %dst_{destination}[%i_{destination}] : {kind}, view<{size}x{kind}>
   }}
 """
+    )
 
 
 def counted_packets():

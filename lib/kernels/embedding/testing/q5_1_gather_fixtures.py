@@ -45,10 +45,8 @@ for tag, hidden, vocabulary in (
     for ordinal, token in enumerate(ids):
         bank = f"{name}.weight{ordinal}"
         text.append(h.bank(bank, wire[ordinal * row_bytes : (ordinal + 1) * row_bytes]))
-        copy = h.copy_body(bank, "weight", row_bytes, "i8")
-        copy = copy.replace(
-            "  %dst_weight = buffer.view %weight[%origin_weight]",
-            f"  %destination = index.constant {token*row_bytes} : offset\n  %dst_weight = buffer.view %weight[%destination]",
+        copy = h.copy_body(
+            bank, "weight", row_bytes, "i8", destination_offset=token * row_bytes
         )
         text.append(
             f"func.def @{name}.row{ordinal}(%weight:buffer) {{\n"
