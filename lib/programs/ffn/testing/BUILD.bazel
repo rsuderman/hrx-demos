@@ -299,7 +299,7 @@ genrule(
 
 [loom_test(
     name = "gated_" + format + "_test",
-    srcs = [":gated_" + format],
+    srcs = [":gated_gpu_" + format],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     tags = ["manual"] if format == "text" else [],
@@ -396,6 +396,57 @@ genrule(
     "qwen_pair",
     "gated_tiny",
     "gated_matrix",
+] for format in [
+    "text",
+    "bc",
+]]
+
+# Cached CPU generation and timed subjects above remain unchanged. Only the
+# hardware correctness fixtures use private GPU-initialized guarded owners.
+[genrule(
+    name = "gated_setup_" + mode + "_fixtures",
+    testonly = True,
+    srcs = [
+        ":gated_fixtures",
+        "gated_gpu_setup.py",
+        "//lib/programs/projection/testing/matrix:private_setup.py",
+    ],
+    outs = ["gated_setup_" + mode + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location gated_gpu_setup.py) $(location :gated_fixtures) $@ " + mode,
+) for mode in [
+    "gpu",
+    "bridge",
+    "bridge_large",
+]]
+
+[loom_merge(
+    name = "gated_" + mode + "_" + format,
+    testonly = True,
+    srcs = [
+        ":gated_setup_" + mode + "_fixtures",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/programs/ffn:gate_up_sources",
+        "//lib/programs/projection:packed_sources",
+    ],
+    output_format = format,
+) for mode in [
+    "gpu",
+    "bridge",
+    "bridge_large",
+] for format in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "gated_setup_" + mode + "_" + format + "_test",
+    srcs = [":gated_" + mode + "_" + format],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = [] if mode == "bridge" and format == "bc" else ["manual"],
+) for mode in [
+    "bridge",
+    "bridge_large",
 ] for format in [
     "text",
     "bc",

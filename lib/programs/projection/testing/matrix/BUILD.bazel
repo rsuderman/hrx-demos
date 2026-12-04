@@ -1535,3 +1535,5 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "matrix_provider",
 )
+
+exports_files(["private_setup.py"])
