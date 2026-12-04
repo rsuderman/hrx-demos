@@ -67,7 +67,9 @@ template.decl @llm.rotary.adjacent_value(%head_width: index, %pair0: index, %pos
 // multiplies theta_scale once per prior pair, and divides by factor[pair].
 // Factors must be finite and >=1; theta_scale is in (0,1]. No reassociation or FMA contraction is
 // permitted across this phase/rotation sequence. Callers rotate Q/K only.
-template.def<@llm.rotary.adjacent_value> device @llm_rotary_adjacent_value(%head_width: index, %pair0: index, %position: index, %theta_scale: f32, %even: f32, %odd: f32, %is_odd: i1, %factors: buffer) -> (f32) {
+template.decl @llm.rotary.adjacent_sincos(%head_width: index, %pair0: index, %position: index, %theta_scale: f32, %factors: buffer) -> (f32, f32)
+
+template.def<@llm.rotary.adjacent_sincos> device @llm_rotary_adjacent_sincos(%head_width: index, %pair0: index, %position: index, %theta_scale: f32, %factors: buffer) -> (f32, f32) {
   %two = index.constant 2 : index
   %factor_count = index.div %head_width, %two : index
   %pair = index.assume %pair0 [range(%pair0, 0, 63), lt(%pair0, %factor_count)] : index
@@ -100,6 +102,11 @@ template.def<@llm.rotary.adjacent_value> device @llm_rotary_adjacent_value(%head
   %reduced_phase = scalar.subf %after_mid, %low_product : f32
   %sine = scalar.sinf<afn> %reduced_phase : f32
   %cosine = scalar.cosf<afn> %reduced_phase : f32
+  template.return %sine, %cosine : f32, f32
+}
+
+template.def<@llm.rotary.adjacent_value> device @llm_rotary_adjacent_value(%head_width: index, %pair0: index, %position: index, %theta_scale: f32, %even: f32, %odd: f32, %is_odd: i1, %factors: buffer) -> (f32) {
+  %sine, %cosine = template.apply<@llm.rotary.adjacent_sincos>(%head_width, %pair0, %position, %theta_scale, %factors) : (index, index, index, f32, buffer) -> (f32, f32)
   %result = scf.if %is_odd -> (f32) {
     %a = scalar.mulf %even, %sine : f32
     %b = scalar.mulf %odd, %cosine : f32
