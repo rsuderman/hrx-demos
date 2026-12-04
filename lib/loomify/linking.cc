@@ -253,21 +253,24 @@ bool LinkNumericalProducts(
   if (exact_gfx1151) {
     // Apply schedule bindings before native LINK and materialization can
     // consume their defaults. Other architectures retain the shared fallback.
-    const bool split_q8_schedule =
+    const bool qwen3_projection_schedule =
         std::string_view(architecture.family) == "qwen3" &&
-        (prefill_capacity == 4 || prefill_capacity == 8);
-    const char *split_q8_binding = prefill_capacity == 4
-                                       ? "llm.platform.projection.split_q8_t4"
-                                       : "llm.platform.projection.split_q8_t8";
+        (prefill_capacity == 4 || prefill_capacity == 8 ||
+         prefill_capacity == 128);
+    const char *projection_binding =
+        prefill_capacity == 4 ? "llm.platform.projection.split_q8_t4"
+        : prefill_capacity == 8
+            ? "llm.platform.projection.split_q8_t8"
+            : "llm.platform.projection.q4_0_attention_residual";
     const loomc_config_binding_t bindings[] = {
         {loomc_make_cstring_view(
              "llm.platform.normalization.flat_scaled_f16_prefill"),
          loomc_make_cstring_view("1")},
-        {loomc_make_cstring_view(split_q8_binding),
+        {loomc_make_cstring_view(projection_binding),
          loomc_make_cstring_view("1")}};
     loomc_module_config_options_t options{};
     options.config.bindings = bindings;
-    options.config.binding_count = split_q8_schedule ? 2 : 1;
+    options.config.binding_count = qwen3_projection_schedule ? 2 : 1;
     loomc_result_t *raw_result = nullptr;
     const auto status =
         loomc_module_apply_config(provider.get(), workspace, &options,
