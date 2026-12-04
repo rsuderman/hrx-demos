@@ -274,16 +274,21 @@ class Emit:
     def zero(self, name, size, typ="f32"):
         uid = self.serial
         self.serial += 1
-        self.add(
-            f"""  %{name}_view = buffer.view %{name}[%origin] : buffer -> view<{size}x{typ}>
+        body = f"""  %{name}_view = buffer.view %{name}[%origin] : buffer -> view<{size}x{typ}>
   %zero{uid} = index.constant 0 : index
   %one{uid} = index.constant 1 : index
   %limit{uid} = index.constant {size} : index
   %value{uid} = scalar.constant {0.0 if typ.startswith('f') else 0} : {typ}
-  scf.for %i{uid} = [%zero{uid} to %limit{uid} step %one{uid}] {{
+"""
+        widths = {"i8": 1, "i32": 4, "f16": 2, "f32": 4}
+        if type(size) is int and size > 0 and typ in widths:
+            body += f"""  %bytes{uid} = index.constant {size * widths[typ]} : offset
+  buffer.fill %value{uid}, %{name}[%origin], %bytes{uid} : {typ}"""
+        else:
+            body += f"""  scf.for %i{uid} = [%zero{uid} to %limit{uid} step %one{uid}] {{
     view.store %value{uid}, %{name}_view[%i{uid}] : {typ}, view<{size}x{typ}>
   }}"""
-        )
+        self.add(body)
 
     def view(self, name, size, typ="f32"):
         self.add(
