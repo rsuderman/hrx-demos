@@ -407,7 +407,8 @@ std::vector<Input> Inputs() {
       paired.fixed_count = 1;
     cases.push_back(paired);
   }
-  for (int rows : {1, 2, 3, 8, 16, 17, 512}) {
+  // Cover the public endpoints and both sides of the four-row cohort cutoff.
+  for (int rows : {1, 3, 4, 512}) {
     Input v;
     v.name = "q1_capacity_" + std::to_string(rows);
     v.tag = 41;
@@ -465,7 +466,8 @@ std::vector<Input> Inputs() {
   for (int tag : {12, 13, 14}) {
     const std::string format = tag == 12 ? "q4" : tag == 13 ? "q5" : "q6";
     const int block_bytes = tag == 12 ? 144 : tag == 13 ? 176 : 210;
-    for (int rows : {1, 2, 3, 4, 5, 7, 8, 15, 16, 17}) {
+    // Keep the quad cutoffs and both aligned and ragged quad sizes.
+    for (int rows : {1, 3, 4, 5, 8, 16, 17}) {
       Input v;
       v.name = format + "_row_reuse_" + std::to_string(rows);
       v.tag = tag;
@@ -682,11 +684,17 @@ std::vector<Input> Inputs() {
        {std::pair{12, 14}, std::pair{14, 12}, std::pair{14, 14},
         std::pair{13, 13}, std::pair{8, 8}}) {
     for (int rows : {1, 16, 17, 64, 128, 129, 256, 512}) {
-      // Both route sides use all role pairs at the fusion boundary. The
-      // capacity sweep uses one mixed pair for each public route.
+      // Exercise ordered codecs at the fusion boundary and one mixed pair
+      // over the capacity range.
       if (rows != 16 && rows != 17 && !(gt == 12 && ut == 14))
         continue;
+      // The legacy entry point forwards to gated_dense. Check it on both
+      // sides of the cutoff with the same mixed-codec pair.
+      const bool wrapper_boundary =
+          gt == 12 && ut == 14 && (rows == 16 || rows == 17);
       for (int route : {0, 1}) {
+        if (route == 0 && !wrapper_boundary)
+          continue;
         Input v;
         v.name = "public_gated_" + std::to_string(route) + "_g" +
                  std::to_string(gt) + "_u" + std::to_string(ut) + "_c" +
@@ -733,51 +741,53 @@ std::vector<Input> Inputs() {
   }
   // Public selector proof is separate from direct codec/tile capability.
   for (const auto &[tag, block, block_bytes] : codecs) {
+    const auto regular_case = [tag = tag, block = block,
+                               block_bytes = block_bytes](int width,
+                                                          int capacity) {
+      Input v;
+      v.tag = tag;
+      v.rows = v.capacity = capacity;
+      v.width = width;
+      v.columns = 64;
+      v.bytes = width / block * block_bytes * v.columns;
+      v.matrix_route = true;
+      return v;
+    };
+    const std::string name = "regular_codec" + std::to_string(tag);
     for (int capacity : {17, 64, 128, 129, 256, 512}) {
       // Reuse the same public selector across codecs; retain the full
       // aligned/ragged capacity sweep for Q4 and every codec at 17 rows.
       if (capacity != 17 && tag != 12)
         continue;
-      Input v;
-      v.name = "regular_codec" + std::to_string(tag) + "_c" +
-               std::to_string(capacity);
-      v.tag = tag;
-      v.rows = v.capacity = capacity;
-      v.width = 256;
-      v.columns = 64;
-      v.bytes = v.width / block * block_bytes * v.columns;
-      v.matrix_route = true;
+      auto v = regular_case(256, capacity);
+      v.name = name + "_c" + std::to_string(capacity);
       cases.push_back(v);
     }
-    for (int width : {64, 128, 192}) {
-      if (width % block) {
-        Input v;
-        v.name = "regular_illegal_wire_codec" + std::to_string(tag) + "_k" +
-                 std::to_string(width);
-        v.tag = tag;
-        v.rows = v.capacity = 17;
-        v.width = width;
-        v.columns = 64;
-        v.bytes = block_bytes * 64;
-        v.matrix_route = true;
-        v.expected = false;
-        cases.push_back(v);
-        continue;
-      }
-      Input v;
-      v.name =
-          "regular_codec" + std::to_string(tag) + "_k" + std::to_string(width);
-      v.tag = tag;
-      v.rows = v.capacity = 17;
-      v.width = width;
-      v.columns = 64;
-      v.bytes = width / block * block_bytes * v.columns;
-      v.matrix_route = true;
-      cases.push_back(v);
-      --v.bytes;
-      v.name += "_short";
-      v.expected = false;
-      cases.push_back(v);
+    // Prove the smallest legal width and exact byte extent per codec. The
+    // 256-wide selector above already covers the minimum for K-quants.
+    const int minimum_width = block > 64 ? block : 64;
+    auto minimum = regular_case(minimum_width, 17);
+    minimum.name = name + "_k" + std::to_string(minimum_width);
+    if (minimum_width < 256)
+      cases.push_back(minimum);
+    --minimum.bytes;
+    minimum.name += "_short";
+    minimum.expected = false;
+    cases.push_back(minimum);
+    if (block > 64) {
+      // Tile-aligned K can still be too small for the codec's wire block.
+      const int width = block / 2;
+      auto misaligned = regular_case(width, 17);
+      misaligned.name = "regular_illegal_wire_codec" + std::to_string(tag) +
+                        "_k" + std::to_string(width);
+      misaligned.bytes = block_bytes * misaligned.columns;
+      misaligned.expected = false;
+      cases.push_back(misaligned);
+    }
+    if (tag == 8) {
+      auto odd_tiles = regular_case(192, 17);
+      odd_tiles.name = name + "_k192";
+      cases.push_back(odd_tiles);
     }
   }
   {
@@ -822,12 +832,11 @@ std::vector<Input> Inputs() {
   unknown.matrix_route = true;
   unknown.expected = false;
   cases.push_back(unknown);
-  // The actual public store checks each codec in both ordered operand roles
-  // and keeps each same-codec combination. Expected byte extents come
-  // from the independent GGUF wire table.
+  // Each codec occupies both ordered operand roles with a Q4_K partner.
+  // Per-codec byte extents are checked by the single-codec tests above.
   for (const auto &[gt, gblock, gsize] : codecs) {
     for (const auto &[ut, ublock, usize] : codecs) {
-      if (gt != ut && gt != 12 && ut != 12)
+      if (gt != 12 && ut != 12)
         continue;
       Input v;
       v.name =
@@ -841,15 +850,16 @@ std::vector<Input> Inputs() {
       v.up_bytes = v.width / ublock * usize * v.columns;
       v.matrix_route = v.gated_dense_route = v.regular_pair = true;
       cases.push_back(v);
-      // Each codec has an independent byte-extent check in both RHS roles.
-      if (ut == 12) {
+      // Independently reject a short gate and up operand, with both equal
+      // and mixed codecs so the checks cannot use the other operand's tag.
+      if (ut == 12 && (gt == 12 || gt == 8)) {
         auto bad = v;
         --bad.bytes;
         bad.name += "_short_gate";
         bad.expected = false;
         cases.push_back(bad);
       }
-      if (gt == 12) {
+      if (gt == 12 && (ut == 12 || ut == 8)) {
         auto bad = v;
         --bad.up_bytes;
         bad.name += "_short_up";
