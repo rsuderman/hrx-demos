@@ -418,6 +418,7 @@ def classic():
         h.emit(
             "template.decl @llm.ffn.matrix_swiglu(%T:index,%E:index,%F:index,%epsilon:f32,%gt:index,%ut:index,%dt:index,%gb:index,%ub:index,%db:index,%residual:buffer,%count:buffer,%gamma:view<[%E]xf32>,%gate:view<[%gb]xi8>,%up:view<[%ub]xi8>,%down:view<[%db]xi8>)\n"
         )
+    weight_banks = {}
     for profile, tags in tuples:
         gt, ut, dt = tags
         cases = [(1, 1), (17, 0), (17, 1), (17, 17)]
@@ -465,26 +466,69 @@ def classic():
                 + weight_body(ut, hidden, "up", "up", "u", up_divisor)
                 + "  }\n"
             )
-            init += f"  %H = index.constant {hidden} : index\n  %state_row = index.cmp ult, %channel, %H : index\n  scf.if %state_row {{\n"
+            state_guard = f"  %H = index.constant {hidden} : index\n  %state_row = index.cmp ult, %channel, %H : index\n  scf.if %state_row {{\n"
+            init += state_guard
             init += weight_body(dt, ffn, "down", "down", "d")
-            init += f"  %gamma_v = buffer.view %gamma[%origin] : buffer -> view<{hidden}xf32>\n  %gamma_f = scalar.constant 3.96875 : f32\n  view.store %gamma_f,%gamma_v[%channel] : f32,view<{hidden}xf32>\n"
-            init += f"  %residual_v = buffer.view %residual[%origin] : buffer -> view<{rows}x{hidden}xf32>\n  %nanbits = scalar.constant 2143289344 : i32\n  %nan = scalar.bitcast %nanbits : i32 to f32\n"
+            weights = init + "  }\n"
+            state = f"  %gamma_v = buffer.view %gamma[%origin] : buffer -> view<{hidden}xf32>\n  %gamma_f = scalar.constant 3.96875 : f32\n  view.store %gamma_f,%gamma_v[%channel] : f32,view<{hidden}xf32>\n"
+            state += f"  %residual_v = buffer.view %residual[%origin] : buffer -> view<{rows}x{hidden}xf32>\n  %nanbits = scalar.constant 2143289344 : i32\n  %nan = scalar.bitcast %nanbits : i32 to f32\n"
             for row in range(rows):
                 value = (-1 if row % 2 else 1) * (row + 1)
-                init += f"  %r{row} = scalar.constant {float(value)} : f32\n  view.store {'%r'+str(row) if row<safe_active else '%nan'},%residual_v[{row},%channel] : f32,view<{rows}x{hidden}xf32>\n"
-            init += "  }\n"
+                state += f"  %r{row} = scalar.constant {float(value)} : f32\n  view.store {'%r'+str(row) if row<safe_active else '%nan'},%residual_v[{row},%channel] : f32,view<{rows}x{hidden}xf32>\n"
+            state += "  }\n"
+            init += state
             h.kernel(
                 name + ".init",
                 max(hidden, ffn),
                 "%gate:buffer,%up:buffer,%down:buffer,%gamma:buffer,%residual:buffer",
                 init,
             )
-            h.reference(
-                name + ".init",
-                max(hidden, ffn),
-                "%gate:buffer,%up:buffer,%down:buffer,%gamma:buffer,%residual:buffer",
-                f"    func.call @{name}.init.body(%channel,%gate,%up,%down,%gamma,%residual) : (index,buffer,buffer,buffer,buffer,buffer) -> ()",
-            )
+            if mode == "classic":
+                # Each case owns distinct weight and state buffers. Construct
+                # weights once per trial without copying their large bodies
+                # into every case's CPU initializer or adding per-channel calls.
+                channel_id = "  %channel = kernel.workgroup.id<x> : index\n"
+                channels = max(hidden, ffn)
+                if weights not in weight_banks:
+                    bank = f"fixture.classic.weight_bank.{len(weight_banks)}"
+                    weight_banks[weights] = bank
+                    body = weights.replace(channel_id, "")
+                    h.emit(f"""func.def @{bank}(%gate:buffer,%up:buffer,%down:buffer) {{
+  %first_channel = index.constant 0 : index
+  %channel_step = index.constant 1 : index
+  %channel_limit = index.constant {channels} : index
+  scf.for %channel0 = [%first_channel to %channel_limit step %channel_step] {{
+    %channel = index.assume %channel0 [range(%channel0, 0, {channels-1})] : index
+{body}  }}
+  func.return
+}}
+""")
+                bank = weight_banks[weights]
+                body = (h.prefix() + state_guard + state).replace(channel_id, "")
+                h.emit(
+                    f"""func.def @{name}.state.body(%channel0:index,%gate:buffer,%up:buffer,%down:buffer,%gamma:buffer,%residual:buffer) {{
+  %channel = index.assume %channel0 [range(%channel0, 0, {channels-1})] : index
+{body}  func.return
+}}
+func.def @reference.{name}.init(%gate:buffer,%up:buffer,%down:buffer,%gamma:buffer,%residual:buffer) {{
+  func.call @{bank}(%gate,%up,%down) : (buffer,buffer,buffer) -> ()
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant {channels} : index
+  scf.for %channel = [%zero to %end step %one] {{
+    func.call @{name}.state.body(%channel,%gate,%up,%down,%gamma,%residual) : (index,buffer,buffer,buffer,buffer,buffer) -> ()
+  }}
+  func.return
+}}
+"""
+                )
+            else:
+                h.reference(
+                    name + ".init",
+                    max(hidden, ffn),
+                    "%gate:buffer,%up:buffer,%down:buffer,%gamma:buffer,%residual:buffer",
+                    f"    func.call @{name}.init.body(%channel,%gate,%up,%down,%gamma,%residual) : (index,buffer,buffer,buffer,buffer,buffer) -> ()",
+                )
             (
                 h.kernel(
                     "test.expected." + name,
