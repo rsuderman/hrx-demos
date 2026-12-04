@@ -287,10 +287,10 @@ genrule(
 )
 
 [loom_merge(
-    name = "h128_wave32_module_" + form,
+    name = prefix + "h128_wave32_module_" + form,
     testonly = True,
     srcs = [
-        ":h128_wave32_fixtures",
+        ":" + prefix + "h128_wave32_fixtures",
         "//lib/programs/decoder:attention_gqa2.loom",
         "//lib/programs/attention:decode_scalar.loom",
         "//lib/kernels/attention:split_context_h128.loom",
@@ -299,14 +299,18 @@ genrule(
         "//lib/platforms/amdgpu/gfx11:attention_h128_rows.loom",
     ],
     output_format = form,
-) for form in [
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+] for form in [
     "text",
     "bc",
 ]]
 
 [loom_test(
     name = "h128_wave32_" + form + "_test",
-    srcs = [":h128_wave32_module_" + form],
+    srcs = [":gpu_h128_wave32_module_" + form],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     tags = ["manual"] if form == "text" else [],
@@ -412,7 +416,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa6_first",
-    checks = [":h128_gqa6_first_fixtures"],
+    checks = [":gpu_h128_gqa6_first_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -432,7 +436,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa6_residual",
-    checks = [":h128_gqa6_residual_fixtures"],
+    checks = [":gpu_h128_gqa6_residual_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -452,7 +456,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa6_region",
-    checks = [":h128_gqa6_region_fixtures"],
+    checks = [":gpu_h128_gqa6_region_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -489,7 +493,7 @@ loom_checks(
 
 [loom_checks(
     name = "h128_gqa2_" + mode,
-    checks = [":h128_gqa2_" + mode + "_fixtures"],
+    checks = [":gpu_h128_gqa2_" + mode + "_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 ) for mode in [
@@ -512,7 +516,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa2_region",
-    checks = [":h128_gqa2_region_fixtures"],
+    checks = [":gpu_h128_gqa2_region_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -550,7 +554,7 @@ loom_checks(
 
 [loom_checks(
     name = "h64_gqa7_" + kind,
-    checks = [":h64_gqa7_" + kind + "_fixtures"],
+    checks = [":gpu_h64_gqa7_" + kind + "_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 ) for kind in [
@@ -590,7 +594,7 @@ loom_checks(
 
 [loom_checks(
     name = "h128_gqa4_" + kind,
-    checks = [":h128_gqa4_" + kind + "_fixtures"],
+    checks = [":gpu_h128_gqa4_" + kind + "_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 ) for kind in [
@@ -700,7 +704,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa4_region",
-    checks = [":h128_gqa4_region_fixtures"],
+    checks = [":gpu_h128_gqa4_region_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -816,7 +820,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa6_expanded_first",
-    checks = [":h128_gqa6_expanded_first_fixtures"],
+    checks = [":gpu_h128_gqa6_expanded_first_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -835,7 +839,7 @@ genrule(
 
 loom_checks(
     name = "h64_gqa4_first",
-    checks = [":h64_gqa4_first_fixtures"],
+    checks = [":gpu_h64_gqa4_first_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -853,7 +857,7 @@ genrule(
 
 loom_checks(
     name = "h64_gqa4_region",
-    checks = [":h64_gqa4_region_fixtures"],
+    checks = [":gpu_h64_gqa4_region_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -872,7 +876,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa8_first",
-    checks = [":h128_gqa8_first_fixtures"],
+    checks = [":gpu_h128_gqa8_first_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -891,7 +895,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa8_region",
-    checks = [":h128_gqa8_region_fixtures"],
+    checks = [":gpu_h128_gqa8_region_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -1162,7 +1166,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa7_first",
-    checks = [":h128_gqa7_first_fixtures"],
+    checks = [":gpu_h128_gqa7_first_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -1182,7 +1186,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa7_region",
-    checks = [":h128_gqa7_region_fixtures"],
+    checks = [":gpu_h128_gqa7_region_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -1215,7 +1219,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa1_first",
-    checks = [":h128_gqa1_first_fixtures"],
+    checks = [":gpu_h128_gqa1_first_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -1249,7 +1253,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa1_region",
-    checks = [":h128_gqa1_region_fixtures"],
+    checks = [":gpu_h128_gqa1_region_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa1_region_provider",
 )
@@ -1282,7 +1286,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa3_first",
-    checks = [":h128_gqa3_first_fixtures"],
+    checks = [":gpu_h128_gqa3_first_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -1302,7 +1306,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa3_region",
-    checks = [":h128_gqa3_region_fixtures"],
+    checks = [":gpu_h128_gqa3_region_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -1335,7 +1339,7 @@ genrule(
 
 loom_checks(
     name = "h128_gqa16_first",
-    checks = [":h128_gqa16_first_fixtures"],
+    checks = [":gpu_h128_gqa16_first_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "h128_gqa6_provider",
 )
@@ -1555,3 +1559,68 @@ loom_provider_checks(
         "//lib/kernels/projection:scaled_f16_policy.loom",
     ],
 )
+
+# Cached CPU fixtures remain the benchmark inputs and independent references.
+_GPU_PREFILL_CASES = {
+    "h128_wave32": ("h128_wave32_checks.loom", None),
+    "h128_gqa6_first": ("h128_gqa6_first_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa6_residual": ("h128_gqa6_residual_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa6_region": ("h128_gqa6_region_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa2_first": ("h128_gqa2_first_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa2_residual": ("h128_gqa2_residual_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa2_region": ("h128_gqa2_region_checks.loom", "h128_gqa6_provider"),
+    "h64_gqa7_first": ("h64_gqa7_first_checks.loom", "h128_gqa6_provider"),
+    "h64_gqa7_residual": ("h64_gqa7_residual_checks.loom", "h128_gqa6_provider"),
+    "h64_gqa7_region": ("h64_gqa7_region_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa4_first": ("h128_gqa4_first_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa4_residual": ("h128_gqa4_residual_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa4_region": ("h128_gqa4_region_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa6_expanded_first": ("h128_gqa6_expanded_first_checks.loom", "h128_gqa6_provider"),
+    "h64_gqa4_first": ("h64_gqa4_first_checks.loom", "h128_gqa6_provider"),
+    "h64_gqa4_region": ("h64_gqa4_region_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa8_first": ("h128_gqa8_first_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa8_region": ("h128_gqa8_region_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa7_first": ("h128_gqa7_first_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa7_region": ("h128_gqa7_region_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa1_first": ("h128_gqa1_first_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa1_region": ("h128_gqa1_region_checks.loom", "h128_gqa1_region_provider"),
+    "h128_gqa3_first": ("h128_gqa3_first_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa3_region": ("h128_gqa3_region_checks.loom", "h128_gqa6_provider"),
+    "h128_gqa16_first": ("h128_gqa16_first_checks.loom", "h128_gqa6_provider"),
+}
+
+[genrule(
+    name = prefix + name + "_fixtures",
+    testonly = True,
+    srcs = [
+        ":" + data[0],
+        "prefill_gpu_setup.py",
+        "attention_reference.py",
+        "reference.py",
+        "//lib/kernels/attention/testing/split_context:gpu_setup.py",
+    ],
+    outs = [prefix + data[0]],
+    cmd = "$(LOOMIFY_PYTHON) $(location prefill_gpu_setup.py) $(location :" + data[0] + ") $@" + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for name, data in _GPU_PREFILL_CASES.items() for prefix in [
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_checks(
+    name = "setup_bridge_" + name,
+    checks = [":setup_bridge_" + name + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = data[1],
+    tags = [] if name == "h64_gqa4_region" else ["manual"],
+) for name, data in _GPU_PREFILL_CASES.items() if data[1] != None]
+
+[loom_test(
+    name = "setup_bridge_h128_wave32_" + form + "_test",
+    srcs = [":setup_bridge_h128_wave32_module_" + form],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
+) for form in [
+    "text",
+    "bc",
+]]

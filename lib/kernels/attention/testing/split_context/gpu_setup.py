@@ -34,19 +34,19 @@ def indent(text, spaces):
     return "\n".join(" " * spaces + line for line in text.splitlines()) + "\n"
 
 
-def config(grain):
+def config(grain, max_size=134217728):
     return f"""  %one = index.constant 1 : index
   %threads = index.constant 256 : index
   %extra = index.constant {grain-1} : index
   %grain = index.constant {grain} : index
-  %bounded = index.assume %size [range(%size, 1, 134217728)] : index
+  %bounded = index.assume %size [range(%size, 1, {max_size})] : index
   %rounded = index.add %bounded,%extra : index
   %groups = index.div %rounded,%grain : index
   kernel.launch.config workgroups(%groups,%one,%one) workgroup_size(%threads,%one,%one) : index
 """
 
 
-def coordinates(kh, h, checker, padding=0, layer=1):
+def coordinates(kh, h, checker, padding=0, layer=1, max_tokens=MAX_TOKENS):
     text = f"""%origin = index.constant 0 : offset
 %zero = index.constant 0 : index
 %one = index.constant 1 : index
@@ -120,14 +120,16 @@ def coordinates(kh, h, checker, padding=0, layer=1):
         paged += udiv("logical", "product", "blocks", "rem")
     paged += "%row_base = index.mul %logical,%page_size : index\n%t = index.add %row_base,%within : index\nscf.yield %t : index\n"
     inside += indent(paged, 2) + "} else { scf.yield %row : index }\n"
-    inside += "%token = index.assume %token0 [range(%token0, 0, 8191)] : index\n"
+    inside += (
+        f"%token = index.assume %token0 [range(%token0, 0, {max_tokens-1})] : index\n"
+    )
     inside += udiv("head", "column", "head_width") + udiv(
         "channel", "column", "head_width", "rem"
     )
     return text, inside
 
 
-def computed_value():
+def computed_value(style="biased"):
     text = """%value = scf.if %is_key -> (f32) {
   %three = index.constant 3 : index
   %seventeen = index.constant 17 : index
@@ -185,10 +187,67 @@ def computed_value():
 %bits = scalar.bitcast %half : f16 to i16
 scf.yield %bits : i16
 """
+    if style == "plain":
+        first = text.index("  %segment_a = ")
+        last = text.index("} else {")
+        text = text[:first] + "  scf.yield %plain : f32\n" + text[last:]
+    elif style == "cancel":
+        text = (
+            """%pattern_first = index.cmp eq,%token,%zero : index
+%pattern_lane = index.cmp ule,%channel,%one : index
+%pattern_both = scalar.andi %pattern_first,%pattern_lane : i1
+%pattern_large = scalar.constant 32768.0 : f32
+%pattern_zero = scalar.constant 0.0 : f32
+%pattern_one = scalar.constant 1.0 : f32
+%pattern_key = scf.select %pattern_both,%pattern_large,%pattern_zero : f32
+%pattern_base = scf.select %pattern_first,%pattern_one,%pattern_zero : f32
+%pattern_seven = index.constant 7 : index
+"""
+            + udiv("pattern_lm", "channel", "pattern_seven", "rem")
+            + """%pattern_li = index.cast %pattern_lm : index to i32
+%pattern_lf = scalar.uitofp %pattern_li : i32 to f32
+%pattern_scale = scalar.constant 0.03125 : f32
+%pattern_tail = scalar.mulf %pattern_lf,%pattern_scale : f32
+%pattern_value = scalar.addf %pattern_base,%pattern_tail : f32
+%value = scf.select %is_key,%pattern_key,%pattern_value : f32
+%half = scalar.fptrunc %value : f32 to f16
+%bits = scalar.bitcast %half : f16 to i16
+scf.yield %bits : i16
+"""
+        )
+    else:
+        assert style == "biased", style
     return text
 
 
-def expected_value(kh, h):
+def expected_periodic_value(kh, h, style):
+    assert style in ("plain", "cancel")
+    symbol = f"fixture.context_gpu.k{kh}h{h}" + ("_cancel" if style == "cancel" else "")
+    result = "%bits = scf.if %is_key -> (i16) {\n"
+    for role, period in [("keys", 17), ("values", 13)]:
+        if style == "cancel":
+            phase = "%pattern_first = index.cmp eq,%token,%zero : index\n%phase = scf.select %pattern_first,%zero,%one : index\n"
+            period = 2
+        else:
+            phase = f"%period = index.constant {period} : index\n" + udiv(
+                "phase", "token", "period", "rem"
+            )
+        phase += f"""%row_base = index.mul %phase,%width : index
+%raw_at = index.add %row_base,%column : index
+%at = index.assume %raw_at [range(%raw_at, 0, {period*kh*h-1})] : index
+%bank = global.load @{symbol}.{role} : buffer
+%view = buffer.view %bank[%origin] : buffer -> view<{period*kh*h}xi16>
+%v = view.load %view[%at] : view<{period*kh*h}xi16> -> i16
+scf.yield %v : i16
+"""
+        result += indent(phase, 2)
+        result += "} else {\n" if role == "keys" else "}\nscf.yield %bits : i16\n"
+    return result
+
+
+def expected_value(kh, h, style="biased"):
+    if style != "biased":
+        return expected_periodic_value(kh, h, style)
     symbol = f"fixture.context_gpu.k{kh}h{h}"
     text = f"""%lane_zero = index.cmp eq,%channel,%zero : index
 %bits = scf.if %is_key -> (i16) {{
@@ -231,21 +290,26 @@ scf.yield %bits : i16
     return text
 
 
-def cache_symbol(kh, h, padding=0, layer=1):
-    return f"fixture.context_gpu.k{kh}h{h}" + (
-        f"_p{padding}_l{layer}" if padding or layer != 1 else ""
+def cache_symbol(kh, h, padding=0, layer=1, style="biased"):
+    suffix = f"_p{padding}_l{layer}" if padding or layer != 1 else ""
+    return (
+        f"fixture.context_gpu.k{kh}h{h}"
+        + suffix
+        + ("_" + style if style != "biased" else "")
     )
 
 
-def cache_kernels(kh, h, padding=0, layer=1):
-    symbol = cache_symbol(kh, h, padding, layer)
+def cache_kernels(
+    kh, h, padding=0, layer=1, style="biased", max_tokens=MAX_TOKENS, max_size=134217728
+):
+    symbol = cache_symbol(kh, h, padding, layer, style)
     params = "%size:index,%physical:index,%pool:index,%blocks:index,%inverse:index,%length:index"
-    common, coords = coordinates(kh, h, False, padding, layer)
+    common, coords = coordinates(kh, h, False, padding, layer, max_tokens)
     body = common
     inner = coords + "%live = index.cmp ult,%token,%length : index\n"
     inner += (
         "%answer = scf.if %live -> (i16) {\n"
-        + indent(computed_value(), 2)
+        + indent(computed_value(style), 2)
         + "} else { scf.yield %poison : i16 }\nscf.yield %answer : i16\n"
     )
     body += (
@@ -254,20 +318,20 @@ def cache_kernels(kh, h, padding=0, layer=1):
         + "} else { scf.yield %poison : i16 }\n"
     )
     body += "%view = buffer.view %cache[%origin] : buffer -> view<[%size]xi16>\nview.store %bits,%view[%i] : i16,view<[%size]xi16>\n"
-    init = f"kernel.def @{symbol}.initialize(%size:index) {{\n{config(256)}}} launch({params},%cache:buffer) {{\n"
+    init = f"kernel.def @{symbol}.initialize(%size:index) {{\n{config(256, max_size)}}} launch({params},%cache:buffer) {{\n"
     init += (
         "  %group = kernel.workgroup.id<x> : index\n  %lane = kernel.workitem.id<x> : index\n  %threads = index.constant 256 : index\n  %base = index.mul %group,%threads : index\n  %i = index.add %base,%lane : index\n  %valid = index.cmp ult,%i,%size : index\n  scf.if %valid {\n"
         + indent(body, 4)
         + "  }\n  kernel.return\n}\n"
     )
-    common, coords = coordinates(kh, h, True, padding, layer)
+    common, coords = coordinates(kh, h, True, padding, layer, max_tokens)
     inner = (
         coords
         + "%prefix_live = index.cmp ult,%token,%length : index\n%first = index.cmp eq,%token,%append1 : index\n%second = index.cmp eq,%token,%append2 : index\n%appended = scalar.ori %first,%second : i1\n%live = scalar.ori %prefix_live,%appended : i1\n"
     )
     inner += (
         "%answer = scf.if %live -> (i16) {\n"
-        + indent(expected_value(kh, h), 2)
+        + indent(expected_value(kh, h, style), 2)
         + "} else { scf.yield %poison : i16 }\nscf.yield %answer : i16\n"
     )
     want = (
@@ -277,7 +341,7 @@ def cache_kernels(kh, h, padding=0, layer=1):
         + "} else { scf.yield %poison : i16 }\n"
     )
     want += "%view = buffer.view %cache[%origin] : buffer -> view<[%size]xi16>\n%got = view.load %view[%i] : view<[%size]xi16> -> i16\n%different = scalar.cmpi ne,%got,%want : i16\n%flag = scalar.extui %different : i1 to i32\nscf.yield %flag : i32\n"
-    verify = f"kernel.def @{symbol}.verify(%size:index) {{\n{config(CHUNK)}}} launch({params},%append1:index,%append2:index,%cache:buffer,%flags:buffer) {{\n"
+    verify = f"kernel.def @{symbol}.verify(%size:index) {{\n{config(CHUNK, max_size)}}} launch({params},%append1:index,%append2:index,%cache:buffer,%flags:buffer) {{\n"
     verify += (
         """  %group = kernel.workgroup.id<x> : index
   %lane = kernel.workitem.id<x> : index
@@ -321,9 +385,9 @@ def cache_kernels(kh, h, padding=0, layer=1):
     return init + verify
 
 
-def copy_kernel():
+def copy_kernel(max_size=134217728):
     return (
-        f"kernel.def @fixture.context_gpu.copy(%size:index) {{\n{config(256)}}} launch(%size:index,%source:buffer,%target:buffer) {{\n"
+        f"kernel.def @fixture.context_gpu.copy(%size:index) {{\n{config(256, max_size)}}} launch(%size:index,%source:buffer,%target:buffer) {{\n"
         + """  %group = kernel.workgroup.id<x> : index
   %lane = kernel.workitem.id<x> : index
   %threads = index.constant 256 : index
