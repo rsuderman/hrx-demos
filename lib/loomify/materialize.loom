@@ -5,6 +5,13 @@
 // Only command assembly needs unrolling before template selection completes.
 // Merge equivalent geometry expressions so strict template facts share identity.
 pass.pipeline<module> @materialize pipeline {
+  // Expose constant layer indices before template selection expands routes
+  // for every branch of the still-generic layer body.
+  for func {
+    where op(name = "command.def") {
+      unroll-scf-for
+    }
+  }
   repeat until_converged(max_iterations = 32) {
     select-templates(mode = "early", rewrite = "inline")
     inline-callables(budget = 0, hot-budget = 0)
