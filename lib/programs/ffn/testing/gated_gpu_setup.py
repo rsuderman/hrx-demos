@@ -170,13 +170,36 @@ def roles(case):
     return data
 
 
+def parity_descriptors(text, guarded):
+    by_name = {case["name"]: case for case in guarded}
+    result = []
+    for match in re.finditer(r"^check.scenario @(paired_\S+)_parity\s*{", text, re.M):
+        name = match[1]
+        case = dict(by_name[name], route="parity")
+        case["case"] = definition(text, "check.scenario", name + "_parity")
+        assert case["N"] != 13
+        assert case["case"].count("check.expect") == 1
+        assert f"tensor<{case['R']*case['N']}xi32>" in case["case"]
+        expected = definition(text, "func.def", name + ".parity_expected")
+        body = expected.split("{", 1)[1]
+        # The retained CPU oracle writes only flags. Its other arguments can be
+        # compact observation buffers without creating an input-derived golden.
+        assert not re.search(r"%(?:input|gate|up|output)\b", body)
+        result.append(case)
+    assert len(result) == 18, len(result)
+    return result
+
+
 def wrapper(case, bridge):
     name = case["name"]
     route = case["route"]
     o = case["O"]
     data = roles(case)
+    parity = route == "parity"
+    assert not (parity and bridge)
     symbol = name + "." + route + ".gpu_setup"
-    args = "%input:buffer,%gate:buffer,%up:buffer,%output:buffer,%owner:buffer"
+    args = "%input:buffer,%gate:buffer,%up:buffer,"
+    args += "%flags:buffer" if parity else "%output:buffer,%owner:buffer"
     if bridge:
         args += ",%input_owner:buffer,%gate_owner:buffer,%up_owner:buffer"
     text = f"command.def @{symbol}() launch({args}) {{\n"
@@ -201,7 +224,7 @@ def wrapper(case, bridge):
  %outpoison=scalar.constant {struct.unpack('<i',struct.pack('<f',-99.0))[0]}:i32
  kernel.launch @fixture.private_setup.fill[%outwords](%outwords,%outpoison,%outroot):[index](index,i32,buffer)
  kernel.launch @{name}.init[](%input_payload,%gate_payload,%up_payload):[](view<{case['C']*case['K']}xf32>,view<{case['W']}xi8>,view<{case['W']}xi8>)
- command.launch @{name}.{route}(%input_payload,%gate_payload,%up_payload,%outpayload):(view<{case['C']*case['K']}xf32>,view<{case['W']}xi8>,view<{case['W']}xi8>,view<{o}xf32>)
+ command.launch @{name}.{route}(%input_payload,%gate_payload,%up_payload,%outpayload{',%flags' if parity else ''}):(view<{case['C']*case['K']}xf32>,view<{case['W']}xi8>,view<{case['W']}xi8>,view<{o}xf32>{',buffer' if parity else ''})
 """
     for item in data:
         role = item["role"]
@@ -221,8 +244,14 @@ def wrapper(case, bridge):
                 for key in ("size", "offset", "initialized", "row", "block", "period")
             )
             text += f" kernel.launch @fixture.gated_private.check_{item['symbol']}[%{role}_size]({operands},%{role}_root,%{role}):[index](index,index,index,index,index,index,buffer,buffer)\n"
-    text += " kernel.launch @fixture.private_setup.copy[%outwords](%outwords,%outroot,%owner):[index](index,buffer,buffer)\n command.return\n}\n"
-    text += f"func.def @{symbol}.expected({args}) {{\n func.call @reference.{name}(%input,%gate,%up,%output):(buffer,buffer,buffer,buffer) -> ()\n"
+    if not parity:
+        text += " kernel.launch @fixture.private_setup.copy[%outwords](%outwords,%outroot,%owner):[index](index,buffer,buffer)\n"
+    text += " command.return\n}\n"
+    text += f"func.def @{symbol}.expected({args}) {{\n"
+    if parity:
+        text += f" func.call @{name}.parity_expected(%input,%gate,%up,%flags,%flags):(buffer,buffer,buffer,buffer,buffer) -> ()\n"
+    else:
+        text += f" func.call @reference.{name}(%input,%gate,%up,%output):(buffer,buffer,buffer,buffer) -> ()\n"
     if not bridge:
         text += " %zero_origin=index.constant 0:offset\n %zero=scalar.constant 0:i32\n"
         for item in data:
@@ -238,7 +267,14 @@ def gpu_case(case, symbol):
     for item in data:
         text += f"  %{item['role']}=check.generate.fill value(-77):tensor<{item['chunks']}xi32>\n"
     types = ",".join(f"tensor<{item['chunks']}xi32>" for item in data)
-    text += f"""  %owner=check.generate.fill value(-99.0):tensor<{o+8}xf32>
+    if case["route"] == "parity":
+        size = case["R"] * case["N"]
+        text += f"""  %flags=check.generate.fill value(-1):tensor<{size}xi32>
+  check.compare<@{symbol},@{symbol}.expected>(%input,%gate,%up,%flags):({types},tensor<{size}xi32>)->() {{
+   check.expect.bitwise actual(%flags) expected(%flags):tensor<{size}xi32>
+"""
+    else:
+        text += f"""  %owner=check.generate.fill value(-99.0):tensor<{o+8}xf32>
   %output=check.tensor.view %owner offset(16):tensor<{o+8}xf32> -> tensor<{o}xf32>
   check.compare<@{symbol},@{symbol}.expected>(%input,%gate,%up,%output,%owner):({types},tensor<{o}xf32>,tensor<{o+8}xf32>)->() {{
    check.expect.approximate actual(%owner) expected(%owner) atol(0.0001) rtol(0.0001) nan(same):tensor<{o+8}xf32>,tensor<{o+8}xf32>
@@ -276,6 +312,8 @@ def bridge_case(case, symbol):
 def migrate(text, mode):
     assert mode in ("gpu", "bridge", "bridge_large")
     cases = descriptors(text)
+    if mode == "gpu":
+        cases += parity_descriptors(text, cases)
     bridge = mode != "gpu"
     extra = [gpu.owner_kernels()]
     seen = set()
@@ -341,7 +379,7 @@ def migrate(text, mode):
         else:
             result = result.replace(case["case"], new, 1)
         count += 1
-    assert count == ({"gpu": 37, "bridge": 5, "bridge_large": 1}[mode]), count
+    assert count == ({"gpu": 55, "bridge": 5, "bridge_large": 1}[mode]), count
     # GPU correctness wrappers are deliberately excluded from performance subjects.
     result = re.sub(r"^check.benchmark[^\n]*\n", "", result, flags=re.M)
     return result + "\n" + "\n".join(extra)
