@@ -18,8 +18,6 @@ kernel.decl @llm.attention.prepare_qk_factored_h128(%rows: index, %heads: index)
 
 kernel.decl @llm.decoder.publish_kv_h128(%rows: index, %heads: index) launch(%layer: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
 
-kernel.decl @llm.attention.gated_window_rows_h128(%rows: index, %heads: index, %key_heads$98: index) launch(%key_heads$99: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %window: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %gate_logits: buffer, %cache: buffer, %output: buffer)
-
 template.decl @llm.attention.h128.workspace(%layer: index, %rows: index, %qwidth: index, %kv: index, %head: index, %qb: index, %kb: index, %vb: index, %ob: index, %gb: index, %parameters: buffer) -> (view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, view<[%head]xf32>, view<[%head]xf32>, view<64xf32>, view<[%gb]xi8>, buffer, buffer, buffer, buffer, buffer, buffer)
 
 template.decl @llm.attention.h128.project_inputs(%rows: index, %hidden: index, %qwidth: index, %kv: index, %qh: index, %qt: index, %kt: index, %vt: index, %gt: index, %qb: index, %kb: index, %vb: index, %gb: index, %qw: view<[%qb]xi8>, %kw: view<[%kb]xi8>, %vw: view<[%vb]xi8>, %gate_weight: view<[%gb]xi8>, %count: buffer, %normalized: buffer, %q: buffer, %k: buffer, %v: buffer) -> (buffer)

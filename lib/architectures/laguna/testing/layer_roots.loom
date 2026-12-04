@@ -1,6 +1,8 @@
+func.decl pure @loomify.config.layer_info(%layer: index) -> (index, index, index, index)
+
 kernel.decl @laguna.prepare_qk_partial_yarn_h128(%rows: index, %heads: index) launch(%capacity: index, %epsilon: f32, %rope_log_step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer)
 
-kernel.decl @laguna.attention_rows_h128(%rows: index, %heads: index, %key_heads$74: index) launch(%key_heads$75: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %gate_logits: buffer, %cache: buffer, %output: buffer)
+kernel.decl @llm.attention.window_rows_h128_softplus(%rows: index, %heads: index, %key_heads$74: index) launch(%key_heads$75: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %window: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %gate_logits: buffer, %cache: buffer, %output: buffer)
 
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
@@ -151,7 +153,8 @@ command.def public @validated.laguna.window0() launch(%epoch: buffer, %map: buff
   %base = config.get @loomify.attention.cache_base : offset
   %origin = index.constant 12 : offset
   %map_origin = config.get @loomify.attention.map_origin : offset
-  kernel.launch @laguna.attention_rows_h128[%rows, %heads, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %base, %origin, %map_origin, %epoch, %map, %query, %logits, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %layer_qh, %width, %window, %local = func.call pure @loomify.config.layer_info(%layer) : (index) -> (index, index, index, index)
+  kernel.launch @llm.attention.window_rows_h128_softplus[%rows, %heads, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %window, %base, %origin, %map_origin, %epoch, %map, %query, %logits, %cache, %output) : [index, index, index](index, index, index, index, index, f32, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -167,6 +170,7 @@ command.def public @validated.laguna.window1() launch(%epoch: buffer, %map: buff
   %base = config.get @loomify.attention.cache_base : offset
   %origin = index.constant 12 : offset
   %map_origin = config.get @loomify.attention.map_origin : offset
-  kernel.launch @laguna.attention_rows_h128[%rows, %heads, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %base, %origin, %map_origin, %epoch, %map, %query, %logits, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %layer_qh, %width, %window, %local = func.call pure @loomify.config.layer_info(%layer) : (index) -> (index, index, index, index)
+  kernel.launch @llm.attention.window_rows_h128_softplus[%rows, %heads, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %window, %base, %origin, %map_origin, %epoch, %map, %query, %logits, %cache, %output) : [index, index, index](index, index, index, index, index, f32, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

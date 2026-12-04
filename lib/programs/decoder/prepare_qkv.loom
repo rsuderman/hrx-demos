@@ -1,0 +1,117 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// QKV bias and Q/K normalization providers, including the fused cache publication paths.
+template.decl @llm.decoder.prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer)
+
+template.decl @llm.decoder.prepare_qkv_for_mode(%mode: index, %layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer)
+
+kernel.decl @llm.decoder.prepare_qk_bias_h128(%rows: index, %heads: index) launch(%capacity: index, %rope_log_step: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %bias: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.prepare_qk_bias_h64(%rows: index, %heads: index) launch(%capacity: index, %rope_log_step: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %bias: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.add_bias_active(%rows: index, %width$73: index) launch(%width$74: index, %count: buffer, %bias: buffer, %projection: buffer)
+
+template.decl @llm.decoder.prepare_attention(%variant: index, %layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+kernel.decl @llm.attention.qk_rope_store_h64(%C: index, %QH: index, %KH: index, %policy: index) launch(%mode: index, %qh: index, %kh: index, %capacity: index, %pool: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_parameter: buffer, %k_parameter: buffer, %v_bias: buffer, %query: buffer, %cache: buffer)
+
+kernel.decl @llm.attention.qk_rope_store_h128(%C: index, %QH: index, %KH: index, %policy: index) launch(%mode: index, %qh: index, %kh: index, %capacity: index, %pool: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_parameter: buffer, %k_parameter: buffer, %v_bias: buffer, %query: buffer, %cache: buffer)
+
+func.decl @llm.decoder.qk_store_cache_layout(%layer: index, %pool: index, %capacity: index, %kv: index, %cache_base: offset) -> (offset, offset, offset)
+
+kernel.decl @llm.decoder.prepare_qk_h128(%rows: index, %heads: index) launch(%capacity: index, %epsilon: f32, %rope_log_step: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.prepare_qk_yarn_h128(%rows: index, %heads: index) launch(%capacity: index, %epsilon: f32, %rope_log_step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer)
+
+template.decl @llm.decoder.prepare_qk_pair(%rows: index, %qh: index, %kh: index, %capacity: index, %epsilon: f32, %step: f32, %origin: offset, %epoch: buffer, %q: buffer, %k: buffer, %qg: view<128xf32>, %kg: view<128xf32>, %qo: buffer, %ko: buffer)
+
+kernel.decl @llm.attention.qk_rope_store_plain_pair_h128(%rows: index, %query_heads: index, %key_heads: index) launch(%qh0: index, %kh0: index, %capacity0: index, %pool0: index, %step: f32, %epsilon: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_parameter: buffer, %k_parameter: buffer, %query: buffer, %cache: buffer)
+
+template.def<@llm.decoder.prepare_qkv> @llm_decoder_prepare_configured_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer) where [range(%rows, 1, 512)] {
+  %mode = config.get @loomify.model.qk_prep_mode : index
+  template.apply<@llm.decoder.prepare_qkv_for_mode>(%mode, %layer, %rows, %control_origin, %capacity, %qwidth, %kv, %qh, %kh, %rope_step, %epsilon, %parameters, %q, %k, %v, %query, %key, %count, %epoch) : (index, index, index, offset, index, index, index, index, index, f32, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+template.def<@llm.decoder.prepare_qkv_for_mode> @llm_decoder_prepare_qkv_bias(%mode: index, %layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer) where [eq(%mode, 1), range(%rows, 1, 512)] {
+  %head_size = index.div %qwidth, %qh : index
+  %qbias = command.parameter %parameters, "blk.{}.attn_q.bias"[%layer] : view<[%qwidth]xf32>
+  %kbias = command.parameter %parameters, "blk.{}.attn_k.bias"[%layer] : view<[%kv]xf32>
+  %vbias = command.parameter %parameters, "blk.{}.attn_v.bias"[%layer] : view<[%kv]xf32>
+  %h64 = index.constant 64 : index
+  %small_head = index.cmp eq, %head_size, %h64 : index
+  scf.if %small_head {
+    kernel.launch @llm.decoder.prepare_qk_bias_h64[%rows, %qh](%capacity, %rope_step, %control_origin, %epoch, %q, %qbias, %query) : [index, index](index, f32, offset, buffer, buffer, view<[%qwidth]xf32>, buffer)
+    kernel.launch @llm.decoder.prepare_qk_bias_h64[%rows, %kh](%capacity, %rope_step, %control_origin, %epoch, %k, %kbias, %key) : [index, index](index, f32, offset, buffer, buffer, view<[%kv]xf32>, buffer)
+  } else {
+    kernel.launch @llm.decoder.prepare_qk_bias_h128[%rows, %qh](%capacity, %rope_step, %control_origin, %epoch, %q, %qbias, %query) : [index, index](index, f32, offset, buffer, buffer, view<[%qwidth]xf32>, buffer)
+    kernel.launch @llm.decoder.prepare_qk_bias_h128[%rows, %kh](%capacity, %rope_step, %control_origin, %epoch, %k, %kbias, %key) : [index, index](index, f32, offset, buffer, buffer, view<[%kv]xf32>, buffer)
+  }
+  kernel.launch @llm.decoder.add_bias_active[%rows, %kv](%kv, %count, %vbias, %v) : [index, index](index, buffer, view<[%kv]xf32>, buffer)
+  template.return
+}
+
+template.def<@llm.decoder.prepare_attention> @llm_decoder_prepare_attention_bias(%variant: index, %layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [eq(%variant, 1)] {
+  %stride, %key_origin, %value_origin = func.call @llm.decoder.qk_store_cache_layout(%layer, %pool, %capacity, %kv, %cache_base) : (index, index, index, index, offset) -> (offset, offset, offset)
+  %unused_index = index.constant 0 : index
+  %mode = index.constant 0 : index
+  %unused = scalar.constant 0.0 : f32
+  %h = index.div %qwidth, %qh : index
+  %qb = command.parameter %parameters, "blk.{}.attn_q.bias"[%layer] : view<[%qwidth]xf32>
+  %kb = command.parameter %parameters, "blk.{}.attn_k.bias"[%layer] : view<[%kv]xf32>
+  %vb = command.parameter %parameters, "blk.{}.attn_v.bias"[%layer] : view<[%kv]xf32>
+  %h64 = index.constant 64 : index
+  %small_head = index.cmp eq, %h, %h64 : index
+  scf.if %small_head {
+    kernel.launch @llm.attention.qk_rope_store_h64[%rows, %qh, %kh, %mode](%mode, %qh, %kh, %capacity, %pool, %unused_index, %rope_step, %epsilon, %unused, %unused, %unused, %unused, %unused_index, %unused, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %qb, %kb, %vb, %query, %cache) : [index, index, index, index](index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, view<[%qwidth]xf32>, view<[%kv]xf32>, view<[%kv]xf32>, buffer, buffer)
+  } else {
+    kernel.launch @llm.attention.qk_rope_store_h128[%rows, %qh, %kh, %mode](%mode, %qh, %kh, %capacity, %pool, %unused_index, %rope_step, %epsilon, %unused, %unused, %unused, %unused, %unused_index, %unused, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %qb, %kb, %vb, %query, %cache) : [index, index, index, index](index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, view<[%qwidth]xf32>, view<[%kv]xf32>, view<[%kv]xf32>, buffer, buffer)
+  }
+  template.return
+}
+
+template.def<@llm.decoder.prepare_qkv_for_mode> @llm_decoder_prepare_qkv_norm(%mode: index, %layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer) where [eq(%mode, 2), range(%rows, 1, 512)] {
+  %qnorm = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<128xf32>
+  %knorm = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<128xf32>
+  %kind = config.get @loomify.model.rope_yarn : index
+  %zero = index.constant 0 : index
+  %yarn = index.cmp ne, %kind, %zero : index
+  scf.if %yarn {
+    %factor = config.get @loomify.model.rope_factor : f32
+    %low = config.get @loomify.model.rope_correction_low : f32
+    %high = config.get @loomify.model.rope_correction_high : f32
+    %amplitude = config.get @loomify.model.rope_amplitude : f32
+    kernel.launch @llm.decoder.prepare_qk_yarn_h128[%rows, %qh](%capacity, %epsilon, %rope_step, %factor, %low, %high, %amplitude, %control_origin, %epoch, %q, %qnorm, %query) : [index, index](index, f32, f32, f32, f32, f32, f32, offset, buffer, buffer, view<128xf32>, buffer)
+    kernel.launch @llm.decoder.prepare_qk_yarn_h128[%rows, %kh](%capacity, %epsilon, %rope_step, %factor, %low, %high, %amplitude, %control_origin, %epoch, %k, %knorm, %key) : [index, index](index, f32, f32, f32, f32, f32, f32, offset, buffer, buffer, view<128xf32>, buffer)
+  } else {
+    template.apply<@llm.decoder.prepare_qk_pair>(%rows, %qh, %kh, %capacity, %epsilon, %rope_step, %control_origin, %epoch, %q, %k, %qnorm, %knorm, %query, %key) : (index, index, index, index, f32, f32, offset, buffer, buffer, buffer, view<128xf32>, view<128xf32>, buffer, buffer)
+  }
+  template.return
+}
+
+template.def<@llm.decoder.prepare_attention> @llm_decoder_prepare_attention_norm(%variant: index, %layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [eq(%variant, 2)] {
+  %stride, %key_origin, %value_origin = func.call @llm.decoder.qk_store_cache_layout(%layer, %pool, %capacity, %kv, %cache_base) : (index, index, index, index, offset) -> (offset, offset, offset)
+  %unused_index = index.constant 0 : index
+  %unused = scalar.constant 0.0 : f32
+  %qn = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<128xf32>
+  %kn = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<128xf32>
+  %kind = config.get @loomify.model.rope_yarn : index
+  %is_yarn = index.cmp ne, %kind, %unused_index : index
+  scf.if %is_yarn {
+    %mode = index.constant 2 : index
+    %factor = config.get @loomify.model.rope_factor : f32
+    %low = config.get @loomify.model.rope_correction_low : f32
+    %high = config.get @loomify.model.rope_correction_high : f32
+    %amplitude = config.get @loomify.model.rope_amplitude : f32
+    kernel.launch @llm.attention.qk_rope_store_h128[%rows, %qh, %kh, %mode](%mode, %qh, %kh, %capacity, %pool, %unused_index, %rope_step, %epsilon, %factor, %low, %high, %amplitude, %unused_index, %unused, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %qn, %kn, %v, %query, %cache) : [index, index, index, index](index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, view<128xf32>, view<128xf32>, buffer, buffer, buffer)
+  } else {
+    %paired = index.cmp uge, %qh, %kh : index
+    scf.if %paired {
+      kernel.launch @llm.attention.qk_rope_store_plain_pair_h128[%rows, %qh, %kh](%qh, %kh, %capacity, %pool, %rope_step, %epsilon, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %epoch, %map, %q, %k, %v, %qn, %kn, %query, %cache) : [index, index, index](index, index, index, index, f32, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, view<128xf32>, view<128xf32>, buffer, buffer)
+    } else {
+      %mode = index.constant 1 : index
+      kernel.launch @llm.attention.qk_rope_store_h128[%rows, %qh, %kh, %mode](%mode, %qh, %kh, %capacity, %pool, %unused_index, %rope_step, %epsilon, %unused, %unused, %unused, %unused, %unused_index, %unused, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %qn, %kn, %v, %query, %cache) : [index, index, index, index](index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, view<128xf32>, view<128xf32>, buffer, buffer, buffer)
+    }
+  }
+  template.return
+}

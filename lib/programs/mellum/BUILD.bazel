@@ -5,8 +5,6 @@ package(default_visibility = ["//visibility:public"])
 _SOURCES = [
     "attention.loom",
     "matrix_attention.loom",
-    "window.loom",
-    "decode.loom",
     "ffn.loom",
 ]
 
@@ -16,6 +14,7 @@ filegroup(
     name = "implementation_sources",
     srcs = _SOURCES + [
         "//lib/programs/attention:decode_gated_scalar.loom",
+        "//lib/kernels/attention:factored_rows.loom",
         "//lib/programs/attention:decode_window_scalar.loom",
         "//lib/programs/decoder:layer.loom",
         "//lib/kernels/embedding:ordinary_f32_sources",

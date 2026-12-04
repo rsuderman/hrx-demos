@@ -1,7 +1,5 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-template.decl @llm.decoder.matrix_attention_prepared(%variant: index, %layer: index, %rows: index, %control_origin: offset, %hidden: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %scale: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
-
 template.decl @llm.decoder.prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer)
 
 kernel.decl @mistral3.prepare_qk(%rows: index, %heads: index, %query: index) launch(%query_flag: index, %capacity: index, %rope_step: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %scale: f32, %original: index, %control_origin: offset, %epoch: buffer, %input: buffer, %output: buffer)
@@ -39,23 +37,4 @@ template.def<@llm.decoder.prepare_attention> @mistral3_prepare_attention(%varian
   %scale = config.get @loomify.model.temperature_scale : f32
   kernel.launch @llm.attention.qk_rope_store_h128[%rows, %qh, %kh, %mode](%mode, %qh, %kh, %capacity, %pool, %unused_index, %rope_step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %q, %k, %v, %query, %cache) : [index, index, index, index](index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   template.return
-}
-
-command.def @loomify.decoder.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %hidden = config.get @loomify.model.hidden_size : index
-  %qwidth = config.get @loomify.model.query_size : index
-  %kv = config.get @loomify.model.kv_size : index
-  %qh = config.get @loomify.model.query_heads : index
-  %kh = config.get @loomify.model.kv_heads : index
-  %layers = config.get @loomify.model.layer_count : index
-  %capacity = config.get @loomify.attention.cache_capacity : index
-  %pool = config.get @loomify.attention.pool_capacity : index
-  %cache_base = config.get @loomify.attention.cache_base : offset
-  %map_origin = config.get @loomify.attention.map_origin : offset
-  %epsilon = config.get @loomify.model.rms_epsilon : f32
-  %rope_step = config.get @loomify.model.rope_log_step : f32
-  %scale = config.get @loomify.model.attention_scale : f32
-  %preparation = index.constant 3 : index
-  template.apply<@llm.decoder.matrix_attention_prepared>(%preparation, %layer, %rows, %control_origin, %hidden, %qwidth, %kv, %qh, %kh, %layers, %capacity, %pool, %cache_base, %map_origin, %rope_step, %epsilon, %scale, %parameters, %normalized, %residual, %count, %epoch, %map, %cache) : (index, index, index, offset, index, index, index, index, index, index, index, index, offset, offset, f32, f32, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  command.return
 }

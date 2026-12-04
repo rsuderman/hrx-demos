@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Nongated/global singleton adapters. Model preparation/publication stay outside.
+func.decl pure @llm.attention.kv_plane_origins(%layer: index, %plane_bytes: offset, %base: offset) -> (offset, offset)
+
 func.decl readonly @llm.attention.descriptor_position(%row: index, %rows: index, %capacity: index, %co: offset, %control: buffer) -> (i1, index)
 
 func.decl pure @llm.attention.descriptor_cache_plane_bytes(%capacity: index, %pool: index, %stride: offset) -> (offset)
@@ -35,7 +37,6 @@ template.decl @llm.attention.decode_global(%H: index, %QH: index, %KH: index, %l
 
 template.def<@llm.attention.decode_global> @llm_attention_decode_global(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %minimum_visible: index, %native_fallback: i1, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) -> (index) {
   %zero = index.constant 0 : index
-  %one = index.constant 1 : index
   %two = index.constant 2 : index
   %slots = index.constant 64 : index
   %zero_offset = index.constant 0 : offset
@@ -45,12 +46,7 @@ template.def<@llm.attention.decode_global> @llm_attention_decode_global(%H: inde
   %kv_width = index.mul %KH, %H : index
   %stride = index.scale %kv_width, %half : index, offset -> offset
   %plane = func.call pure @llm.attention.descriptor_cache_plane_bytes(%capacity, %pool, %stride) : (index, index, offset) -> (offset)
-  %key_plane = index.mul %layer, %two : index
-  %value_plane = index.add %key_plane, %one : index
-  %key_delta = index.scale %key_plane, %plane : index, offset -> offset
-  %value_delta = index.scale %value_plane, %plane : index, offset -> offset
-  %ko = index.add %cache_base, %key_delta : offset
-  %vo = index.add %cache_base, %value_delta : offset
+  %ko, %vo = func.call pure @llm.attention.kv_plane_origins(%layer, %plane, %cache_base) : (index, offset, offset) -> (offset, offset)
   %record = index.add %H, %two : index
   %head_records = index.mul %QH, %slots : index
   %values = index.mul %head_records, %record : index

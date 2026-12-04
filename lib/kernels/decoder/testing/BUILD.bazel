@@ -671,7 +671,6 @@ genrule(
     srcs = [
         ":head_sigmoid_provider_" + form,
         "//lib/programs/attention:decode_gated_scalar.loom",
-        "//lib/programs/lfm3:decode.loom",
     ],
     output_format = form,
 ) for form in [
@@ -903,7 +902,7 @@ loom_checks(
     testonly = True,
     srcs = [
         ":h128_gqa6_provider_" + form,
-        "//lib/programs/mellum:window.loom",
+        "//lib/kernels/attention:factored_rows.loom",
     ],
     output_format = form,
 ) for form in [
@@ -956,7 +955,6 @@ loom_checks(
     testonly = True,
     srcs = [
         ":mellum_window_provider_" + form,
-        "//lib/programs/mellum:decode.loom",
         "//lib/programs/attention:decode_gated_scalar.loom",
         "//lib/programs/attention:decode_window_scalar.loom",
     ],
@@ -998,7 +996,7 @@ loom_checks(
     testonly = True,
     srcs = [
         ":h128_gqa6_provider_" + form,
-        "//lib/programs/laguna:window.loom",
+        "//lib/kernels/attention:factored_rows.loom",
     ],
     output_format = form,
 ) for form in [
@@ -1034,7 +1032,6 @@ loom_checks(
     testonly = True,
     srcs = [
         ":laguna_window_provider_" + form,
-        "//lib/programs/mellum:window.loom",
         "//lib/kernels/attention:decode_gate.loom",
     ],
     output_format = form,
@@ -1113,7 +1110,6 @@ loom_checks(
     testonly = True,
     srcs = [
         ":laguna_composition_provider_" + form,
-        "//lib/programs/laguna:decode.loom",
         "//lib/programs/attention:decode_gated_scalar.loom",
     ],
     output_format = form,
@@ -1349,7 +1345,7 @@ loom_checks(
     testonly = True,
     srcs = [
         ":h128_gqa6_provider_" + form,
-        "//lib/programs/muse-glimmer:window.loom",
+        "//lib/kernels/attention:factored_rows.loom",
     ],
     output_format = form,
 ) for form in [
@@ -1382,7 +1378,6 @@ loom_checks(
     testonly = True,
     srcs = [
         ":muse_element_provider_" + form,
-        "//lib/programs/muse-glimmer:decode.loom",
         "//lib/programs/attention:decode_gated_scalar.loom",
     ],
     output_format = form,

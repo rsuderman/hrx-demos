@@ -163,7 +163,6 @@ def emit_selected(path, mode):
         "narrow": [("full32", 1024, 1088, 576, 32, 8, 8)],
     }[mode]
     declarations, bodies = [], []
-    functions = ""
     for tag, capacity, pool, base, count, kh, group in cases:
         active = (
             max(0, min(count, capacity - base))
@@ -198,24 +197,11 @@ def emit_selected(path, mode):
                     and line not in declarations
                 ):
                     declarations.append(line)
-        if not functions:
-            functions = (
-                "func.def pure"
-                + normal_decl.split("func.def pure", 1)[1].split("}\n", 1)[0]
-                + "}\n"
-            )
-            functions += (
-                "func.def pure"
-                + complete_decl.split("func.def pure", 1)[1].split("}\n", 1)[0]
-                + "}\n"
-            )
         means, _ = oracle(
             ROWS, capacity, base, count, kh, "g4_dense", group, window=window
         )
         bodies.extend((normal, composed_checks(complete, means, group * kh)))
-    Path(path).write_text(
-        "".join(declarations) + functions + gate_stage() + "".join(bodies)
-    )
+    Path(path).write_text("".join(declarations) + gate_stage() + "".join(bodies))
 
 
 def emit(path, global_first=False, zero_grid=False, selected_mode=None):

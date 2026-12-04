@@ -7,6 +7,7 @@
 #include "lib/loomify/rotary_frequencies.h"
 #include "tools/model/architecture_spec.h"
 #include <set>
+#include <string_view>
 
 namespace hrx::loomify_gguf::internal {
 bool ValidateTextOnlyVisionFacts(const model::ModelDescriptor &m,
@@ -550,6 +551,17 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
   const bool adjacent = spec.rotary == model::DecoderRotary::kAdjacent;
   const bool longrope = spec.rotary == model::DecoderRotary::kLongRope;
   const bool temperature = spec.rotary == model::DecoderRotary::kTemperature;
+  const std::string_view backbone = spec.backbone;
+  if (backbone == "qwen2" || backbone == "qwen3" || backbone == "mistral3" ||
+      backbone == "smollm3") {
+    // Shared command policy: legacy, fused bias, fused norm, or temperature.
+    const uint64_t mode = temperature                ? 3
+                          : spec.attention.head_norm ? 2
+                          : spec.attention.qkv_bias  ? 1
+                                                     : 0;
+    p.Index("loomify.model.qk_prep_mode", mode);
+    p.Index("loomify.model.rope_adjacent", adjacent);
+  }
   if (low_rank) {
     p.Index("loomify.model.key_head_size", H);
     p.Index("loomify.model.q_lora_rank", m.low_rank_attention->query_rank);

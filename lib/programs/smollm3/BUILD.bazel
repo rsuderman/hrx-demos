@@ -2,12 +2,10 @@
 # SPDX-License-Identifier: MIT
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["layer.loom"])
-
 filegroup(
     name = "implementation_sources",
     srcs = [
-        "layer.loom",
+        "//lib/programs/decoder:prepare_qkv_rotary.loom",
         "//lib/programs/decoder:layer.loom",
         "//lib/programs/decoder:ffn.loom",
         "//lib/serving:model_config.loom",

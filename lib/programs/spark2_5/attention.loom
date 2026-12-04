@@ -1,3 +1,5 @@
+func.decl pure @llm.attention.kv_plane_origins(%layer: index, %plane_bytes: offset, %base: offset) -> (offset, offset)
+
 func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
 func.decl pure @llm.projection.regular_eligible(%C: index, %K: index, %N: index, %tag: index) -> (i1)
@@ -95,16 +97,10 @@ command.def @loomify.spark2_5.attention(%layer: index, %rows: index, %control_or
   %half_bytes = index.constant 2 : offset
   %row_stride = index.scale %kv, %half_bytes : index, offset -> offset
   %z = index.constant 0 : index
-  %one_layer = index.constant 1 : index
   %pooled = index.cmp ne, %pool, %z : index
   %physical_capacity = scf.select %pooled, %pool, %capacity : index
   %plane_stride = index.scale %physical_capacity, %row_stride : index, offset -> offset
-  %key_plane = index.mul %layer, %two : index
-  %value_plane = index.add %key_plane, %one_layer : index
-  %key_add = index.scale %key_plane, %plane_stride : index, offset -> offset
-  %value_add = index.scale %value_plane, %plane_stride : index, offset -> offset
-  %key_origin = index.add %cache_base, %key_add : offset
-  %value_origin = index.add %cache_base, %value_add : offset
+  %key_origin, %value_origin = func.call pure @llm.attention.kv_plane_origins(%layer, %plane_stride, %cache_base) : (index, offset, offset) -> (offset, offset)
   %strict_count = scalar.constant true : i1
   %head_gate = scalar.constant true : i1
   template.apply<@llm.attention.attend_h256>(%rows, %qh, %kh, %capacity, %window, %attention_scale, %pool, %row_stride, %key_origin, %value_origin, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %attended, %strict_count, %head_gate, %origin, %gate) : (index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)

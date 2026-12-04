@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Complete nongated/global whole-head native partition composition.
+func.decl pure @llm.attention.kv_plane_origins(%layer: index, %plane_bytes: offset, %base: offset) -> (offset, offset)
+
 func.decl pure @llm.attention.descriptor_cache_plane_bytes(%capacity: index, %pool: index, %stride: offset) -> (offset)
 
 func.decl readonly @llm.attention.decode_counts(%capacity: index, %window: index, %qh: index, %slots: index, %co: offset, %control: buffer) -> (index, index)
@@ -17,7 +19,6 @@ template.decl @llm.attention.decode_native(%H: index, %QH: index, %KH: index, %l
 
 template.def<@llm.attention.decode_native> @llm_attention_decode_native(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) where [range(%H, 64, 128), multiple_of(%H, 64)] {
   %zero = index.constant 0 : index
-  %one = index.constant 1 : index
   %two = index.constant 2 : index
   %slots = index.constant 64 : index
   %zero_offset = index.constant 0 : offset
@@ -27,12 +28,7 @@ template.def<@llm.attention.decode_native> @llm_attention_decode_native(%H: inde
   %kv_width = index.mul %KH, %H : index
   %stride = index.scale %kv_width, %half : index, offset -> offset
   %plane = func.call pure @llm.attention.descriptor_cache_plane_bytes(%capacity, %pool, %stride) : (index, index, offset) -> (offset)
-  %key_plane = index.mul %layer, %two : index
-  %value_plane = index.add %key_plane, %one : index
-  %key_delta = index.scale %key_plane, %plane : index, offset -> offset
-  %value_delta = index.scale %value_plane, %plane : index, offset -> offset
-  %ko = index.add %cache_base, %key_delta : offset
-  %vo = index.add %cache_base, %value_delta : offset
+  %ko, %vo = func.call pure @llm.attention.kv_plane_origins(%layer, %plane, %cache_base) : (index, offset, offset) -> (offset, offset)
   %record = index.add %H, %two : index
   %head_records = index.mul %QH, %slots : index
   %values = index.mul %head_records, %record : index
@@ -163,7 +159,6 @@ kernel.decl @llm.attention.decode_gate_h128(%heads: index) launch(%kind: index, 
 // Optional gate policy stays outside partial state; kind3 has no epilogue.
 template.def<@llm.attention.decode_gated_rows> priority(20) @llm_attention_decode_gated_native_rows(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer) where [range(%H, 64, 128), multiple_of(%H, 64), range(%kind, 0, 3)] {
   %one = index.constant 1 : index
-  %two = index.constant 2 : index
   %max_window = index.constant 262144 : index
   %half = index.constant 2 : offset
   %zero = index.constant 0 : offset
@@ -177,12 +172,7 @@ template.def<@llm.attention.decode_gated_rows> priority(20) @llm_attention_decod
   %eligible = scalar.andi %a, %bounded : i1
   scf.if %eligible {
     %plane = func.call pure @llm.attention.descriptor_cache_plane_bytes(%capacity, %pool, %stride) : (index, index, offset) -> (offset)
-    %key_plane = index.mul %layer, %two : index
-    %value_plane = index.add %key_plane, %one : index
-    %key_delta = index.scale %key_plane, %plane : index, offset -> offset
-    %value_delta = index.scale %value_plane, %plane : index, offset -> offset
-    %ko = index.add %cache_base, %key_delta : offset
-    %vo = index.add %cache_base, %value_delta : offset
+    %ko, %vo = func.call pure @llm.attention.kv_plane_origins(%layer, %plane, %cache_base) : (index, offset, offset) -> (offset, offset)
     template.apply<@llm.attention.decode_native_window>(%H, %qh, %kh, %capacity, %window, %pool, %scale, %stride, %ko, %vo, %co, %mo, %zero, %zero, %no, %zero, %query, %control, %map, %cache, %query, %out) : (index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
     %no_gate = index.constant 3 : index
     %gated = index.cmp ult, %kind, %no_gate : index

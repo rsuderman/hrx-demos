@@ -33,6 +33,10 @@ config.decl @loomify.serving.token_capacity : index
 
 config.decl @loomify.model.query_heads : index
 
+config.decl @loomify.model.qk_prep_mode : index
+
+config.decl @loomify.model.rope_adjacent : index
+
 config.decl @loomify.model.q_lora_rank : index
 
 config.decl @loomify.model.kv_lora_rank : index

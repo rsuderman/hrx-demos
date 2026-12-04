@@ -75,6 +75,7 @@ std::optional<Mapping> Classify(const std::string &name) {
     return Mapping{"bf16_expert", 5, 0, -1, -1};
   if (name == "llm.decoder.attention_rows_h128" ||
       name == "llm.decoder.attention_rows_h64" ||
+      Starts(name, "llm.attention.window_rows_h128_") ||
       name == "llm.attention.gated_window_rows_h128" ||
       name == "llm.attention.gated_window_rows_h256" ||
       name == "llm.attention.decision_rows_h128")

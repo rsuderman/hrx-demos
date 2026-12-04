@@ -1092,8 +1092,9 @@ TEST_P(LinkedConfigTest,
               std::string::npos,
           selected && c.bulk);
       if (!(selected && c.rows == 1))
-        EXPECT_NE(text.find("kernel.launch @mellum.attention_rows_h128["),
-                  std::string::npos);
+        EXPECT_NE(
+            text.find("kernel.launch @llm.attention.window_rows_h128_plain["),
+            std::string::npos);
       else
         EXPECT_NE(
             text.find(
@@ -1177,12 +1178,7 @@ TEST_P(LinkedConfigTest, MellumPrefillPreservesActualWindowMapAndLatePool) {
 TEST_P(LinkedConfigTest,
        MellumNativeZeroGridMaterializesWithoutPositiveDispatch) {
   const std::string source = R"(
-kernel.decl @mellum.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)
-func.def public pure @loomify.config.layer_window(%layer:index)->(index,index) {
- %W=index.constant 1024:index
- %local=index.constant 1:index
- func.return %W,%local:index,index
-}
+kernel.decl @llm.attention.window_rows_h128_plain(%R:index,%QH:index,%KH:index) launch(%KH:index, %layer:index, %layers:index, %C:index, %P:index, %scale:f32, %window: index, %cb:offset, %co:offset, %mo:offset, %epoch:buffer, %map:buffer, %q:buffer, %gate: buffer, %cache:buffer, %out:buffer)
 command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer) {
  %zero=index.constant 0:index
  %one=index.constant 1:index
@@ -1193,7 +1189,8 @@ command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%q:buffer,%cac
  %cb=index.constant 16:offset
  %co=index.constant 12:offset
  %mo=index.constant 0:offset
- kernel.launch @mellum.attention_rows_h128[%zero,%QH,%KH](%KH,%zero,%one,%C,%zero,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out):[index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)
+ %W=index.constant 1024:index
+ kernel.launch @llm.attention.window_rows_h128_plain[%zero,%QH,%KH](%KH, %zero, %one, %C, %zero, %scale, %W, %cb, %co, %mo, %epoch, %map, %q, %q, %cache, %out):[index, index, index](index, index, index, index, index, f32, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
  command.return
 }
 )";
@@ -1209,10 +1206,10 @@ TEST_P(LinkedConfigTest, GatedSingletonSelectionKeepsModelScalarPolicies) {
     const int qh = kind == 0 ? 16 : kind == 1 ? 48 : 32;
     const int kh = kind == 0 ? 4 : kind == 1 ? 8 : 2;
     const int window = kind == 0 ? 256 : kind == 1 ? 512 : 2048;
-    const std::string scalar = kind == 0
-                                   ? "llm.attention.gated_window_rows_h128"
-                               : kind == 1 ? "laguna.attention_rows_h128"
-                                           : "muse_glimmer.attention_rows_h128";
+    const std::string scalar =
+        kind == 0   ? "llm.attention.window_rows_h128_sigmoid"
+        : kind == 1 ? "llm.attention.window_rows_h128_softplus"
+                    : "llm.attention.window_rows_h128_element";
     for (const int rows : {1, 17})
       for (const bool selected : {false, true}) {
         SCOPED_TRACE(family + "/" + std::to_string(rows) +
@@ -1311,7 +1308,7 @@ TEST_P(LinkedConfigTest, GatedPrefillSupportsLfm3LatePoolGlobalAndLocalPolicy) {
   const auto local_first = text.find(local);
   ASSERT_NE(local_first, std::string::npos);
   EXPECT_EQ(text.find(local, local_first + local.size()), std::string::npos);
-  EXPECT_NE(text.find("kernel.launch @llm.attention.gated_window_rows_h128["),
+  EXPECT_NE(text.find("kernel.launch @llm.attention.window_rows_h128_sigmoid["),
             std::string::npos);
   EXPECT_NE(text.find("kernel.launch @llm.convolution.shortconv7["),
             std::string::npos);
@@ -3161,14 +3158,7 @@ TEST_P(LinkedConfigTest, LagunaPrefillPreservesActualWindowMapAndLatePool) {
 TEST_P(LinkedConfigTest,
        LagunaNativeZeroGridMaterializesWithoutPositiveDispatch) {
   const std::string source = R"(
-kernel.decl @laguna.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer)
-func.def public pure @loomify.config.layer_info(%layer:index)->(index,index,index,index) {
- %QH=index.constant 64:index
- %width=index.constant 8192:index
- %W=index.constant 512:index
- %local=index.constant 1:index
- func.return %QH,%width,%W,%local:index,index,index,index
-}
+kernel.decl @llm.attention.window_rows_h128_softplus(%R:index,%QH:index,%KH:index) launch(%KH:index, %layer:index, %layers:index, %C:index, %P:index, %scale:f32, %window: index, %cb:offset, %co:offset, %mo:offset, %epoch:buffer, %map:buffer, %q:buffer, %gate:buffer, %cache:buffer, %out:buffer)
 command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%q:buffer,%gate:buffer,%cache:buffer,%out:buffer) {
  %zero=index.constant 0:index
  %one=index.constant 1:index
@@ -3179,7 +3169,8 @@ command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%q:buffer,%gat
  %cb=index.constant 16:offset
  %co=index.constant 12:offset
  %mo=index.constant 0:offset
- kernel.launch @laguna.attention_rows_h128[%zero,%QH,%KH](%KH,%zero,%one,%C,%zero,%scale,%cb,%co,%mo,%epoch,%map,%q,%gate,%cache,%out):[index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer)
+ %W=index.constant 512:index
+ kernel.launch @llm.attention.window_rows_h128_softplus[%zero,%QH,%KH](%KH, %zero, %one, %C, %zero, %scale, %W, %cb, %co, %mo, %epoch, %map, %q, %gate, %cache, %out):[index, index, index](index, index, index, index, index, f32, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
  command.return
 }
 )";
@@ -3222,8 +3213,9 @@ TEST_P(LinkedConfigTest, LagunaPrefillUnsupportedGeometryKeepsNative) {
                   "attention_h128_implementation")});
     ASSERT_NE(module, nullptr);
     const auto text = Text(module.get());
-    EXPECT_NE(text.find("kernel.launch @laguna.attention_rows_h128["),
-              std::string::npos);
+    EXPECT_NE(
+        text.find("kernel.launch @llm.attention.window_rows_h128_softplus["),
+        std::string::npos);
     for (const auto *leaf : {"gqa8", "gqa6"})
       EXPECT_EQ(
           text.find(

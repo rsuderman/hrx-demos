@@ -2,21 +2,15 @@
 # SPDX-License-Identifier: MIT
 package(default_visibility = ["//visibility:public"])
 
-_SOURCES = [
-    "attention.loom",
-]
-
-exports_files(_SOURCES)
-
 filegroup(
     name = "backbone_sources",
     srcs = [
         "//lib/serving:model_config.loom",
         "//lib/programs/output:configured_norm.loom",
-        "attention.loom",
         "//lib/programs/decoder:layer.loom",
         "//lib/kernels/embedding:ordinary_f32_sources",
         "//lib/programs/decoder:implementation_sources",
+        "//lib/programs/decoder:prepare_qkv.loom",
         "//lib/programs/decoder:qk_rope_store_sources",
         "//lib/programs/output:last_greedy.loom",
     ],

@@ -1,5 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+func.decl pure @loomify.config.layer_window(%layer: index) -> (index, index)
+
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$7: index, %width$8: index) launch(%rows$9: index, %width$10: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
@@ -159,7 +161,7 @@ command.def public @validated.mellum.attention27() launch(%parameters: buffer, %
   command.return
 }
 
-kernel.decl @mellum.attention_rows_h128(%rows: index, %heads: index, %key_heads: index) launch(%kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+kernel.decl @llm.attention.window_rows_h128_plain(%rows: index, %heads: index, %key_heads: index) launch(%kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %window: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer)
 
 command.def @mellum.fixture.window(%layer: index) launch(%epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
   %rows = index.constant 3 : index
@@ -172,7 +174,8 @@ command.def @mellum.fixture.window(%layer: index) launch(%epoch: buffer, %map: b
   %map_origin = config.get @loomify.attention.map_origin : offset
   %origin = index.constant 12 : offset
   %scale = config.get @loomify.model.attention_scale : f32
-  kernel.launch @mellum.attention_rows_h128[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %base, %origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  %window, %local = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index, index)
+  kernel.launch @llm.attention.window_rows_h128_plain[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %window, %base, %origin, %map_origin, %epoch, %map, %query, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 

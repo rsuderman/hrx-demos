@@ -1,11 +1,39 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// Architecture-owned scalar policy; each model supplies only its own callback.
+// Shared H128 scalar fallback with the selected window and gate policy.
 template.decl @llm.attention.decode_gated_rows(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer)
 
 template.decl @llm.attention.decode_gated_scalar_rows(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer)
 
 template.def<@llm.attention.decode_gated_rows> @llm_attention_decode_gated_rows(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer) {
   template.apply<@llm.attention.decode_gated_scalar_rows>(%kind, %H, %rows, %qh, %kh, %layer, %layers, %capacity, %window, %pool, %scale, %cache_base, %co, %mo, %control, %map, %query, %gate, %cache, %out) : (index, index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+kernel.decl @llm.attention.window_rows_h128_sigmoid(%rows: index, %heads: index, %key_heads: index) launch(%kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %window: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %gate_logits: buffer, %cache: buffer, %output: buffer)
+
+template.def<@llm.attention.decode_gated_scalar_rows> @llm_attention_decode_gated_scalar_h128_sigmoid(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer) where [eq(%kind, 0), eq(%H, 128)] {
+  kernel.launch @llm.attention.window_rows_h128_sigmoid[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %window, %cache_base, %co, %mo, %control, %map, %query, %gate, %cache, %out) : [index, index, index](index, index, index, index, index, f32, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+kernel.decl @llm.attention.window_rows_h128_softplus(%rows: index, %heads: index, %key_heads: index) launch(%kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %window: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %gate_logits: buffer, %cache: buffer, %output: buffer)
+
+template.def<@llm.attention.decode_gated_scalar_rows> @llm_attention_decode_gated_scalar_h128_softplus(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer) where [eq(%kind, 1), eq(%H, 128)] {
+  kernel.launch @llm.attention.window_rows_h128_softplus[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %window, %cache_base, %co, %mo, %control, %map, %query, %gate, %cache, %out) : [index, index, index](index, index, index, index, index, f32, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+kernel.decl @llm.attention.window_rows_h128_element(%rows: index, %heads: index, %key_heads: index) launch(%kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %window: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %gate_logits: buffer, %cache: buffer, %output: buffer)
+
+template.def<@llm.attention.decode_gated_scalar_rows> @llm_attention_decode_gated_scalar_h128_element(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer) where [eq(%kind, 2), eq(%H, 128)] {
+  kernel.launch @llm.attention.window_rows_h128_element[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %window, %cache_base, %co, %mo, %control, %map, %query, %gate, %cache, %out) : [index, index, index](index, index, index, index, index, f32, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+kernel.decl @llm.attention.window_rows_h128_plain(%rows: index, %heads: index, %key_heads: index) launch(%kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %window: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %gate_logits: buffer, %cache: buffer, %output: buffer)
+
+template.def<@llm.attention.decode_gated_scalar_rows> @llm_attention_decode_gated_scalar_h128_plain(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer) where [eq(%kind, 3), eq(%H, 128)] {
+  kernel.launch @llm.attention.window_rows_h128_plain[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %window, %cache_base, %co, %mo, %control, %map, %query, %gate, %cache, %out) : [index, index, index](index, index, index, index, index, f32, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   template.return
 }

@@ -11,6 +11,8 @@ exports_files([
     "dense_ffn.loom",
     "attention_workspace.loom",
     "attention.loom",
+    "prepare_qkv.loom",
+    "prepare_qkv_rotary.loom",
     "attention_gqa2.loom",
     "attention_prefill.loom",
     "attention_split.loom",
