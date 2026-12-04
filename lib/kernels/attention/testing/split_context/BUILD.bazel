@@ -7,13 +7,20 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE")
 package(default_visibility = ["//visibility:public"])
 
 [genrule(
-    name = family + "_sink_fixtures",
-    srcs = ["fixtures.py"],
-    outs = [family + "_sink_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --sink-callers=" + family,
+    name = prefix + family + "_sink_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + family + "_sink_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --sink-callers=" + family + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
 ) for family in [
     "gptoss",
     "flint",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
 ]]
 
 [loom_merge(
@@ -44,10 +51,10 @@ package(default_visibility = ["//visibility:public"])
 ]]
 
 [loom_merge(
-    name = family + "_sink_module_" + form,
+    name = prefix + family + "_sink_module_" + form,
     testonly = True,
     srcs = [
-        ":" + family + "_sink_fixtures",
+        ":" + prefix + family + "_sink_fixtures",
         ":" + family + "_sink_provider_" + form,
     ],
     output_format = form,
@@ -57,36 +64,50 @@ package(default_visibility = ["//visibility:public"])
 ] for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
 ]]
 
 [loom_test(
-    name = family + "_sink_" + form + "_test",
+    name = prefix + family + "_sink_" + form + "_test",
     size = "medium",
-    srcs = [":" + family + "_sink_module_" + form],
+    srcs = [":" + ("gpu_" if not prefix else prefix) + family + "_sink_module_" + form],
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
+    tags = ["manual"] if form == "text" or (prefix and family != "gptoss") else [],
 ) for family in [
     "gptoss",
     "flint",
 ] for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
 ]]
 
-genrule(
-    name = "native_window_fixtures",
-    srcs = ["fixtures.py"],
-    outs = ["native_window_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --native-windows",
-)
+[genrule(
+    name = prefix + "native_window_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + "native_window_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --native-windows" + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
 
 [loom_merge(
-    name = "native_window_module_" + form,
+    name = prefix + "native_window_module_" + form,
     testonly = True,
     srcs = [
-        ":native_window_fixtures",
+        ":" + prefix + "native_window_fixtures",
         "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
         "//lib/programs/attention:decode_native_h64.loom",
         "//lib/kernels/attention:decode_gate.loom",
@@ -101,33 +122,47 @@ genrule(
 ) for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
 ]]
 
 [loom_test(
-    name = "native_window_" + form + "_test",
+    name = prefix + "native_window_" + form + "_test",
     size = "medium",
-    srcs = [":native_window_module_" + form],
+    srcs = [":" + ("gpu_" if not prefix else prefix) + "native_window_module_" + form],
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
+    tags = ["manual"] if form == "text" or prefix else [],
 ) for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
 ]]
 
-genrule(
-    name = "model_adapter_fixtures",
-    srcs = ["fixtures.py"],
-    outs = ["model_adapter_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --model-adapters",
-)
+[genrule(
+    name = prefix + "model_adapter_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + "model_adapter_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --model-adapters" + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
 
 [loom_merge(
-    name = "model_adapter_module_" + form,
+    name = prefix + "model_adapter_module_" + form,
     testonly = True,
     srcs = [
-        ":model_adapter_fixtures",
+        ":" + prefix + "model_adapter_fixtures",
         "qwen2_split_baseline.loom",
         "//lib/programs/attention:decode_scalar.loom",
         "//lib/programs/decoder:attention_gqa2.loom",
@@ -149,278 +184,376 @@ genrule(
 ) for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
 ]]
 
 [loom_test(
-    name = "model_adapter_" + form + "_test",
+    name = prefix + "model_adapter_" + form + "_test",
     size = "medium",
-    srcs = [":model_adapter_module_" + form],
+    srcs = [":" + ("gpu_" if not prefix else prefix) + "model_adapter_module_" + form],
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
+    tags = ["manual"] if form == "text" or prefix else [],
 ) for form in [
     "text",
     "bc",
-]]
-
-genrule(
-    name = "shared_native_partitions_fixtures",
-    srcs = ["fixtures.py"],
-    outs = ["shared_native_partitions_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --shared-native-partitions",
-)
-
-[loom_merge(
-    name = "shared_native_partitions_module_" + form,
-    testonly = True,
-    srcs = [
-        ":shared_native_partitions_fixtures",
-        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
-        "//lib/kernels/attention:decode_state.loom",
-        "//lib/kernels/attention:descriptor.loom",
-        "//lib/kernels/decoder:implementation_sources",
-        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
-        "//lib/platforms/amdgpu/gfx11:targets.loom",
-    ],
-    declarations = "//lib/serving:model_config.loom",
-    output_format = form,
-) for form in [
-    "text",
-    "bc",
-]]
-
-[loom_test(
-    name = "shared_native_partitions_" + form + "_test",
-    size = "medium",
-    srcs = [":shared_native_partitions_module_" + form],
-    args = ["--sanitizer=access"],
-    benchmark_smoke = False,
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
-) for form in [
-    "text",
-    "bc",
-]]
-
-genrule(
-    name = "shared_native_adapter_fixtures",
-    srcs = ["fixtures.py"],
-    outs = ["shared_native_adapter_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --shared-native-adapters",
-)
-
-[loom_merge(
-    name = "shared_native_adapter_module_" + form,
-    testonly = True,
-    srcs = [
-        ":shared_native_adapter_fixtures",
-        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
-        "//lib/programs/attention:decode_native_h64.loom",
-        "//lib/kernels/attention:decode_gate.loom",
-        "//lib/kernels/attention:decode_state.loom",
-        "//lib/kernels/attention:descriptor.loom",
-        "//lib/kernels/decoder:implementation_sources",
-        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
-        "//lib/platforms/amdgpu/gfx11:targets.loom",
-    ],
-    declarations = "//lib/serving:model_config.loom",
-    output_format = form,
-) for form in [
-    "text",
-    "bc",
-]]
-
-[loom_test(
-    name = "shared_native_adapter_" + form + "_test",
-    size = "medium",
-    srcs = [":shared_native_adapter_module_" + form],
-    args = ["--sanitizer=access"],
-    benchmark_smoke = False,
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
-) for form in [
-    "text",
-    "bc",
-]]
-
-genrule(
-    name = "native_partitions_fixtures",
-    srcs = ["fixtures.py"],
-    outs = ["native_partitions_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --native-partitions",
-)
-
-[loom_merge(
-    name = "native_partitions_module_" + form,
-    testonly = True,
-    srcs = [
-        ":native_partitions_fixtures",
-        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
-        "//lib/kernels/attention:decode_state.loom",
-        "//lib/kernels/attention:descriptor.loom",
-        "//lib/kernels/decoder:implementation_sources",
-        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
-        "//lib/platforms/amdgpu/gfx11:targets.loom",
-    ],
-    declarations = "//lib/serving:model_config.loom",
-    output_format = form,
-) for form in [
-    "text",
-    "bc",
-]]
-
-[loom_test(
-    name = "native_partitions_" + form + "_test",
-    size = "medium",
-    srcs = [":native_partitions_module_" + form],
-    args = ["--sanitizer=access"],
-    benchmark_smoke = False,
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
-) for form in [
-    "text",
-    "bc",
-]]
-
-genrule(
-    name = "native_adapter_fixtures",
-    srcs = ["fixtures.py"],
-    outs = ["native_adapter_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --native-adapters",
-)
-
-[loom_merge(
-    name = "native_adapter_module_" + form,
-    testonly = True,
-    srcs = [
-        ":native_adapter_fixtures",
-        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
-        "//lib/programs/attention:decode_native_h64.loom",
-        "//lib/kernels/attention:decode_gate.loom",
-        "//lib/kernels/attention:decode_state.loom",
-        "//lib/kernels/attention:descriptor.loom",
-        "//lib/kernels/decoder:implementation_sources",
-        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
-        "//lib/platforms/amdgpu/gfx11:targets.loom",
-    ],
-    declarations = "//lib/serving:model_config.loom",
-    output_format = form,
-) for form in [
-    "text",
-    "bc",
-]]
-
-[loom_test(
-    name = "native_adapter_" + form + "_test",
-    size = "medium",
-    srcs = [":native_adapter_module_" + form],
-    args = ["--sanitizer=access"],
-    benchmark_smoke = False,
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
-) for form in [
-    "text",
-    "bc",
-]]
-
-genrule(
-    name = "native_projection_fixtures",
-    srcs = ["fixtures.py"],
-    outs = ["native_projection_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --native-projection",
-)
-
-[loom_merge(
-    name = "native_projection_module_" + form,
-    testonly = True,
-    srcs = [
-        ":native_projection_fixtures",
-        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
-        "//lib/kernels/attention:decode_state.loom",
-        "//lib/kernels/decoder:implementation_sources",
-    ],
-    declarations = "//lib/serving:model_config.loom",
-    output_format = form,
-) for form in [
-    "text",
-    "bc",
-]]
-
-[loom_test(
-    name = "native_projection_" + form + "_test",
-    size = "medium",
-    srcs = [":native_projection_module_" + form],
-    args = ["--sanitizer=access"],
-    benchmark_smoke = False,
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
-) for form in [
-    "text",
-    "bc",
-]]
-
-genrule(
-    name = "adapter_fixtures",
-    srcs = ["fixtures.py"],
-    outs = ["adapter_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --nongated-adapters",
-)
-
-[loom_merge(
-    name = "adapter_module_" + form,
-    testonly = True,
-    srcs = [
-        ":adapter_fixtures",
-        "llama_baseline.loom",
-        "//lib/kernels/attention:decode_state.loom",
-        "//lib/kernels/attention:descriptor.loom",
-        "//lib/kernels/attention:split_context_h128.loom",
-        "//lib/kernels/decoder:implementation_sources",
-        "//lib/kernels/llama:configured_provider_sources",
-        "//lib/programs/attention:decode_global.loom",
-        "qwen2_candidate.loom",
-        "//lib/programs/llama:attention_rows.loom",
-        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
-        "//lib/platforms/amdgpu/gfx11:attention_flash_h64_h128.loom",
-        "//lib/platforms/amdgpu/gfx11/matrix:nonnegative_sources",
-        "//lib/platforms/amdgpu/gfx11:targets.loom",
-    ],
-    declarations = "//lib/serving:model_config.loom",
-    output_format = form,
-) for form in [
-    "text",
-    "bc",
-]]
-
-[loom_test(
-    name = "adapter_" + form + "_test",
-    size = "medium",
-    srcs = [":adapter_module_" + form],
-    args = ["--sanitizer=access"],
-    benchmark_smoke = False,
-    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
-) for form in [
-    "text",
-    "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
 ]]
 
 [genrule(
-    name = "llama_" + head + "_adapter_fixtures",
-    srcs = ["fixtures.py"],
-    outs = ["llama_" + head + "_adapter_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --llama-adapters=" + head,
-) for head in [
-    "h64",
-    "h128",
+    name = prefix + "shared_native_partitions_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + "shared_native_partitions_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --shared-native-partitions" + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
 ]]
 
 [loom_merge(
-    name = "llama_" + head + "_adapter_module_" + form,
+    name = prefix + "shared_native_partitions_module_" + form,
     testonly = True,
     srcs = [
-        ":llama_" + head + "_adapter_fixtures",
+        ":" + prefix + "shared_native_partitions_fixtures",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_test(
+    name = prefix + "shared_native_partitions_" + form + "_test",
+    size = "medium",
+    srcs = [":" + ("gpu_" if not prefix else prefix) + "shared_native_partitions_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" or prefix else [],
+) for form in [
+    "text",
+    "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
+]]
+
+[genrule(
+    name = prefix + "shared_native_adapter_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + "shared_native_adapter_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --shared-native-adapters" + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_merge(
+    name = prefix + "shared_native_adapter_module_" + form,
+    testonly = True,
+    srcs = [
+        ":" + prefix + "shared_native_adapter_fixtures",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
+        "//lib/programs/attention:decode_native_h64.loom",
+        "//lib/kernels/attention:decode_gate.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_test(
+    name = prefix + "shared_native_adapter_" + form + "_test",
+    size = "medium",
+    srcs = [":" + ("gpu_" if not prefix else prefix) + "shared_native_adapter_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" or prefix else [],
+) for form in [
+    "text",
+    "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
+]]
+
+[genrule(
+    name = prefix + "native_partitions_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + "native_partitions_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --native-partitions" + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_merge(
+    name = prefix + "native_partitions_module_" + form,
+    testonly = True,
+    srcs = [
+        ":" + prefix + "native_partitions_fixtures",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_test(
+    name = prefix + "native_partitions_" + form + "_test",
+    size = "medium",
+    srcs = [":" + ("gpu_" if not prefix else prefix) + "native_partitions_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" or prefix else [],
+) for form in [
+    "text",
+    "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
+]]
+
+[genrule(
+    name = prefix + "native_adapter_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + "native_adapter_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --native-adapters" + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_merge(
+    name = prefix + "native_adapter_module_" + form,
+    testonly = True,
+    srcs = [
+        ":" + prefix + "native_adapter_fixtures",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
+        "//lib/programs/attention:decode_native_h64.loom",
+        "//lib/kernels/attention:decode_gate.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_test(
+    name = prefix + "native_adapter_" + form + "_test",
+    size = "medium",
+    srcs = [":" + ("gpu_" if not prefix else prefix) + "native_adapter_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" or prefix else [],
+) for form in [
+    "text",
+    "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
+]]
+
+[genrule(
+    name = prefix + "native_projection_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + "native_projection_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --native-projection" + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_merge(
+    name = prefix + "native_projection_module_" + form,
+    testonly = True,
+    srcs = [
+        ":" + prefix + "native_projection_fixtures",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/decoder:implementation_sources",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_test(
+    name = prefix + "native_projection_" + form + "_test",
+    size = "medium",
+    srcs = [":" + ("gpu_" if not prefix else prefix) + "native_projection_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" or prefix else [],
+) for form in [
+    "text",
+    "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
+]]
+
+[genrule(
+    name = prefix + "adapter_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + "adapter_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --nongated-adapters" + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_merge(
+    name = prefix + "adapter_module_" + form,
+    testonly = True,
+    srcs = [
+        ":" + prefix + "adapter_fixtures",
+        "llama_baseline.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/kernels/attention:split_context_h128.loom",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/kernels/llama:configured_provider_sources",
+        "//lib/programs/attention:decode_global.loom",
+        "qwen2_candidate.loom",
+        "//lib/programs/llama:attention_rows.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_flash_h64_h128.loom",
+        "//lib/platforms/amdgpu/gfx11/matrix:nonnegative_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_test(
+    name = prefix + "adapter_" + form + "_test",
+    size = "medium",
+    srcs = [":" + ("gpu_" if not prefix else prefix) + "adapter_module_" + form],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
+) for form in [
+    "text",
+    "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
+]]
+
+[genrule(
+    name = prefix + "llama_" + head + "_adapter_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + "llama_" + head + "_adapter_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --llama-adapters=" + head + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for head in [
+    "h64",
+    "h128",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
+
+[loom_merge(
+    name = prefix + "llama_" + head + "_adapter_module_" + form,
+    testonly = True,
+    srcs = [
+        ":" + prefix + "llama_" + head + "_adapter_fixtures",
         "llama_baseline.loom",
         "//lib/kernels/attention:decode_state.loom",
         "//lib/kernels/attention:descriptor.loom",
@@ -443,36 +576,50 @@ genrule(
 ] for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
 ]]
 
 [loom_test(
-    name = "llama_" + head + "_adapter_" + form + "_test",
+    name = prefix + "llama_" + head + "_adapter_" + form + "_test",
     size = "medium",
-    srcs = [":llama_" + head + "_adapter_module_" + form],
+    srcs = [":" + ("gpu_" if not prefix else prefix) + "llama_" + head + "_adapter_module_" + form],
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
+    tags = ["manual"] if form == "text" or prefix else [],
 ) for head in [
     "h64",
     "h128",
 ] for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
 ]]
 
-genrule(
-    name = "region_fixtures",
-    srcs = ["fixtures.py"],
-    outs = ["region_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --region-benchmarks",
-)
+[genrule(
+    name = prefix + "region_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + "region_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --region-benchmarks" + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
 
 [loom_merge(
-    name = "region_module_" + form,
+    name = prefix + "region_module_" + form,
     testonly = True,
     srcs = [
-        ":region_fixtures",
+        ":" + prefix + "region_fixtures",
         "//lib/kernels/attention:decode_state.loom",
         "//lib/kernels/attention:split_context_h128.loom",
         "//lib/kernels/decoder:implementation_sources",
@@ -491,33 +638,47 @@ genrule(
 ) for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
 ]]
 
 [loom_test(
-    name = "region_" + form + "_test",
+    name = prefix + "region_" + form + "_test",
     size = "medium",
-    srcs = [":region_module_" + form],
+    srcs = [":" + ("gpu_" if not prefix else prefix) + "region_module_" + form],
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
+    tags = ["manual"] if form == "text" or prefix else [],
 ) for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
 ]]
 
-genrule(
-    name = "generalized_fixtures",
-    srcs = ["fixtures.py"],
-    outs = ["generalized_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --generalized-decode",
-)
+[genrule(
+    name = prefix + "generalized_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + "generalized_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --generalized-decode" + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
+) for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
+]]
 
 [loom_merge(
-    name = "generalized_module_" + form,
+    name = prefix + "generalized_module_" + form,
     testonly = True,
     srcs = [
-        ":generalized_fixtures",
+        ":" + prefix + "generalized_fixtures",
         "//lib/kernels/attention:decode_state.loom",
         "//lib/kernels/decoder:implementation_sources",
         "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
@@ -528,12 +689,16 @@ genrule(
 ) for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
 ]]
 
 [loom_test(
-    name = "generalized_" + form + "_test",
+    name = prefix + "generalized_" + form + "_test",
     size = "medium",
-    srcs = [":generalized_module_" + form],
+    srcs = [":" + ("gpu_" if not prefix else prefix) + "generalized_module_" + form],
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
@@ -541,6 +706,9 @@ genrule(
 ) for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
 ]]
 
 [genrule(
@@ -675,21 +843,28 @@ genrule(
 
 # Actual gated caller policies share only singleton evaluation/finalization.
 [genrule(
-    name = family + "_gate_fixtures",
-    srcs = ["fixtures.py"],
-    outs = [family + "_gate_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --gate-callers=" + family,
+    name = prefix + family + "_gate_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + family + "_gate_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --gate-callers=" + family + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
 ) for family in [
     "lfm3",
     "laguna",
     "muse-glimmer",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
 ]]
 
 [loom_merge(
-    name = family + "_gate_module_" + form,
+    name = prefix + family + "_gate_module_" + form,
     testonly = True,
     srcs = [
-        ":" + family + "_gate_fixtures",
+        ":" + prefix + family + "_gate_fixtures",
         "//lib/programs/attention:decode_gated_scalar.loom",
         "//lib/kernels/attention:decode_gate.loom",
         "//lib/programs/attention:decode_native_h64.loom",
@@ -710,16 +885,20 @@ genrule(
 ] for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
 ]]
 
 [loom_test(
-    name = family + "_gate_" + form + "_test",
+    name = prefix + family + "_gate_" + form + "_test",
     size = "medium",
-    srcs = [":" + family + "_gate_module_" + form],
+    srcs = [":" + ("gpu_" if not prefix else prefix) + family + "_gate_module_" + form],
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
+    tags = ["manual"] if form == "text" or (prefix and family != "lfm3") else [],
 ) for family in [
     "lfm3",
     "laguna",
@@ -727,23 +906,33 @@ genrule(
 ] for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
 ]]
 
 # Nongated Mellum uses the same window pipeline without a gate epilogue.
 [genrule(
-    name = family + "_gate_fixtures",
-    srcs = ["fixtures.py"],
-    outs = [family + "_gate_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --gate-callers=" + family,
+    name = prefix + family + "_gate_fixtures",
+    srcs = [
+        "fixtures.py",
+        "gpu_setup.py",
+    ],
+    outs = [prefix + family + "_gate_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $@ --gate-callers=" + family + (" --gpu-init" if prefix else "") + (" --setup-bridge" if prefix == "setup_bridge_" else ""),
 ) for family in [
     "mellum",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
 ]]
 
 [loom_merge(
-    name = family + "_gate_module_" + form,
+    name = prefix + family + "_gate_module_" + form,
     testonly = True,
     srcs = [
-        ":" + family + "_gate_fixtures",
+        ":" + prefix + family + "_gate_fixtures",
         "//lib/programs/attention:decode_gated_scalar.loom",
         "//lib/programs/attention:decode_window_scalar.loom",
         "//lib/kernels/attention:decode_gate.loom",
@@ -763,21 +952,28 @@ genrule(
 ] for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "gpu_",
+    "setup_bridge_",
 ]]
 
 [loom_test(
-    name = family + "_gate_" + form + "_test",
+    name = prefix + family + "_gate_" + form + "_test",
     size = "medium",
-    srcs = [":" + family + "_gate_module_" + form],
+    srcs = [":" + ("gpu_" if not prefix else prefix) + family + "_gate_module_" + form],
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    tags = ["manual"] if form == "text" else [],
+    tags = ["manual"] if form == "text" or prefix else [],
 ) for family in [
     "mellum",
 ] for form in [
     "text",
     "bc",
+] for prefix in [
+    "",
+    "setup_bridge_",
 ]]
 
 genrule(

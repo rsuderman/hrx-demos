@@ -381,23 +381,6 @@ def fixtures(
     generalized = generalized or region or projection
     decode_state = decode_state or generalized
     gpu_cases = []
-    if gpu_init and (
-        generalized
-        or region
-        or adapters
-        or projection
-        or partitions
-        or native_adapters
-        or shared_native
-        or model_adapters
-        or native_windows
-        or sink_callers
-        or gate_callers
-        or llama_adapters
-    ):
-        raise ValueError(
-            "GPU setup is currently qualified for context and raw decode-state fixtures only"
-        )
     emitted_cache_tiles = set()
     lines = [
         "// Generated independent F64 anchors.\n",
@@ -1238,6 +1221,36 @@ kernel.def @{n}.snapshot() {{
                     kh=kh,
                     qh=qh,
                     initial_length=initial_length,
+                    head_size=head_size,
+                    row_padding=row_halves - kvwidth,
+                    cache_layer=cache_layer,
+                    epoch_size=(7 if adapters or projection else 12),
+                    advanced=generalized,
+                    dirty=dirty,
+                    sinks=(
+                        dict(
+                            elements=gate_elements,
+                            origin=(0 if gate_callers else 3),
+                            seed=bool(
+                                (sink_mode or gate_callers)
+                                and count == 1
+                                and 0 <= position < C
+                            ),
+                            values=tuple(
+                                gate_values
+                                if gate_callers
+                                else (
+                                    sink_values
+                                    if sink_values is not None
+                                    else [
+                                        f32(sink_mode * 4 + h / 32) for h in range(qh)
+                                    ]
+                                )
+                            ),
+                        )
+                        if generalized
+                        else None
+                    ),
                     maps=maps,
                     width=width,
                     query_size=query_size,
