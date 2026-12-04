@@ -396,9 +396,8 @@ func.def public @span_layout.initialize(%spans: index, %gap: index, %epoch0: buf
       %number32 = index.cast %number : index to i32
       %number_f = scalar.uitofp %number32 : i32 to f32
       %initial = scalar.mulf %number_f, %eighth : f32
-      scf.for %c = [%zero to %matrix_count step %one] {
-        view.store %initial, %matrix[%c] : f32, view<262144xf32>
-      }
+      %matrix_bytes = index.constant 1048576 : offset
+      buffer.fill %initial, %state[%at], %matrix_bytes : f32
     }
   }
   %qkv_view = buffer.view %qkv[%origin] : buffer -> view<8x6144xf32>
