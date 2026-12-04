@@ -26,7 +26,9 @@ def main():
     h = load(paths["fixtures.py"], "situ_helpers")
     raw = load(paths["real_weight_fixtures.py"], "situ_raw")
     nv = load(paths["nvfp4_fixtures.py"], "situ_nv")
+    baseline = load(paths["baseline_fixtures.py"], "situ_setup")
     out = h.Emit(model_width=2304)
+    out.add(baseline.rows_kernel())
     out.add(
         "template.decl @llm.ffn.scaled_situ_experts(%T:index,%nv:i1,%G:index,%D:index,%count:buffer,%input:buffer,%ids:buffer,%weights:buffer,%gate_up:view<[%G]xi8>,%down:view<[%D]xi8>,%gate_up_scale:buffer,%down_scale:buffer,%output:buffer)"
     )
@@ -41,15 +43,9 @@ def main():
             selected[:2] = [-1, 128]
         outer_g = {0: 0.75, 17: 1.5, 127: 0.5}
         outer_d = {0: 0.25, 17: 2.0, 127: 0.75}
-        logical = {}
+        logical, setups = {}, []
         for stage, width in (("gate_up", E), ("down", F)):
-            out.func(name + "." + stage + "_init", ["destination"])
-            out.add(
-                "  %zero=index.constant 0:index\n  %one=index.constant 1:index\n  %four=index.constant 4:index\n  %sixteen=index.constant 16:index"
-            )
-            out.add(
-                f"  %N=index.constant {E}:index\n  %K=index.constant {width//block}:index\n  %F=index.constant {F}:index\n  %row_bytes=index.constant {width//block*stride}:offset\n  %block_bytes=index.constant {stride}:offset"
-            )
+            encoded = {}
             for expert in (0, 17, 127):
                 for pattern in range(8 if stage == "gate_up" else 4):
                     code = 1 + (pattern + expert % 3) % 6
@@ -71,50 +67,26 @@ def main():
                         wire = packed([scale], "e") + bytes(c % 256 for c in codes)
                         values = [h.H(c * scale) for c in codes]
                     logical[stage, expert, pattern] = values * (width // block)
-                    symbol = f"{name}.{stage}.e{expert}.p{pattern}"
-                    out.add(f'global.rodata.def @{symbol} = bytes("{wire.hex()}")')
-                # Globals are module declarations and may precede the function
-                # body only; collect them separately below before writing.
-                out.add(f"  %expert{expert}=index.constant {expert*E}:index")
-                out.add("  scf.for %r=[%zero to %N step %one] {")
-                out.add(
-                    f"    %wr=index.add %expert{expert},%r:index\n    %row_origin=index.scale %wr,%row_bytes:index,offset -> offset"
-                )
-                out.add("    %p=index.rem %r,%four:index")
-                if stage == "gate_up":
-                    out.add(
-                        "    %up=index.cmp uge,%r,%F:index\n    %up_part=scf.select %up,%four,%zero:index\n    %pattern=index.add %p,%up_part:index"
+                    encoded[expert, pattern] = wire * (width // block)
+            row_bytes = width // block * stride
+            for part in range(2 if stage == "gate_up" else 1):
+                rows = {
+                    (expert, channel): encoded[expert, channel + part * 4]
+                    for expert in (0, 17, 127)
+                    for channel in range(4)
+                }
+                setups.append(
+                    baseline.rows_initializer(
+                        out,
+                        f"{name}.{stage}{part}",
+                        rows,
+                        F if stage == "gate_up" else E,
+                        E * row_bytes,
+                        part * F * row_bytes,
+                        destination=stage,
+                        extent=gate_up_bytes if stage == "gate_up" else down_bytes,
                     )
-                else:
-                    out.add("    %pattern=index.add %p,%zero:index")
-                # Select the small immutable encoded block, then repeat in K.
-                out.add(f"    %packet0=global.load @{name}.{stage}.e{expert}.p0:buffer")
-                previous = "packet0"
-                for pattern in range(1, 8 if stage == "gate_up" else 4):
-                    out.add(
-                        f"    %p{pattern}=index.constant {pattern}:index\n    %is{pattern}=index.cmp eq,%pattern,%p{pattern}:index\n    %value{pattern}=global.load @{name}.{stage}.e{expert}.p{pattern}:buffer\n    %packet{pattern}=scf.select %is{pattern},%value{pattern},%{previous}:buffer"
-                    )
-                    previous = f"packet{pattern}"
-                out.add(
-                    f"    %source=buffer.view %{previous}[%origin]:buffer -> view<{stride}xi8>"
                 )
-                out.add("    scf.for %b=[%zero to %K step %one] {")
-                out.add(
-                    f"      %relative=index.scale %b,%block_bytes:index,offset -> offset\n      %at=index.add %row_origin,%relative:offset\n      %dst=buffer.view %destination[%at]:buffer -> view<{stride}xi8>"
-                )
-                header = stride - 32
-                out.add(
-                    f"      %header=vector.load %source[0]:view<{stride}xi8> -> vector<{header}xi8>\n      %codes=vector.load %source[{header}]:view<{stride}xi8> -> vector<32xi8>\n      vector.store %header,%dst[0]:vector<{header}xi8>,view<{stride}xi8>\n      vector.store %codes,%dst[{header}]:vector<32xi8>,view<{stride}xi8>\n    }}\n  }}"
-                )
-            out.end()
-        # Move rodata declarations out of the authored initialization functions.
-        declarations = [
-            line for line in out.lines if line.startswith("global.rodata.def")
-        ]
-        out.lines = [
-            line for line in out.lines if not line.startswith("global.rodata.def")
-        ]
-        out.lines = declarations + out.lines
         inputs = [
             h.F((c % 7 - 2 + row) / 32) if row < active else math.nan
             for row in range(capacity)
@@ -172,6 +144,8 @@ def main():
             "down_scale": packed([outer_d.get(e, math.nan) for e in range(128)]),
             "reference": packed(expected),
         }
+        for setup in setups:
+            data.update(setup.inputs)
         for key, blob in data.items():
             raw.blob_initializer(out, name + "." + key, [(0, blob)])
         args = [
@@ -185,19 +159,22 @@ def main():
             "down_scale",
             "output",
         ]
+        args[-1:-1] = [key for setup in setups for key in setup.inputs]
         out.func(name + ".init", args)
         for key in args[:-1]:
-            out.add(
-                f"  func.call @{name}.{key + '_init' if key in ('gate_up','down') else key}(%{key}):(buffer)"
-            )
+            if key not in ("gate_up", "down"):
+                out.add(f"  func.call @{name}.{key}(%{key}):(buffer)")
         out.end()
         out.func(name + ".expected", args)
+        for setup in setups:
+            out.add(setup.expected)
         out.add(f"  func.call @{name}.reference(%output):(buffer)")
         out.end()
         out.command(
             name + ".actual",
             args,
-            f"""  %T=index.constant {capacity}:index
+            "".join(setup.command for setup in setups)
+            + f"""  %T=index.constant {capacity}:index
   %G=index.constant {gate_up_bytes}:index
   %D=index.constant {down_bytes}:index
   %nv=scalar.constant {str(tag==40).lower()}:i1
