@@ -13,26 +13,30 @@
 #include <set>
 namespace hrx::loomify_gguf {
 namespace {
-model::GgufCatalog MiniCpm3Catalog(uint64_t ffn = 6400, int down = -1,
-                                   uint64_t layers = 62,
-                                   uint64_t vocabulary = 73448,
-                                   uint32_t embedding_tag = 14,
-                                   uint32_t query_tag = 12) {
+struct MlaGeometry {
+  uint64_t heads = 40, key = 96, value = 64, rope = 32;
+  uint64_t query_rank = 768, kv_rank = 256;
+};
+model::GgufCatalog
+MiniCpm3Catalog(uint64_t ffn = 6400, int down = -1, uint64_t layers = 62,
+                uint64_t vocabulary = 73448, uint32_t embedding_tag = 14,
+                uint32_t query_tag = 12, MlaGeometry mla = {}) {
   model::GgufCatalog c;
   c.architecture = "minicpm3";
   c.name = "MiniCPM3 low-rank fixture";
-  for (auto [key, value] :
-       std::map<std::string, uint64_t>{{"block_count", layers},
-                                       {"embedding_length", 2560},
-                                       {"vocab_size", vocabulary},
-                                       {"context_length", 32768},
-                                       {"feed_forward_length", ffn},
-                                       {"attention.head_count", 40},
-                                       {"attention.head_count_kv", 40},
-                                       {"attention.key_length", 96},
-                                       {"rope.dimension_count", 32},
-                                       {"attention.q_lora_rank", 768},
-                                       {"attention.kv_lora_rank", 256}})
+  for (auto [key, value] : std::map<std::string, uint64_t>{
+           {"block_count", layers},
+           {"embedding_length", 2560},
+           {"vocab_size", vocabulary},
+           {"context_length", 32768},
+           {"feed_forward_length", ffn},
+           {"attention.head_count", mla.heads},
+           {"attention.head_count_kv", mla.heads},
+           {"attention.key_length", mla.key},
+           {"attention.value_length", mla.value},
+           {"rope.dimension_count", mla.rope},
+           {"attention.q_lora_rank", mla.query_rank},
+           {"attention.kv_lora_rank", mla.kv_rank}})
     c.metadata.push_back({"minicpm3." + key, 4, value});
   c.metadata.push_back(
       {"minicpm3.attention.layer_norm_rms_epsilon", 12, double(float(1e-5))});
@@ -52,19 +56,20 @@ model::GgufCatalog MiniCpm3Catalog(uint64_t ffn = 6400, int down = -1,
   };
   tensor("token_embd.weight", embedding_tag, 2560, vocabulary);
   tensor("output_norm.weight", 0, 2560);
-  tensor("rope_factors_short.weight", 0, 16);
-  tensor("rope_factors_long.weight", 0, 16);
+  tensor("rope_factors_short.weight", 0, mla.rope / 2);
+  tensor("rope_factors_long.weight", 0, mla.rope / 2);
   for (uint32_t i = 0; i < layers; ++i) {
     const auto p = "blk." + std::to_string(i) + ".";
     tensor(p + "attn_norm.weight", 0, 2560);
     tensor(p + "ffn_norm.weight", 0, 2560);
-    tensor(p + "attn_q_a.weight", query_tag, 2560, 768);
-    tensor(p + "attn_q_a_norm.weight", 0, 768);
-    tensor(p + "attn_q_b.weight", 12, 768, 3840);
-    tensor(p + "attn_kv_a_mqa.weight", 12, 2560, 288);
-    tensor(p + "attn_kv_a_norm.weight", 0, 256);
-    tensor(p + "attn_kv_b.weight", 12, 256, 5120);
-    tensor(p + "attn_output.weight", 12, 2560, 2560);
+    tensor(p + "attn_q_a.weight", query_tag, 2560, mla.query_rank);
+    tensor(p + "attn_q_a_norm.weight", 0, mla.query_rank);
+    tensor(p + "attn_q_b.weight", 12, mla.query_rank, mla.heads * mla.key);
+    tensor(p + "attn_kv_a_mqa.weight", 12, 2560, mla.kv_rank + mla.rope);
+    tensor(p + "attn_kv_a_norm.weight", 0, mla.kv_rank);
+    tensor(p + "attn_kv_b.weight", 12, mla.kv_rank,
+           mla.heads * (mla.key - mla.rope + mla.value));
+    tensor(p + "attn_output.weight", 12, mla.heads * mla.value, 2560);
     tensor(p + "ffn_gate.weight", 12, 2560, ffn);
     tensor(p + "ffn_up.weight", 12, 2560, ffn);
     tensor(p + "ffn_down.weight", down < 0 ? (i % 2 ? 12 : 14) : down, ffn,
@@ -89,6 +94,27 @@ TEST(MiniCpm3, MaterializesAlternateVocabularyDepthAndFormats) {
   ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
   EXPECT_EQ(m.rope.base, 20000.0);
   EXPECT_EQ(m.rms_epsilon, 0.00002);
+  testing::CheckPlatformMaterialization(m);
+}
+TEST(MiniCpm3, MaterializesAlternateMlaRanksAndKvStride) {
+  const MlaGeometry mla{32, 104, 80, 40, 512, 512};
+  const auto catalog = MiniCpm3Catalog(6400, -1, 3, 32768, 14, 12, mla);
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(catalog, &m, &error)) << error;
+  ConfigurationFacts facts;
+  ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, 512}, &facts, &error))
+      << error;
+  for (const auto &definition : {
+           "q_lora_rank = 512",
+           "kv_lora_rank = 512",
+           "qk_rope_head_dim = 40",
+           "qk_nope_head_dim = 64",
+           "head_size = 128",
+           "kv_size = 4096",
+       })
+    EXPECT_NE(facts.source.find(std::string("@loomify.model.") + definition),
+              std::string::npos);
   testing::CheckPlatformMaterialization(m);
 }
 TEST(MiniCpm3, OriginalRanksAndDistinctLogicalPhysicalHeads) {

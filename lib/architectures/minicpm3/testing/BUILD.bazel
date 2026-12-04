@@ -5,24 +5,30 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provide
 
 package(default_visibility = ["//visibility:public"])
 
-genrule(
-    name = "leaf_checks",
+[genrule(
+    name = "leaf" + suffix + "_checks",
     testonly = True,
     srcs = ["leaf_fixtures.py"],
-    outs = ["leaf_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location leaf_fixtures.py) $@",
-)
+    outs = ["leaf" + suffix + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location leaf_fixtures.py) $@" + mode,
+) for suffix, mode in [
+    ("", ""),
+    ("_alternate", " alternate"),
+]]
 
-loom_provider_checks(
-    name = "leaf",
-    checks = [":leaf_checks"],
+[loom_provider_checks(
+    name = "leaf" + suffix,
+    checks = [":leaf" + suffix + "_checks"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    provider_name = "leaf_provider",
+    provider_name = "leaf" + suffix + "_provider",
     provider_srcs = [
         "//lib/programs/minicpm3:adapters.loom",
         "//lib/kernels/decoder:implementation_sources",
     ],
-)
+) for suffix in [
+    "",
+    "_alternate",
+]]
 
 exports_files(["layer_roots.loom"])
 

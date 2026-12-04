@@ -13,6 +13,10 @@ def f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
+ALTERNATE = len(sys.argv) > 2 and sys.argv[2] == "alternate"
+GEOMETRY = (32, 512, 40, 64, 80) if ALTERNATE else (40, 256, 32, 64, 64)
+
+
 def floats(xs):
     return b"".join(struct.pack("<f", x) for x in xs)
 
@@ -26,6 +30,18 @@ kernel.decl @minicpm3.scale(%rows:index) launch(%width:index,%count_capacity:ind
 kernel.decl @minicpm3.prepare_query(%rows:index) launch(%capacity:index,%step:f32,%origin:offset,%epoch:buffer,%input:buffer,%positional:buffer,%factors:buffer,%output:buffer)
 kernel.decl @minicpm3.prepare_key(%rows:index) launch(%capacity:index,%step:f32,%origin:offset,%epoch:buffer,%input:buffer,%positional:buffer,%factors:buffer,%output:buffer)
 """]
+
+for key, value in zip(
+    (
+        "query_heads",
+        "kv_lora_rank",
+        "qk_rope_head_dim",
+        "qk_nope_head_dim",
+        "value_head_size",
+    ),
+    GEOMETRY,
+):
+    text.append(f"config.def @loomify.model.{key} = {value} : index\n")
 
 
 def copy_blob(label, arg, data):
@@ -133,25 +149,39 @@ check.scenario @{name}.case {{
 
 # Curation of the existing Phi3 guarded check fixture builder above; all
 # MiniCPM3 inputs and expected indexing/equations below are independent.
-for rows, active in [(1, 1), (3, 2), (3, 0), (3, 4)]:
+for rows, active, alternate in [
+    (1, 1, False),
+    (3, 2, False),
+    (3, 0, False),
+    (3, 4, False),
+    (3, 2, True),
+]:
+    if alternate != ALTERNATE:
+        continue
+    heads, rank, rope, nonrot, value = GEOMETRY
+    suffix = "_alternate" if alternate else ""
+    latent_stride = rank + rope
+    kv_stride = nonrot + value
+    kv_width = heads * kv_stride
+    padded_width = heads * 128
     live = active if 0 < active <= rows else 0
     raw = [
         f32((row * 300 + i - 149) / 64) if row < live else math.nan
         for row in range(rows)
-        for i in range(288)
+        for i in range(latent_stride)
     ]
     latent = [
-        raw[row * 288 + i] if row < live else 0.0
+        raw[row * latent_stride + i] if row < live else 0.0
         for row in range(rows)
-        for i in range(256)
+        for i in range(rank)
     ]
     positional = [
-        raw[row * 288 + 256 + i] if row < live else 0.0
+        raw[row * latent_stride + rank + i] if row < live else 0.0
         for row in range(rows)
-        for i in range(32)
+        for i in range(rope)
     ]
     case(
-        f"split_r{rows}_n{active}",
+        f"split_r{rows}_n{active}{suffix}",
         dict(input=floats(raw), count=struct.pack("<3i", active, 0, 0)),
         dict(latent=latent, positional=positional),
         f""" %rows = index.constant {rows} : index
@@ -161,17 +191,21 @@ for rows, active in [(1, 1), (3, 2), (3, 0), (3, 4)]:
     kv = [
         f32(((head * 11 + row * 3 + i) % 37 - 18) / 8) if row < live else math.nan
         for row in range(rows)
-        for head in range(40)
-        for i in range(128)
+        for head in range(heads)
+        for i in range(kv_stride)
     ]
     padded = [
-        kv[row * 5120 + head * 128 + 64 + i] if row < live and i < 64 else 0.0
+        (
+            kv[row * kv_width + head * kv_stride + nonrot + i]
+            if row < live and i < value
+            else 0.0
+        )
         for row in range(rows)
-        for head in range(40)
+        for head in range(heads)
         for i in range(128)
     ]
     case(
-        f"value_r{rows}_n{active}",
+        f"value_r{rows}_n{active}{suffix}",
         dict(input=floats(kv), count=struct.pack("<3i", active, 0, 0)),
         dict(output=padded),
         f""" %rows = index.constant {rows} : index
@@ -179,19 +213,21 @@ for rows, active in [(1, 1), (3, 2), (3, 0), (3, 4)]:
 """,
     )
     compact = [
-        padded[row * 5120 + head * 128 + i] if row < live else 0.0
+        padded[row * padded_width + head * 128 + i] if row < live else 0.0
         for row in range(rows)
-        for head in range(40)
-        for i in range(64)
+        for head in range(heads)
+        for i in range(value)
     ]
     case(
-        f"compact_r{rows}_n{active}",
+        f"compact_r{rows}_n{active}{suffix}",
         dict(input=floats(padded), count=struct.pack("<3i", active, 0, 0)),
         dict(output=compact),
         f""" %rows = index.constant {rows} : index
  kernel.launch @minicpm3.compact_value[%rows](%count,%input,%output) : [index](buffer,buffer,buffer)
 """,
     )
+    if alternate:
+        continue
     for scale in [12.0, 0.17780017852783203, 0.10000000149011612]:
         scaled = [
             f32(v * scale) if row < live else 0.0
@@ -209,19 +245,25 @@ for rows, active in [(1, 1), (3, 2), (3, 0), (3, 4)]:
 """,
         )
 
-step = f32(-2 * math.log(10000) / 32)
-factors = [f32(1.0 + i / 8) for i in range(16)]
 for kind in ["query", "key"]:
-    for rows, active, base in [
-        (1, 1, 0),
-        (3, 2, 7),
-        (1, 1, 4095),
-        (1, 1, 32767),
-        (3, 0, 0),
-        (3, 4, 0),
+    for rows, active, base, alternate in [
+        (1, 1, 0, False),
+        (3, 2, 7, False),
+        (1, 1, 4095, False),
+        (1, 1, 32767, False),
+        (3, 0, 0, False),
+        (3, 4, 0, False),
+        (3, 2, 7, True),
     ]:
-        width = 3840 if kind == "query" else 5120
-        stride = 96 if kind == "query" else 128
+        if alternate != ALTERNATE:
+            continue
+        heads, _, rope, nonrot, value = GEOMETRY
+        half = rope // 2
+        step = f32(-2 * math.log(10000) / rope)
+        factors = [f32(1.0 + i / 8) for i in range(half)]
+        stride = nonrot + (rope if kind == "query" else value)
+        width = heads * stride
+        suffix = "_alternate" if alternate else ""
         live = active if 0 < active <= rows else 0
         raw = [
             f32(((i * 7 + row * 3) % 31 - 15) / 8) if row < live else math.nan
@@ -231,32 +273,40 @@ for kind in ["query", "key"]:
         pos = [
             f32(((i * 3 + row * 5) % 19 - 9) / 8) if row < live else math.nan
             for row in range(rows)
-            for i in range(32)
+            for i in range(rope)
         ]
         out = []
         tails = []
         for row in range(rows):
-            for head in range(40):
+            for head in range(heads):
                 v = [0.0] * 128
                 if row < live and base + row < 32768:
-                    v[:64] = raw[
-                        row * width + head * stride : row * width + head * stride + 64
+                    v[:nonrot] = raw[
+                        row * width
+                        + head * stride : row * width
+                        + head * stride
+                        + nonrot
                     ]
                     p = (
-                        raw[row * width + head * 96 + 64 : row * width + head * 96 + 96]
+                        raw[
+                            row * width
+                            + head * stride
+                            + nonrot : row * width
+                            + (head + 1) * stride
+                        ]
                         if kind == "query"
-                        else pos[row * 32 : (row + 1) * 32]
+                        else pos[row * rope : (row + 1) * rope]
                     )
-                    for j in range(16):
+                    for j in range(half):
                         freq = f32(math.exp(f32(j * step)))
                         angle = f32(f32((base + row) * freq) / factors[j])
                         co, si = math.cos(angle), math.sin(angle)
-                        v[64 + j] = f32(p[j] * co - p[j + 16] * si)
-                        v[80 + j] = f32(p[j + 16] * co + p[j] * si)
-                tails.append(("output", len(out) + 96, 32))
+                        v[nonrot + j] = f32(p[j] * co - p[j + half] * si)
+                        v[nonrot + half + j] = f32(p[j + half] * co + p[j] * si)
+                tails.append(("output", len(out) + nonrot + rope, 128 - nonrot - rope))
                 out += v
         case(
-            f"rope_{kind}_r{rows}_n{active}_p{base}",
+            f"rope_{kind}_r{rows}_n{active}_p{base}{suffix}",
             dict(
                 input=floats(raw),
                 positional=floats(pos),

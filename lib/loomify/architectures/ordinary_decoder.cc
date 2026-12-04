@@ -394,8 +394,9 @@ bool ValidateAndBindGlobals(Producer &p, const model::ModelDescriptor &m,
                   "unexpected decoder global tensor role: " + binding.role);
   if (!BindDecoderGlobals(p, m, decision, &globals.embedding, &output))
     return false;
-  if (low_rank && (!p.Tensor(m.globals, "rope_factors_short", 16, 1, {0}) ||
-                   !p.Tensor(m.globals, "rope_factors_long", 16, 1, {0})))
+  if (low_rank &&
+      (!p.Tensor(m.globals, "rope_factors_short", m.rope.width / 2, 1, {0}) ||
+       !p.Tensor(m.globals, "rope_factors_long", m.rope.width / 2, 1, {0})))
     return Fail(p.error, "unsupported low-rank factor encoding");
   // Canonical admission above owns encoded input bounds. The selected
   // compatible Q6 head retains its smaller output domain than canonical Q6.
@@ -488,27 +489,34 @@ bool FinishDecoderFacts(Producer &p, ConfigurationFacts *out,
   p.ProjectionCapacities();
   return p.Finish(out, error);
 }
-// The retained expanded-cache MLA adapters have fixed rank/head views. Common
-// embedding, FFN, state layout and publication are owned by EmitDecoder.
-bool BindLowRankAttention(Producer &p, const model::LayerDescriptor &l,
+// The MLA adapters use configured ranks and padded cache heads. EmitDecoder
+// owns the common embedding, FFN, state layout and publication.
+bool BindLowRankAttention(Producer &p, const model::ModelDescriptor &m,
+                          const model::LayerDescriptor &l,
                           ConfigRows &attention) {
-  const auto i = l.index;
-  if (l.query_heads != 40 || l.kv_heads != 40 ||
-      !p.Tensor(l.tensors, "query_a_norm", 768, 1, {0}, i) ||
-      !p.Tensor(l.tensors, "kv_a_norm", 256, 1, {0}, i))
-    return Fail(p.error, "unsupported expanded low-rank heads or norms");
+  const auto &ranks = *m.low_rank_attention;
+  const auto hidden = m.embedding_width, query_rank = ranks.query_rank,
+             kv_rank = ranks.kv_rank;
+  const auto query = l.query_heads * m.key_head_width;
+  const auto kv_a = kv_rank + m.rope.width;
+  const auto kv_b =
+      l.kv_heads * (m.key_head_width - m.rope.width + m.value_head_width);
+  const auto value = l.query_heads * m.value_head_width;
+  if (!p.Tensor(l.tensors, "query_a_norm", query_rank, 1, {0}, l.index) ||
+      !p.Tensor(l.tensors, "kv_a_norm", kv_rank, 1, {0}, l.index))
+    return false;
   const char *roles[] = {"query_a", "query_b", "kv_a", "kv_b",
                          "attention_output"};
-  const uint64_t inputs[] = {2560, 768, 2560, 256, 2560};
-  const uint64_t outputs[] = {768, 3840, 288, 5120, 2560};
+  const uint64_t inputs[] = {hidden, query_rank, hidden, kv_rank, value};
+  const uint64_t outputs[] = {query_rank, query, kv_a, kv_b, hidden};
   CanonicalProjectionFacts v[5];
   for (size_t j = 0; j < 5; ++j)
-    if (!p.CanonicalProjection(l.tensors, roles[j], inputs[j], outputs[j], i,
-                               &v[j]))
-      return Fail(p.error, "unsupported expanded low-rank projection");
+    if (!p.CanonicalProjection(l.tensors, roles[j], inputs[j], outputs[j],
+                               l.index, &v[j]))
+      return false;
   return BuildLowRankAttentionConfig(
       p,
-      {2560, 768, 3840, 256, 288, 5120, 2560, v[0].storage_tag,
+      {hidden, query_rank, query, kv_rank, kv_a, kv_b, value, v[0].storage_tag,
        v[1].storage_tag, v[2].storage_tag, v[3].storage_tag, v[4].storage_tag,
        v[0].weight_bytes, v[1].weight_bytes, v[2].weight_bytes,
        v[3].weight_bytes, v[4].weight_bytes},
@@ -544,6 +552,10 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
   const bool temperature = spec.rotary == model::DecoderRotary::kTemperature;
   if (low_rank) {
     p.Index("loomify.model.key_head_size", H);
+    p.Index("loomify.model.q_lora_rank", m.low_rank_attention->query_rank);
+    p.Index("loomify.model.kv_lora_rank", m.low_rank_attention->kv_rank);
+    p.Index("loomify.model.qk_rope_head_dim", m.rope.width);
+    p.Index("loomify.model.qk_nope_head_dim", H - m.rope.width);
     p.Index("loomify.model.value_head_size", m.value_head_width);
     p.Real("minicpm3.model.residual_scale",
            1.4f / std::sqrt(float(m.layers.size())));
@@ -650,8 +662,10 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
        !m.training_context) ||
       E < geometry.hidden_min || E > geometry.hidden_max ||
       E % geometry.hidden_multiple || !V || V > geometry.vocabulary_limit ||
-      (H != geometry.head_width && H != geometry.alternate_head_width &&
-       !(biased && H == 64)) ||
+      (low_rank
+           ? (!H || H > 128)
+           : (H != geometry.head_width && H != geometry.alternate_head_width &&
+              !(biased && H == 64))) ||
       (!low_rank && m.value_head_width != H) || m.ssm ||
       bool(m.decision) != decision ||
       (hybrid ? (!m.short_convolution || m.short_convolution->width != E ||
@@ -673,11 +687,15 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
       m.rope.base < 1)
     return Fail(error, "unsupported decoder geometry or rotary policy");
   if (low_rank &&
-      (E != 2560 || H != 96 || m.value_head_width != 64 ||
-       m.low_rank_attention->query_rank != 768 ||
-       m.low_rank_attention->kv_rank != 256 || m.rope.width != 32 ||
-       m.rope.original_context != 32768 || m.rope.scaling_kind != "linear" ||
-       m.rope.longrope_amplitude != 1 || m.training_context != 32768))
+      (!m.value_head_width || m.value_head_width > 128 || m.rope.width >= H ||
+       !m.low_rank_attention->query_rank ||
+       m.low_rank_attention->query_rank > 32768 ||
+       m.low_rank_attention->query_rank % 32 ||
+       !m.low_rank_attention->kv_rank ||
+       m.low_rank_attention->kv_rank > 32768 ||
+       m.low_rank_attention->kv_rank % 32 || m.rope.original_context != 32768 ||
+       m.rope.scaling_kind != "linear" || m.rope.longrope_amplitude != 1 ||
+       m.training_context != 32768))
     return Fail(error,
                 "unsupported expanded low-rank scalar or operand geometry");
   if (periodic_rope &&
@@ -742,6 +760,7 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
     }
   AttentionSizes sizes;
   if (!QH || QH > geometry.query_heads_limit || !KH || KH > QH || QH % KH ||
+      (low_rank && QH != KH) ||
       !ComputeAttentionSizes(QH, KH, low_rank ? 128 : H, low_rank ? 128 : H,
                              &sizes, nullptr) ||
       sizes.query_width > 32768 ||
@@ -903,9 +922,9 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
       return Fail(error, "unsupported partial rotary attention schedule");
   }
   if (low_rank) {
-    if (l.attention_window || l.rope_width != 32)
+    if (l.attention_window || l.rope_width != m.rope.width)
       return Fail(error, "unsupported low-rank window or rotary schedule");
-    if (!BindLowRankAttention(p, l, layers.attention) || !bind_ffn())
+    if (!BindLowRankAttention(p, m, l, layers.attention) || !bind_ffn())
       return false;
     ++na;
     return true;

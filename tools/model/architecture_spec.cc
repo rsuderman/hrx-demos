@@ -164,7 +164,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
                       true,
                       {},
                       {WindowPattern::kUniform},
-                      {2560, 2560, 96, 0, 262144, 40, 2560}}),
+                      {2560, 2560, 128, 0, 262144, 128, 2560}}),
       {"muse-glimmer",
        "muse-glimmer",
        kHeadNormalizedAttention,
@@ -700,8 +700,13 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
     ReadGatedDeltaFacts(l, m);
   if (low_rank) {
     m.rope.longrope_amplitude = float(l.Real("rope.scaling.attn_factor", 1));
-    if (m.key_head_width != 96 || m.value_head_width != 64 ||
-        m.rope.width != 32)
+    const auto &ranks = *m.low_rank_attention;
+    if (m.key_head_width > 128 || !m.value_head_width ||
+        m.value_head_width > 128 || !m.rope.width ||
+        m.rope.width >= m.key_head_width || m.rope.width % 2 ||
+        !ranks.query_rank || ranks.query_rank > 32768 ||
+        ranks.query_rank % 32 || !ranks.kv_rank || ranks.kv_rank > 32768 ||
+        ranks.kv_rank % 32)
       l.Fail("unsupported low-rank positional/nonpositional head geometry");
   }
   if (spec.vision != TextVision::kNone)
