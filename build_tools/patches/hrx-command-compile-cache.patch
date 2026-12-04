@@ -1,0 +1,442 @@
+diff --git a/loom/src/loom/tooling/execution/hal/BUILD.bazel b/loom/src/loom/tooling/execution/hal/BUILD.bazel
+index 6105f8c2cd..e8593a81eb 100644
+--- a/loom/src/loom/tooling/execution/hal/BUILD.bazel
++++ b/loom/src/loom/tooling/execution/hal/BUILD.bazel
+@@ -48,6 +48,17 @@ iree_cli_test(
+     tools = {"loom-test": "//loom/src/loom/tools/loom-test"},
+ )
+ 
++iree_cli_test(
++    name = "command_compile_cache_test",
++    data = [
++        "//loom/src/loom/tooling/execution/hal/testdata:command_compile_cache.loom",
++        "//loom/src/loom/tooling/execution/hal/testdata:command_scenario_dependent_stages.loom",
++    ],
++    manifests = ["command_compile_cache.test.json"],
++    target_compatible_with = _TASK_EXECUTION_COMPATIBLE_WITH,
++    tools = {"loom-test": "//loom/src/loom/tools/loom-test"},
++)
++
+ iree_executable_test(
+     name = "command_count_observations_test",
+     src = "//loom/src/loom/tools/loom-test",
+diff --git a/loom/src/loom/tooling/execution/hal/command_compile_cache.test.json b/loom/src/loom/tooling/execution/hal/command_compile_cache.test.json
+new file mode 100644
+index 0000000000..e9c27ab701
+--- /dev/null
++++ b/loom/src/loom/tooling/execution/hal/command_compile_cache.test.json
+@@ -0,0 +1,53 @@
++{
++  "version": 1,
++  "cases": [
++    {
++      "name": "reuses exact kernels across configured commands with fresh guarded buffers",
++      "run": {
++        "tool": "loom-test",
++        "args": [
++          "{srcdir}/testdata/command_scenario_dependent_stages.loom",
++          "--device=task",
++          "--execution-progress"
++        ]
++      },
++      "stderr": {
++        "contains": [
++          "phase=compile-cache-hit"
++        ]
++      },
++      "stdout": {
++        "contains": [
++          "\"trial_count\":6",
++          "\"failed_trial_count\":0",
++          "\"expectation_count\":3,\"passed_count\":3,\"failure_count\":0"
++        ]
++      }
++    },
++    {
++      "name": "distinct specialization misses and bounded FIFO eviction recompile correctly",
++      "run": {
++        "tool": "loom-test",
++        "args": [
++          "{srcdir}/testdata/command_compile_cache.loom",
++          "--device=task",
++          "--execution-progress"
++        ]
++      },
++      "stderr": {
++        "contains": [
++          "configuration=66 phase=compile-cache-hit"
++        ],
++        "not_contains": [
++          "configuration=65 phase=compile-cache-hit"
++        ]
++      },
++      "stdout": {
++        "contains": [
++          "\"trial_count\":67",
++          "\"failed_trial_count\":0"
++        ]
++      }
++    }
++  ]
++}
+diff --git a/loom/src/loom/tooling/execution/hal/scenario_command_program.c b/loom/src/loom/tooling/execution/hal/scenario_command_program.c
+index 75a1a0e9dc..24a3058118 100644
+--- a/loom/src/loom/tooling/execution/hal/scenario_command_program.c
++++ b/loom/src/loom/tooling/execution/hal/scenario_command_program.c
+@@ -21,8 +21,123 @@
+ #include "loom/tooling/execution/hal/testbench_staging.h"
+ #include "loomc/interop.h"
+ #include "loomc/iree.h"
++#include "loomc/source.h"
+ #include "loomc/target/cmd/program.h"
+ 
++// A profile fixes the compiler, pass program, configuration and instrumentation
++// policy. Exact request sources/roots and target facts distinguish its
++// products. Bound retained products so large suites do not accumulate every
++// specialization.
++#define LOOM_RUN_HAL_COMMAND_CACHE_CAPACITY 64
++
++typedef struct loom_run_hal_command_compile_cache_entry_t {
++  struct loom_run_hal_command_compile_cache_entry_t* next;
++  loomc_request_t* request;
++  loomc_target_profile_t* target;
++  loomc_result_t* result;
++} loom_run_hal_command_compile_cache_entry_t;
++
++static bool loom_run_hal_command_request_equal(const loomc_request_t* lhs,
++                                               const loomc_request_t* rhs) {
++  const loomc_source_t* lhs_source = loomc_request_source(lhs);
++  const loomc_source_t* rhs_source = loomc_request_source(rhs);
++  if (loomc_source_format(lhs_source) != loomc_source_format(rhs_source) ||
++      !loomc_string_view_equal(loomc_source_identifier(lhs_source),
++                               loomc_source_identifier(rhs_source))) {
++    return false;
++  }
++  const loomc_host_size_t count = loomc_request_root_count(lhs);
++  if (count != loomc_request_root_count(rhs)) {
++    return false;
++  }
++  const loomc_byte_span_t a = loomc_source_contents(loomc_request_source(lhs));
++  const loomc_byte_span_t b = loomc_source_contents(loomc_request_source(rhs));
++  if (a.data_length != b.data_length ||
++      memcmp(a.data, b.data, a.data_length) != 0) {
++    return false;
++  }
++  for (loomc_host_size_t i = 0; i < count; ++i) {
++    loomc_request_root_t x = {0}, y = {0};
++    if (!loomc_request_root_at(lhs, i, &x) ||
++        !loomc_request_root_at(rhs, i, &y) ||
++        x.module_ordinal != y.module_ordinal ||
++        x.symbol_ordinal != y.symbol_ordinal) {
++      return false;
++    }
++  }
++  return true;
++}
++
++static void loom_run_hal_command_cache_entry_free(
++    loom_run_hal_testbench_scenario_profile_t* profile,
++    loom_run_hal_command_compile_cache_entry_t* entry) {
++  loomc_request_release(entry->request);
++  loomc_target_profile_release(entry->target);
++  loomc_result_release(entry->result);
++  iree_allocator_free(profile->provider_options.context->host_allocator, entry);
++}
++
++void loom_run_hal_testbench_command_cache_deinitialize(
++    loom_run_hal_testbench_scenario_profile_t* profile) {
++  while (profile->command_cache != NULL) {
++    loom_run_hal_command_compile_cache_entry_t* entry = profile->command_cache;
++    profile->command_cache = entry->next;
++    loom_run_hal_command_cache_entry_free(profile, entry);
++  }
++  profile->command_cache_entry_count = 0;
++}
++
++static loomc_result_t* loom_run_hal_command_cache_find(
++    loom_run_hal_testbench_scenario_profile_t* profile,
++    const loomc_request_t* request, const loomc_target_profile_t* target) {
++  for (loom_run_hal_command_compile_cache_entry_t* entry =
++           profile->command_cache;
++       entry != NULL; entry = entry->next) {
++    if (loomc_target_profile_equal(entry->target, target) &&
++        loom_run_hal_command_request_equal(entry->request, request)) {
++      loomc_result_retain(entry->result);
++      return entry->result;
++    }
++  }
++  return NULL;
++}
++
++static void loom_run_hal_command_cache_insert(
++    loom_run_hal_testbench_scenario_profile_t* profile,
++    loomc_request_t* request, loomc_target_profile_t* target,
++    loomc_result_t* result) {
++  loom_run_hal_command_compile_cache_entry_t* entry = NULL;
++  iree_status_t status =
++      iree_allocator_malloc(profile->provider_options.context->host_allocator,
++                            sizeof(*entry), (void**)&entry);
++  if (!iree_status_is_ok(status)) {
++    // Reuse is optional: allocation failure cannot reject a successful compile.
++    iree_status_ignore(status);
++    return;
++  }
++  if (profile->command_cache_entry_count ==
++      LOOM_RUN_HAL_COMMAND_CACHE_CAPACITY) {
++    loom_run_hal_command_compile_cache_entry_t** oldest =
++        &profile->command_cache;
++    while ((*oldest)->next != NULL) {
++      oldest = &(*oldest)->next;
++    }
++    loom_run_hal_command_cache_entry_free(profile, *oldest);
++    *oldest = NULL;
++    --profile->command_cache_entry_count;
++  }
++  loomc_request_retain(request);
++  loomc_target_profile_retain(target);
++  loomc_result_retain(result);
++  *entry = (loom_run_hal_command_compile_cache_entry_t){
++      .next = profile->command_cache,
++      .request = request,
++      .target = target,
++      .result = result};
++  profile->command_cache = entry;
++  ++profile->command_cache_entry_count;
++}
++
+ typedef struct loom_run_hal_command_scenario_requirement_t {
+   // Loaded executable and function satisfying this parent requirement.
+   loom_cmd_program_hal_entry_t entry;
+@@ -552,9 +667,6 @@ static iree_status_t loom_run_hal_command_scenario_compile_request(
+   }
+ 
+   loomc_string_view_t* roots = NULL;
+-  IREE_RETURN_IF_ERROR(loom_run_hal_testbench_context_emit_progress(
+-      provider_options->context,
+-      LOOM_RUN_HAL_TESTBENCH_PROGRESS_PHASE_COMPILE));
+   IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+       product->host_allocator, root_count, sizeof(*roots), (void**)&roots));
+   memset(roots, 0, root_count * sizeof(*roots));
+@@ -621,7 +733,23 @@ static iree_status_t loom_run_hal_command_scenario_compile_request(
+       .config = compilation->config,
+       .emit_options = &emit_options,
+   };
++  const bool cacheable =
++      provider_options->compile_report.mode == LOOMC_COMPILE_REPORT_MODE_NONE &&
++      provider_options->artifact_manifest.mode ==
++          LOOMC_ARTIFACT_MANIFEST_MODE_NONE;
++  bool cache_hit = false;
++  if (iree_status_is_ok(status) && cacheable) {
++    result = loom_run_hal_command_cache_find(product->profile, request,
++                                             product->selected_target_profile);
++    cache_hit = result != NULL;
++  }
+   if (iree_status_is_ok(status)) {
++    status = loom_run_hal_testbench_context_emit_progress(
++        provider_options->context,
++        cache_hit ? LOOM_RUN_HAL_TESTBENCH_PROGRESS_PHASE_COMPILE_CACHE_HIT
++                  : LOOM_RUN_HAL_TESTBENCH_PROGRESS_PHASE_COMPILE);
++  }
++  if (iree_status_is_ok(status) && !cache_hit) {
+     status = iree_status_from_loomc(loomc_compile_artifact(
+         compilation->compiler, product->request_workspace,
+         provider_options->pass_program, module, &compile_options, allocator,
+@@ -637,6 +765,10 @@ static iree_status_t loom_run_hal_command_scenario_compile_request(
+     status = loom_run_hal_command_scenario_select_executable_artifact(
+         result, &executable_artifact);
+   }
++  if (iree_status_is_ok(status) && cacheable && !cache_hit) {
++    loom_run_hal_command_cache_insert(product->profile, request,
++                                      product->selected_target_profile, result);
++  }
+   iree_hal_executable_t* executable = NULL;
+   if (iree_status_is_ok(status)) {
+     status = loom_run_hal_testbench_context_emit_progress(
+diff --git a/loom/src/loom/tooling/execution/hal/scenario_command_program.h b/loom/src/loom/tooling/execution/hal/scenario_command_program.h
+index d5eb2ddf6b..9b7dd682eb 100644
+--- a/loom/src/loom/tooling/execution/hal/scenario_command_program.h
++++ b/loom/src/loom/tooling/execution/hal/scenario_command_program.h
+@@ -23,6 +23,10 @@ iree_status_t loom_run_hal_testbench_command_scenario_product_prepare(
+     iree_allocator_t host_allocator,
+     loom_testbench_prepared_product_t* out_product);
+ 
++// Releases the profile's retained command-kernel compilation products.
++void loom_run_hal_testbench_command_cache_deinitialize(
++    loom_run_hal_testbench_scenario_profile_t* profile);
++
+ // Returns true when |prepared_product| is a command scenario product.
+ bool loom_run_hal_testbench_is_command_scenario_product(
+     const loom_testbench_prepared_product_t* prepared_product);
+diff --git a/loom/src/loom/tooling/execution/hal/scenario_profile.c b/loom/src/loom/tooling/execution/hal/scenario_profile.c
+index 6dd35e0a5c..adffcbbebb 100644
+--- a/loom/src/loom/tooling/execution/hal/scenario_profile.c
++++ b/loom/src/loom/tooling/execution/hal/scenario_profile.c
+@@ -1186,6 +1186,15 @@ void loom_run_hal_testbench_scenario_profile_initialize(
+   out_profile->provider_options.invocation = NULL;
+ }
+ 
++void loom_run_hal_testbench_scenario_profile_deinitialize(
++    loom_run_hal_testbench_scenario_profile_t* profile) {
++  if (profile == NULL) {
++    return;
++  }
++  loom_run_hal_testbench_command_cache_deinitialize(profile);
++  *profile = (loom_run_hal_testbench_scenario_profile_t){0};
++}
++
+ loom_testbench_execution_profile_t
+ loom_run_hal_testbench_scenario_execution_profile(
+     loom_run_hal_testbench_scenario_profile_t* profile) {
+diff --git a/loom/src/loom/tooling/execution/hal/scenario_profile.h b/loom/src/loom/tooling/execution/hal/scenario_profile.h
+index 7a1bb5fde9..436d018405 100644
+--- a/loom/src/loom/tooling/execution/hal/scenario_profile.h
++++ b/loom/src/loom/tooling/execution/hal/scenario_profile.h
+@@ -33,6 +33,10 @@ typedef struct loom_run_hal_testbench_scenario_profile_t {
+   const loom_source_table_resolver_t* source_table;
+   // Diagnostic sink for scenario adapter errors outside public compilation.
+   loom_diagnostic_sink_t diagnostic_sink;
++  // Successful command-kernel products, scoped to these immutable provider
++  // options and the live device. Preparation through one profile is serialized.
++  struct loom_run_hal_command_compile_cache_entry_t* command_cache;
++  iree_host_size_t command_cache_entry_count;
+ } loom_run_hal_testbench_scenario_profile_t;
+ 
+ typedef struct loom_run_hal_testbench_scenario_benchmark_result_t {
+@@ -75,7 +79,10 @@ typedef struct loom_run_hal_testbench_scenario_input_layout_t {
+   uint64_t materialized_storage_set_bytes;
+ } loom_run_hal_testbench_scenario_input_layout_t;
+ 
+-// Initializes a borrowing HAL scenario profile without compiling a product.
++// Initializes a HAL scenario profile without compiling a product. Borrowed
++// compiler/pass/config/sanitizer dependencies must remain immutable until
++// deinitialization; reinitialize the profile to use a different policy.
++// The initialized profile is an owner and must not be copied by value.
+ void loom_run_hal_testbench_scenario_profile_initialize(
+     iree_string_view_t name,
+     const loom_run_hal_testbench_actual_provider_options_t* provider_options,
+@@ -83,6 +90,12 @@ void loom_run_hal_testbench_scenario_profile_initialize(
+     loom_diagnostic_sink_t diagnostic_sink,
+     loom_run_hal_testbench_scenario_profile_t* out_profile);
+ 
++// Releases retained successful compilation products after all prepared products
++// have been destroyed, before the borrowed compiler/context/device
++// dependencies. Safe for a zero-initialized or already deinitialized profile.
++void loom_run_hal_testbench_scenario_profile_deinitialize(
++    loom_run_hal_testbench_scenario_profile_t* profile);
++
+ // Returns the external execution profile backed by |profile|.
+ //
+ // Product preparation compiles and loads one HAL artifact for each unique
+diff --git a/loom/src/loom/tooling/execution/hal/testbench_actual.h b/loom/src/loom/tooling/execution/hal/testbench_actual.h
+index e2ca7bcb98..9f14eb2977 100644
+--- a/loom/src/loom/tooling/execution/hal/testbench_actual.h
++++ b/loom/src/loom/tooling/execution/hal/testbench_actual.h
+@@ -72,6 +72,7 @@ typedef enum loom_run_hal_testbench_progress_phase_e {
+   LOOM_RUN_HAL_TESTBENCH_PROGRESS_PHASE_RETIRE,
+   LOOM_RUN_HAL_TESTBENCH_PROGRESS_PHASE_COMPLETE,
+   LOOM_RUN_HAL_TESTBENCH_PROGRESS_PHASE_RECORD_COMPLETE,
++  LOOM_RUN_HAL_TESTBENCH_PROGRESS_PHASE_COMPILE_CACHE_HIT,
+   LOOM_RUN_HAL_TESTBENCH_PROGRESS_PHASE_COUNT,
+ } loom_run_hal_testbench_progress_phase_t;
+ 
+diff --git a/loom/src/loom/tooling/execution/hal/testdata/command_compile_cache.loom b/loom/src/loom/tooling/execution/hal/testdata/command_compile_cache.loom
+new file mode 100644
+index 0000000000..b68944128c
+--- /dev/null
++++ b/loom/src/loom/tooling/execution/hal/testdata/command_compile_cache.loom
+@@ -0,0 +1,63 @@
++// Exercise bounded reuse through real command specialization, including a
++// repeated entry after FIFO eviction. Each trial has independent input/output.
++kernel.def @cache_marker(%threads: index) {
++  %one = index.constant 1 : index
++  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
++} launch(%marker: index, %output: buffer) {
++  %origin = index.constant 0 : offset
++  %zero = index.constant 0 : index
++  %lane = kernel.workitem.id<x> : index
++  %leader = index.cmp eq, %lane, %zero : index
++  scf.if %leader {
++    %value = index.cast %marker : index to i32
++    %out = buffer.view %output[%origin] : buffer -> view<1xi32>
++    view.store %value, %out[0] : i32, view<1xi32>
++  }
++  kernel.return
++}
++
++command.def @cache_specialization(%configuration: index) launch(%expected: buffer, %output: buffer) {
++  %zero = index.constant 0 : index
++  %one = index.constant 1 : index
++  %limit = index.constant 65 : index
++  %new_entry = index.cmp ult, %configuration, %limit : index
++  %ordinal = scf.select %new_entry, %configuration, %zero : index
++  %threads = index.add %ordinal, %one : index
++  kernel.launch @cache_marker[%threads](%threads, %output) : [index](index, buffer)
++  command.return
++}
++
++func.def @cache_expected_value(%configuration: index, %expected: buffer) {
++  %origin = index.constant 0 : offset
++  %limit = index.constant 65 : index
++  %one = index.constant 1 : index
++  %next = index.add %configuration, %one : index
++  %repeated = index.cmp uge, %configuration, %limit : index
++  %value = scf.select %repeated, %one, %next : index
++  %word = index.cast %value : index to i32
++  %out = buffer.view %expected[%origin] : buffer -> view<1xi32>
++  view.store %word, %out[0] : i32, view<1xi32>
++  func.return
++}
++
++func.def @cache_oracle(%expected: buffer, %output: buffer) {
++  %origin = index.constant 0 : offset
++  %bytes = index.constant 4 : offset
++  buffer.copy %expected[%origin], %output[%origin], %bytes
++  func.return
++}
++
++// 65 distinct workgroup specializations exceed the 64-entry bound. Entry1
++// must miss when requested again at configuration65, then hit at66.
++check.scenario public @bounded_kernel_cache configure[67](%configuration: index, %configuration_entropy: check.entropy) {
++  check.trial[1](%trial: index, %entropy: check.entropy) {
++    %expected = check.generate.fill value(-1) : tensor<1xi32>
++    %output = check.generate.fill value(-99) : tensor<1xi32>
++    check.generate<@cache_expected_value>(%configuration, %expected) : (index, tensor<1xi32>) -> ()
++    check.compare<@cache_specialization, @cache_oracle>[%configuration](%expected, %output) : [index](tensor<1xi32>, tensor<1xi32>) -> () {
++      check.expect.bitwise actual(%output) expected(%output) : tensor<1xi32>
++      check.expect.bitwise actual(%expected) expected(%expected) : tensor<1xi32>
++    }
++  }
++  check.return
++}
+diff --git a/loom/src/loom/tools/loom-benchmark/scenario_execution.c b/loom/src/loom/tools/loom-benchmark/scenario_execution.c
+index b5d0829666..0fe7ddf302 100644
+--- a/loom/src/loom/tools/loom-benchmark/scenario_execution.c
++++ b/loom/src/loom/tools/loom-benchmark/scenario_execution.c
+@@ -323,6 +323,7 @@ void loom_benchmark_scenario_execution_free(
+   }
+   const iree_allocator_t host_allocator = execution->options->host_allocator;
+   loom_benchmark_scenario_reset_configuration(execution);
++  loom_run_hal_testbench_scenario_profile_deinitialize(&execution->profile);
+   iree_allocator_free(host_allocator, execution);
+ }
+ 
+diff --git a/loom/src/loom/tools/loom-test/main.c b/loom/src/loom/tools/loom-test/main.c
+index 63ad2d6753..9dc6b909a4 100644
+--- a/loom/src/loom/tools/loom-test/main.c
++++ b/loom/src/loom/tools/loom-test/main.c
+@@ -160,6 +160,7 @@ static iree_status_t loom_test_emit_execution_progress(
+       "retire",
+       "complete",
+       "record-complete",
++      "compile-cache-hit",
+   };
+   static_assert(IREE_ARRAYSIZE(kPhaseNames) ==
+                     LOOM_RUN_HAL_TESTBENCH_PROGRESS_PHASE_COUNT,
+@@ -1854,6 +1855,7 @@ int loom_test_main(int argc, char** argv,
+   iree_arena_deinitialize(&plan_arena);
+   iree_hal_pool_release(scenario_host_pool);
+   iree_hal_pool_release(case_host_pool);
++  loom_run_hal_testbench_scenario_profile_deinitialize(&hal_scenario_profile);
+   loom_run_hal_testbench_context_deinitialize(&hal_context);
+   loom_config_text_binding_set_deinitialize(&config_set);
+   if (device_event_capture_initialized) {

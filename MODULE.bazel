@@ -8,12 +8,15 @@ module(
 # --override_module="hrx=$PWD/../hrx-system" from the shell.
 bazel_dep(name = "hrx", version = "0.0.0", repo_name = "hrx_system")
 
-# Drop this backport once the pinned compiler includes the Low inliner fix.
+# Drop these backports once the pinned compiler includes the fixes.
 git_override(
     module_name = "hrx",
     commit = "5fbb30ba847ffadf872e3f2fe527ad4f36f69180",
     patch_strip = 1,
-    patches = ["//build_tools:patches/hrx-unreachable-low-calls.patch"],
+    patches = [
+        "//build_tools:patches/hrx-unreachable-low-calls.patch",
+        "//build_tools:patches/hrx-command-compile-cache.patch",
+    ],
     remote = "https://github.com/ROCm/hrx-system.git",
 )
 
