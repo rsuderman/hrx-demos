@@ -1,6 +1,6 @@
 """Native aggregation for Loom modules whose configuration is supplied later."""
 
-def loom_merge(name, srcs, output_format = "bc", inline_callables = False, declarations = None, **kwargs):
+def loom_merge(name, srcs, output_format = "bc", inline_callables = False, declarations = None, canonicalize = False, **kwargs):
     """Merge an exact source/filegroup closure without selecting live roots.
 
     The caller owns membership. Do not supply a merged product alongside its
@@ -9,6 +9,8 @@ def loom_merge(name, srcs, output_format = "bc", inline_callables = False, decla
     Opt-in callable preparation expands required inline calls before a later
     consumer projects exact symbols, including launch-configuration callees.
     Optional inlining is disabled and symbolic roots remain unselected.
+    Opt-in canonicalization and CSE simplify function bodies once during the
+    build, before consumers clone and compile the merged module.
     """
     if output_format not in ["bc", "text"]:
         fail("loom_merge output_format must be bc or text")
@@ -17,11 +19,16 @@ def loom_merge(name, srcs, output_format = "bc", inline_callables = False, decla
     linker = "@hrx_system//loom/src/loom/tools/loom-link"
     tools = [linker]
     cmd = "$(execpath %s) $(SRCS) --mode=merge --to=%s --output=$@" % (linker, output_format)
+    preparation_passes = []
     if inline_callables:
+        preparation_passes.append("--pass='inline-callables{budget=0,hot-budget=0}'")
+    if canonicalize:
+        preparation_passes.extend(["--pass=canonicalize", "--pass=cse"])
+    if preparation_passes:
         optimizer = "@hrx_system//loom/src/loom/tools/loom-opt"
         tools.append(optimizer)
         prepared_format = "bytecode" if output_format == "bc" else "text"
-        cmd = "set -o pipefail; $(execpath %s) $(SRCS) --mode=merge --to=bc --output=- | $(execpath %s) --pass='inline-callables{budget=0,hot-budget=0}' --to=%s --output=$@" % (linker, optimizer, prepared_format)
+        cmd = "set -o pipefail; $(execpath %s) $(SRCS) --mode=merge --to=bc --output=- | $(execpath %s) %s --to=%s --output=$@" % (linker, optimizer, " ".join(preparation_passes), prepared_format)
     if declarations:
         # The parser resolves references within each input before merge. Keep
         # shared declaration text in one authored file and include it per unit.
