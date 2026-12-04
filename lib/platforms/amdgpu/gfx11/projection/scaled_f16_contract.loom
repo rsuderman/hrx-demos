@@ -42,7 +42,7 @@ template.decl @llm.platform.projection.scaled_f16.panel_product_store(%reject_in
 
 template.decl @llm.platform.projection.scaled_f16.panel_epilogue_product_store(%reject_invalid: index, %epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer)
 
-template.decl @llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound(%codec_binding: index, %reject_invalid: index, %epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer)
+template.decl @llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound(%codec_binding: index, %reject_invalid: index, %epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer, %output_scales: buffer)
 
 template.def<@llm.platform.projection.scaled_f16.panel_product_store> device @llm_scaled_f16_panel_product_store(%reject_invalid: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer) where [range(%depth, 1, 4), range(%factor, 1, 4)] {
   %plain_epilogue = index.constant 0 : index
@@ -52,11 +52,11 @@ template.def<@llm.platform.projection.scaled_f16.panel_product_store> device @ll
 
 template.def<@llm.platform.projection.scaled_f16.panel_epilogue_product_store> device @llm_scaled_f16_panel_epilogue_product_store(%reject_invalid: index, %epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer) where [range(%epilogue, 0, 1), range(%depth, 1, 4), range(%factor, 1, 4)] {
   %direct_binding = index.constant 0 : index
-  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%direct_binding, %reject_invalid, %epilogue, %products, %tag, %up_tag, %depth, %factor, %accumulation, %tile_rows_arg, %tile_cols_arg, %logical_capacity, %rows_arg, %k_arg, %n_arg, %row_bytes, %up_row_bytes, %count, %x, %scales, %w, %up, %y) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%direct_binding, %reject_invalid, %epilogue, %products, %tag, %up_tag, %depth, %factor, %accumulation, %tile_rows_arg, %tile_cols_arg, %logical_capacity, %rows_arg, %k_arg, %n_arg, %row_bytes, %up_row_bytes, %count, %x, %scales, %w, %up, %y, %y) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   template.return
 }
 
-template.def<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound> device @llm_scaled_f16_panel_epilogue_product_store_bound(%codec_binding: index, %reject_invalid: index, %epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer) where [range(%epilogue, 0, 1), range(%depth, 1, 4), range(%factor, 1, 4)] {
+template.def<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound> device @llm_scaled_f16_panel_epilogue_product_store_bound(%codec_binding: index, %reject_invalid: index, %epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer, %output_scales: buffer) where [range(%epilogue, 0, 2), range(%depth, 1, 4), range(%factor, 1, 4)] {
   %M = index.assume %tile_rows_arg [range(%tile_rows_arg, 64, 256), multiple_of(%tile_rows_arg, 64)] : index
   %N = index.assume %tile_cols_arg [range(%tile_cols_arg, 64, 128), multiple_of(%tile_cols_arg, 64)] : index
   %rows = index.assume %rows_arg [range(%rows_arg, 64, 8192), multiple_of(%rows_arg, %M)] : index
@@ -113,7 +113,28 @@ template.def<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bo
   %live = index.cmp ult, %row_origin, %active : index
   %publish = scalar.ori %legacy_publication, %valid : i1
   %plain_store = index.cmp eq, %epilogue, %c0 : index
-  %output_rows = scf.select %plain_store, %rows, %logical_capacity : index
+  %unit_f16 = index.cmp eq, %epilogue, %c2 : index
+  %full_store = scalar.ori %plain_store, %unit_f16 : i1
+  %output_rows = scf.select %full_store, %rows, %logical_capacity : index
+  // Every output group owns its own half cells. Only group zero publishes
+  // this row tile's factor pairs, including those for wholly inactive tiles.
+  %first_column = index.cmp eq, %out_group, %c0 : index
+  %unit_owner = scalar.andi %unit_f16, %first_column : i1
+  %publish_factors = scalar.andi %unit_owner, %valid : i1
+  scf.if %publish_factors {
+    %factors = buffer.view %output_scales[%origin] : buffer -> view<[%rows]x2xf32>
+    %one = scalar.constant 1.0 : f32
+    %zero = scalar.constant 0.0 : f32
+    scf.for %r = [%workitem to %M step %c256] {
+      %local = index.assume %r [lt(%r, %M)] : index
+      %row0 = index.add %row_origin, %local : index
+      %row = index.assume %row0 [lt(%row0, %rows)] : index
+      %row_live = index.cmp ult, %row, %active : index
+      %row_factor = scf.select %row_live, %one, %zero : f32
+      view.store %row_factor, %factors[%row, %c0] : f32, view<[%rows]x2xf32>
+      view.store %row_factor, %factors[%row, %c1] : f32, view<[%rows]x2xf32>
+    }
+  }
   scf.if %live {
     %x_bytes = index.scale %M, %lds_row_bytes : index, offset -> offset
     %w_bytes = index.scale %N, %lds_row_bytes : index, offset -> offset
@@ -175,11 +196,9 @@ template.def<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bo
       }
     }
   } else {
-    %publish_zero = scalar.andi %plain_store, %publish : i1
+    %publish_zero = scalar.andi %full_store, %publish : i1
     scf.if %publish_zero {
-      %y_view = buffer.view %y[%origin] : buffer -> view<[%rows]x[%n]xf32>
       %elements = index.mul %M, %N : index
-      %zero = scalar.constant 0.0 : f32
       scf.for %i = [%workitem to %elements step %c256] {
         %r0 = index.div %i, %N : index
         %c0_value = index.rem %i, %N : index
@@ -187,7 +206,15 @@ template.def<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bo
         %c = index.assume %c0_value [lt(%c0_value, %N)] : index
         %global_row = index.add %row_origin, %r : index
         %global_col = index.add %out_origin, %c : index
-        view.store %zero, %y_view[%global_row, %global_col] : f32, view<[%rows]x[%n]xf32>
+        scf.if %unit_f16 {
+          %y_half = buffer.view %y[%origin] : buffer -> view<[%rows]x[%n]xf16>
+          %zero_half = scalar.constant 0.0 : f16
+          view.store %zero_half, %y_half[%global_row, %global_col] : f16, view<[%rows]x[%n]xf16>
+        } else {
+          %y_float = buffer.view %y[%origin] : buffer -> view<[%rows]x[%n]xf32>
+          %zero_float = scalar.constant 0.0 : f32
+          view.store %zero_float, %y_float[%global_row, %global_col] : f32, view<[%rows]x[%n]xf32>
+        }
       }
     }
   }
@@ -212,6 +239,28 @@ template.def<@llm.platform.projection.scaled_f16.store_result> device @llm_scale
   %view = buffer.view %output[%origin] : buffer -> view<[%rows]x[%columns]xf32>
   vector.fragment.store<result> %value0, %view[%row, %column0] shape [%sixteen, %sixteen] : vector<8xf32>, view<[%rows]x[%columns]xf32>
   vector.fragment.store<result> %value1, %view[%row, %column1] shape [%sixteen, %sixteen] : vector<8xf32>, view<[%rows]x[%columns]xf32>
+  template.return
+}
+
+template.def<@llm.platform.projection.scaled_f16.store_result> device @llm_scaled_f16_store_unit_f16(%epilogue: index, %rows: index, %columns: index, %active: index, %row_origin: index, %column_origin: index, %wave_row: index, %wave_column: index, %value0: vector<8xf32>, %value1: vector<8xf32>, %scratch: buffer, %output: buffer) where [eq(%epilogue, 2)] {
+  // Finite unit-scale policy. Keep the fused product in F32 up to the
+  // final conversion. This does not apply dynamic row downscaling.
+  %low = vector.splatf -65504.0 : vector<8xf32>
+  %high = vector.splatf 65504.0 : vector<8xf32>
+  %low0 = vector.maxnumf %value0, %low : vector<8xf32>
+  %low1 = vector.maxnumf %value1, %low : vector<8xf32>
+  %bounded0 = vector.minnumf %low0, %high : vector<8xf32>
+  %bounded1 = vector.minnumf %low1, %high : vector<8xf32>
+  %half0 = vector.fptrunc %bounded0 : vector<8xf32> to vector<8xf16>
+  %half1 = vector.fptrunc %bounded1 : vector<8xf32> to vector<8xf16>
+  %origin = index.constant 0 : offset
+  %sixteen = index.constant 16 : index
+  %row = index.add %row_origin, %wave_row : index
+  %column0 = index.add %column_origin, %wave_column : index
+  %column1 = index.add %column0, %sixteen : index
+  %view = buffer.view %output[%origin] : buffer -> view<[%rows]x[%columns]xf16>
+  vector.fragment.store<result> %half0, %view[%row, %column0] shape [%sixteen, %sixteen] : vector<8xf16>, view<[%rows]x[%columns]xf16>
+  vector.fragment.store<result> %half1, %view[%row, %column1] shape [%sixteen, %sixteen] : vector<8xf16>, view<[%rows]x[%columns]xf16>
   template.return
 }
 

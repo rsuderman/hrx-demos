@@ -47,6 +47,7 @@ struct Input {
   bool expected = true;
   bool matrix_pair = false;
   bool matrix_ffn = false;
+  bool unit_f16 = false;
 };
 // Fixture byte sizes, not a production admission table.
 int Bytes(int tag, int input, int output) {
@@ -111,6 +112,27 @@ std::vector<Input> Inputs() {
       v.gate_tag = gt;
       v.up_tag = ut;
       v.down_tag = 12;
+      result.push_back(v);
+    }
+  }
+  // Identical shapes and formats use the default dynamic handoff unless
+  // the containing architecture explicitly elects unit scale.
+  for (bool enabled : {false, true}) {
+    Input v;
+    v.name = enabled ? "matrix_ffn_unit_f16" : "matrix_ffn_dynamic_f16";
+    v.matrix_ffn = true;
+    v.unit_f16 = enabled;
+    v.profile = 0;
+    v.hidden = 3072;
+    v.ffn = 8192;
+    v.rows = 512;
+    v.gate_tag = v.up_tag = 12;
+    v.down_tag = 14;
+    result.push_back(v);
+    if (enabled) {
+      v.name = "matrix_ffn_unit_f16_bad_down_extent";
+      v.bad_down_bytes = true;
+      v.expected = false;
       result.push_back(v);
     }
   }
@@ -274,6 +296,12 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
   if (v.matrix_ffn)
     source
         << "template.decl @llm.ffn.matrix_swiglu(%C:index,%K:index,%N:index,%epsilon:f32,%gt:index,%ut:index,%dt:index,%GB:index,%UB:index,%DB:index,%residual:buffer,%count:buffer,%gamma:view<[%K]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>)\n";
+  if (v.unit_f16)
+    source
+        << "template.decl @llm.ffn.matrix_swiglu_unit_f16_policy(%rows:index) -> (i1)\n"
+        << "template.def<@llm.ffn.matrix_swiglu_unit_f16_policy> priority(20) @capability.unit_f16(%rows:index) -> (i1) where [eq(%rows,512)] {\n"
+        << "  %enabled = scalar.constant true : i1\n"
+        << "  template.return %enabled : i1\n}\n";
   source << "config.def @" << family << ".model.hidden_size = " << v.hidden
          << " : index\n"
          << "config.def @" << family << ".model.rms_epsilon = 0.000001 : f32\n";
@@ -357,7 +385,10 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
     const bool norm_packet =
         paired && v.hidden >= 256 && v.hidden <= 8192 && v.hidden % 256 == 0;
     EXPECT_EQ(count("kernel.launch @llm.platform.paired_projection["),
-              paired ? 1u : 0u)
+              paired && !v.unit_f16 ? 1u : 0u)
+        << text;
+    EXPECT_EQ(count("kernel.launch @llm.platform.paired_projection.unit_f16["),
+              v.unit_f16 ? 1u : 0u)
         << text;
     EXPECT_EQ(count("kernel.launch @llm.projection.rmsnorm_scaled_f16["),
               norm_packet ? 1u : 0u)
@@ -365,10 +396,10 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
     EXPECT_EQ(count("kernel.launch @llm.decoder.rmsnorm_active["),
               norm_packet ? 0u : 1u)
         << text;
-    // The Q4 down projection fuses residual publication for singleton and
-    // scaled-F16 rows. Unaligned bulk rows use a logical-extent store.
+    // Bulk Q4 and Q6 fuse residual publication. Unaligned rows use a
+    // logical-extent store.
     const bool singleton_fused = v.down_tag == 12 && v.rows == 1;
-    const bool scaled_fused = v.down_tag == 12 && paired;
+    const bool scaled_fused = (v.down_tag == 12 || v.down_tag == 14) && paired;
     const bool aligned_fused = scaled_fused && v.rows % 64 == 0;
     const bool residual_fused = singleton_fused || scaled_fused;
     EXPECT_EQ(count("kernel.launch @llm.decoder.residual["),
@@ -388,15 +419,20 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
               singleton_fused && !split_q8 ? 1u : 0u)
         << text;
     EXPECT_EQ(count("kernel.launch @llm.platform.q4k_scaled_f16_add_residual["),
-              aligned_fused ? 1u : 0u)
+              aligned_fused && v.down_tag == 12 ? 1u : 0u)
+        << text;
+    EXPECT_EQ(count("kernel.launch @llm.platform.q6k_scaled_f16_add_residual["),
+              aligned_fused && v.down_tag == 14 ? 1u : 0u)
         << text;
     EXPECT_EQ(count("kernel.launch "
                     "@llm.platform.q4k_scaled_f16_add_logical_residual["),
-              scaled_fused && !aligned_fused ? 1u : 0u)
+              scaled_fused && !aligned_fused && v.down_tag == 12 ? 1u : 0u)
         << text;
     if (paired) {
       EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["),
-                norm_packet ? 1u : 2u)
+                v.unit_f16    ? 0u
+                : norm_packet ? 1u
+                              : 2u)
           << text;
       EXPECT_EQ(count("kernel.launch @llm.platform.regular_projection.codec"),
                 residual_fused ? 0u : 1u)

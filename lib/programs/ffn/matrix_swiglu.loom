@@ -25,7 +25,24 @@ kernel.decl @llm.projection.rmsnorm_scaled_f16(%capacity$67: index, %padded$68: 
 
 template.decl @llm.ffn.matrix_swiglu(%rows: index, %hidden: index, %ffn: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>)
 
-template.def<@llm.ffn.matrix_swiglu> @llm_ffn_matrix_swiglu(%rows: index, %hidden: index, %ffn: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>) where [range(%rows, 1, 512)] {
+template.decl @llm.ffn.matrix_swiglu_rms_packet(%rows: index, %physical_rows: index, %hidden: index, %epsilon: f32, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>) -> (buffer, buffer)
+
+template.def<@llm.ffn.matrix_swiglu_rms_packet> @llm_ffn_matrix_swiglu_rms_packet(%rows: index, %physical_rows: index, %hidden: index, %epsilon: f32, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>) -> (buffer, buffer) {
+  %two = index.constant 2 : offset
+  %eight = index.constant 8 : offset
+  %origin = index.constant 0 : offset
+  %elements = index.mul %physical_rows, %hidden : index
+  %half_bytes = index.scale %elements, %two : index, offset -> offset
+  %scale_bytes = index.scale %physical_rows, %eight : index, offset -> offset
+  %prepared = buffer.alloca<global> align(256) %half_bytes : buffer
+  %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+  kernel.launch @llm.projection.rmsnorm_scaled_f16[%rows, %physical_rows, %hidden](%rows, %physical_rows, %hidden, %origin, %epsilon, %count, %residual, %gamma, %scales, %prepared) : [index, index, index](index, index, index, offset, f32, buffer, buffer, view<[%hidden]xf32>, buffer, buffer)
+  template.return %prepared, %scales : buffer, buffer
+}
+
+template.decl @llm.ffn.matrix_swiglu_scaled(%rows: index, %hidden: index, %ffn: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>)
+
+template.def<@llm.ffn.matrix_swiglu_scaled> @llm_ffn_matrix_swiglu_scaled(%rows: index, %hidden: index, %ffn: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>) where [range(%rows, 1, 512)] {
   %word = index.constant 4 : offset
   %physical_rows = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
   %gated_elements = index.mul %physical_rows, %ffn : index
@@ -35,15 +52,7 @@ template.def<@llm.ffn.matrix_swiglu> @llm_ffn_matrix_swiglu(%rows: index, %hidde
   %producer = func.call pure @llm.projection.rmsnorm_packet_eligible(%hidden) : (index) -> (i1)
   %fused = scalar.andi %pair, %producer : i1
   scf.if %fused {
-    %two = index.constant 2 : offset
-    %eight = index.constant 8 : offset
-    %origin = index.constant 0 : offset
-    %elements = index.mul %physical_rows, %hidden : index
-    %half_bytes = index.scale %elements, %two : index, offset -> offset
-    %scale_bytes = index.scale %physical_rows, %eight : index, offset -> offset
-    %prepared = buffer.alloca<global> align(256) %half_bytes : buffer
-    %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
-    kernel.launch @llm.projection.rmsnorm_scaled_f16[%rows, %physical_rows, %hidden](%rows, %physical_rows, %hidden, %origin, %epsilon, %count, %residual, %gamma, %scales, %prepared) : [index, index, index](index, index, index, offset, f32, buffer, buffer, view<[%hidden]xf32>, buffer, buffer)
+    %prepared, %scales = template.apply<@llm.ffn.matrix_swiglu_rms_packet>(%rows, %physical_rows, %hidden, %epsilon, %residual, %count, %gamma) : (index, index, index, f32, buffer, buffer, view<[%hidden]xf32>) -> (buffer, buffer)
     template.apply<@llm.projection.regular_pair_store>(%rows, %physical_rows, %hidden, %ffn, %gt, %ut, %gb, %ub, %count, %prepared, %scales, %gate, %up, %gated) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
   } else {
     %normalized_elements = index.mul %rows, %hidden : index
@@ -53,5 +62,44 @@ template.def<@llm.ffn.matrix_swiglu> @llm_ffn_matrix_swiglu(%rows: index, %hidde
     template.apply<@llm.projection.gated_matrix>(%rows, %hidden, %ffn, %gt, %ut, %gb, %ub, %count, %normalized, %gate, %up, %gated) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
   }
   template.apply<@llm.projection.matrix_add_residual>(%rows, %ffn, %hidden, %dt, %db, %count, %gated, %down, %residual) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.ffn.matrix_swiglu> @llm_ffn_matrix_swiglu(%rows: index, %hidden: index, %ffn: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>) where [range(%rows, 1, 512)] {
+  template.apply<@llm.ffn.matrix_swiglu_scaled>(%rows, %hidden, %ffn, %epsilon, %gt, %ut, %dt, %gb, %ub, %db, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>)
+  template.return
+}
+
+// Unit scale is a caller-owned numerical policy. Shape and codec matches
+// alone retain the dynamically scaled FFN.
+template.decl @llm.ffn.matrix_swiglu_unit_f16_policy(%rows: index) -> (i1)
+
+template.def<@llm.ffn.matrix_swiglu_unit_f16_policy> @llm_ffn_matrix_swiglu_unit_f16_default(%rows: index) -> (i1) {
+  %enabled = scalar.constant false : i1
+  template.return %enabled : i1
+}
+
+kernel.decl @llm.platform.paired_projection.unit_f16(%gt0: index, %ut0: index, %C0: index, %P0: index, %K0: index, %N0: index) launch(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index, %count: buffer, %input: buffer, %scales: buffer, %gate: buffer, %up: buffer, %output: buffer, %output_scales: buffer)
+
+kernel.decl @llm.platform.q6k_scaled_f16_add_residual(%rows0: index, %k0: index, %n0: index) launch(%rows: index, %k: index, %n: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %residual: buffer)
+
+// Match the proved physical rows, dimensions and packed extents exactly.
+// All other shapes and encodings use the original dynamic operation.
+template.def<@llm.ffn.matrix_swiglu> priority(20) @llm_ffn_matrix_swiglu_unit_f16(%rows: index, %hidden: index, %ffn: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>) where [eq(%rows, 512), eq(%hidden, 3072), eq(%ffn, 8192), eq(%gt, 12), eq(%ut, 12), eq(%dt, 14), eq(%gb, 14155776), eq(%ub, 14155776), eq(%db, 20643840)] {
+  %unit_f16 = template.apply<@llm.ffn.matrix_swiglu_unit_f16_policy>(%rows) : (index) -> (i1)
+  scf.if %unit_f16 {
+    %prepared, %scales = template.apply<@llm.ffn.matrix_swiglu_rms_packet>(%rows, %rows, %hidden, %epsilon, %residual, %count, %gamma) : (index, index, index, f32, buffer, buffer, view<[%hidden]xf32>) -> (buffer, buffer)
+    %half = index.constant 2 : offset
+    %scale_pair = index.constant 8 : offset
+    %elements = index.mul %rows, %ffn : index
+    %half_bytes = index.scale %elements, %half : index, offset -> offset
+    %scale_bytes = index.scale %rows, %scale_pair : index, offset -> offset
+    %gated = buffer.alloca<global> align(256) %half_bytes : buffer
+    %gated_scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+    kernel.launch @llm.platform.paired_projection.unit_f16[%gt, %ut, %rows, %rows, %hidden, %ffn](%gt, %ut, %rows, %rows, %hidden, %ffn, %count, %prepared, %scales, %gate, %up, %gated, %gated_scales) : [index, index, index, index, index, index](index, index, index, index, index, index, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer, buffer)
+    kernel.launch @llm.platform.q6k_scaled_f16_add_residual[%rows, %ffn, %hidden](%rows, %ffn, %hidden, %count, %gated, %gated_scales, %down, %residual) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%db]xi8>, buffer)
+  } else {
+    template.apply<@llm.ffn.matrix_swiglu_scaled>(%rows, %hidden, %ffn, %epsilon, %gt, %ut, %dt, %gb, %ub, %db, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>)
+  }
   template.return
 }

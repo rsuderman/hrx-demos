@@ -148,7 +148,7 @@ target.decl @llm.platform.projection.scaled_f16.wave32
 
 template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
-template.decl @llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound(%codec_binding: index, %reject_invalid: index, %epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer)
+template.decl @llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound(%codec_binding: index, %reject_invalid: index, %epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer, %output_scales: buffer)
 
 kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.paired_projection(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index) {
   %one = index.constant 1 : index
@@ -168,7 +168,31 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.pair
   %tile = index.constant 64 : index
   %gb = template.apply<@ggml.qk.row_bytes>(%gt, %K) : (index, index) -> (offset)
   %ub = template.apply<@ggml.qk.row_bytes>(%ut, %K) : (index, index) -> (offset)
-  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %tile, %tile, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %tile, %tile, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+// Prepared paired product with explicitly authorized unit-scale F16 output.
+// The caller owns policy selection and provides disjoint half/factor buffers.
+kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.paired_projection.unit_f16(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index) {
+  %one = index.constant 1 : index
+  %tile = index.constant 64 : index
+  %threads = index.constant 256 : index
+  %rt = index.div %P, %tile : index
+  %nt = index.div %N, %tile : index
+  kernel.launch.config workgroups(%nt, %rt, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index, %count: buffer, %input: buffer, %scales: buffer, %gate: buffer, %up: buffer, %output: buffer, %output_scales: buffer) {
+  %binding = index.constant 1 : index
+  %epilogue = index.constant 2 : index
+  %reject = index.constant 1 : index
+  %products = index.constant 2 : index
+  %depth = index.constant 1 : index
+  %factor = index.constant 4 : index
+  %ordinary = index.constant 0 : index
+  %tile = index.constant 64 : index
+  %gb = template.apply<@ggml.qk.row_bytes>(%gt, %K) : (index, index) -> (offset)
+  %ub = template.apply<@ggml.qk.row_bytes>(%ut, %K) : (index, index) -> (offset)
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %tile, %tile, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output, %output_scales) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -190,7 +214,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.pair
   %ordinary = index.constant 0 : index
   %gb = template.apply<@ggml.qk.row_bytes>(%gt, %K) : (index, index) -> (offset)
   %ub = template.apply<@ggml.qk.row_bytes>(%ut, %K) : (index, index) -> (offset)
-  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %M, %TN, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %M, %TN, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -239,7 +263,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.pair
   %N = index.assume %columns_arg [range(%columns_arg, 64, 32768), multiple_of(%columns_arg, 64)] : index
   %gb = template.apply<@ggml.qk.row_bytes>(%gt, %K) : (index, index) -> (offset)
   %ub = template.apply<@ggml.qk.row_bytes>(%ut, %K) : (index, index) -> (offset)
-  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %m, %tile, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %m, %tile, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -336,6 +360,6 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.pair
   %ordinary = index.constant 0 : index
   %gb = template.apply<@ggml.qk.row_bytes>(%gt, %K) : (index, index) -> (offset)
   %ub = template.apply<@ggml.qk.row_bytes>(%ut, %K) : (index, index) -> (offset)
-  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %M, %TN, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.apply<@llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound>(%binding, %reject, %epilogue, %products, %gt, %ut, %depth, %factor, %ordinary, %M, %TN, %C, %P, %K, %N, %gb, %ub, %count, %input, %scales, %gate, %up, %output, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }

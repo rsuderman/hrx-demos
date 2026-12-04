@@ -569,6 +569,26 @@ struct NonCheckpointShape {
   bool late_pool;
 };
 
+bool HasIndexedDownCodec(std::string_view ir, const char *kernel,
+                         uint32_t codec) {
+  const std::string launch = std::string("kernel.launch @") + kernel + "[";
+  const std::string constant =
+      "index.constant " + std::to_string(codec) + " : index";
+  for (auto pos = ir.find(launch); pos != std::string_view::npos;
+       pos = ir.find(launch, pos + launch.size())) {
+    const auto start = pos + launch.size();
+    const auto end = ir.find(',', start);
+    if (end == std::string_view::npos)
+      continue;
+    const auto assignment = std::string(ir.substr(start, end - start)) + " = ";
+    const auto definition = ir.rfind(assignment, pos);
+    if (definition != std::string_view::npos &&
+        ir.substr(definition + assignment.size(), constant.size()) == constant)
+      return true;
+  }
+  return false;
+}
+
 class Qwen35MoeMaterialization
     : public ::testing::TestWithParam<NonCheckpointShape> {};
 
@@ -674,6 +694,8 @@ TEST_P(Qwen35MoeMaterialization, NonCheckpointShapeSelectsExpertDown) {
     EXPECT_NE(std::find(launches.begin(), launches.end(), shape.down_launch),
               launches.end())
         << shape.down_launch;
+    EXPECT_TRUE(HasIndexedDownCodec(ir, shape.down_launch, shape.down_tag))
+        << shape.down_launch << " codec " << shape.down_tag;
     EXPECT_NE(std::find(launches.begin(), launches.end(),
                         "loomify.qwen35moe.combine"),
               launches.end());
@@ -690,14 +712,13 @@ INSTANTIATE_TEST_SUITE_P(
     Geometries, Qwen35MoeMaterialization,
     ::testing::Values(
         NonCheckpointShape{"Q4K_2048_768_LatePool", 2048, 768, 12,
-                           "llm.experts.indexed_down_q4_small", true},
+                           "llm.experts.indexed_down_w1_small", true},
         NonCheckpointShape{"Q8_2816_1024", 2816, 1024, 8,
-                           "llm.experts.indexed_down_q8_small", false},
+                           "llm.experts.indexed_down_w1_small", false},
         NonCheckpointShape{"Q4K_2048_1536", 2048, 1536, 12,
-                           "llm.experts.indexed_down_q4_two_wave_small", false},
+                           "llm.experts.indexed_down_w2_small", false},
         NonCheckpointShape{"Q8_2304_1536", 2304, 1536, 8,
-                           "llm.experts.indexed_down_q8_two_wave_small",
-                           false}),
+                           "llm.experts.indexed_down_w2_small", false}),
     [](const ::testing::TestParamInfo<NonCheckpointShape> &info) {
       return info.param.name;
     });
