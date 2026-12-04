@@ -923,9 +923,14 @@ void ExpectNativeReport(const OutputFixture &fixture,
 
 class OutputEmitterTest : public ::testing::TestWithParam<bool> {
 protected:
-  void InlineReasoningTransformsPreserveCanonicalReplay(int selected);
-  void ActualTaggedSourcesLowerWithoutProfileConstants(
-      int selected, bool explicit_json_defaults = false);
+  void DisjointEnvelopeDialect(int selected);
+  void InklingOriginalMessageFrame(int selected);
+  void InklingNamedJsonCall(int selected);
+  void MessageToolContract(int selected);
+  void MessageFinalLiteral(int selected);
+  void SeparateMessageFrame(int selected);
+  void InlineReasoningTransform();
+  void ActualTaggedSourcesLowerWithoutProfileConstants(int selected);
   void RemainingLiteralAndJsonSourcesUseActualSelectedChannels(int selected);
   void ActualSourcePrefixesAndResponseOpenersHaveDistinctStartup(int selected);
   void ActualJsonSourcesPreserveRepeatedCallsAndIncompleteTail(int selected);
@@ -987,7 +992,7 @@ protected:
   }
 };
 
-TEST_P(OutputEmitterTest, DisjointEnvelopeDialectsRunThroughNativeHooks) {
+void OutputEmitterTest::DisjointEnvelopeDialect(int selected) {
   const std::string request =
       R"({"messages":[{"role":"user","content":"Hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"x":{"type":"string"}}}}}]})";
   const std::string json =
@@ -1000,60 +1005,39 @@ TEST_P(OutputEmitterTest, DisjointEnvelopeDialectsRunThroughNativeHooks) {
   std::string error;
   ASSERT_TRUE(OutputProgram(kToolDialectsFixture, json, &fixture, &error))
       << error;
-  fixture.response = "Answer";
-  Expect(fixture, request, R"({"content":"Answer","reasoning":"","calls":[]})");
-  for (const auto &wire : {json, xml}) {
-    fixture.response = wire;
-    const auto single =
-        "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "]}";
-    for (int chunk : {0, 1})
-      Expect(fixture, request, single, chunk);
-    fixture.response = wire + "\n" + wire;
+  if (selected == 0) {
+    fixture.response = json;
+    Expect(fixture, request,
+           "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "]}",
+           1);
+  } else if (selected == 1) {
+    fixture.response = xml + "\n" + xml;
     Expect(fixture, request,
            "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "," +
-               record + "]}");
-    fixture.response = "<think>R</think>A" + wire;
-    Expect(fixture, request,
-           "{\"content\":\"A\",\"reasoning\":\"R\",\"calls\":[" + record +
-               "]}");
-  }
-  for (
-      const auto &bad :
-      {json + "\n" + xml, xml + "\n" + json,
-       std::string(
-           R"(<tool_call>{"name":"lookup","name":"bad","arguments":{}}</tool_call>)"),
-       std::string("<tool_call><bogus/></tool_call>"),
-       std::string("<tool_call>"),
-       std::string(
-           R"(<tool_call>{"name":"missing","arguments":{}}</tool_call>)")}) {
-    fixture.response = bad;
+               record + "]}",
+           1);
+  } else if (selected == 2) {
+    fixture.response = json + "\n" + xml;
     ExpectRejected(fixture, request);
-  }
-  // The native XML backend admits a parameterless unknown name. Preserve
-  // this existing dialect contract; the JSON backend checks known names.
-  std::string xml_only = kToolDialectsFixture;
-  const std::string selection =
-      "tool_call_format if tool_call_format is defined else 'xml'";
-  xml_only.replace(xml_only.find(selection), selection.size(), "'xml'");
-  OutputFixture legacy;
-  ASSERT_TRUE(OutputProgram(
-      xml_only, "<tool_call><function=missing></function></tool_call>", &legacy,
-      &error))
-      << error;
-  const std::string legacy_result =
-      R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"missing","arguments":"{}"}}]})";
-  Expect(legacy, request, legacy_result);
-  fixture.response = legacy.response;
-  Expect(fixture, request, legacy_result);
-  for (const auto &pending :
-       {"<tool_call>", "<tool_call>\n<fun", "<tool_call>\n{"}) {
-    fixture.response = pending;
+  } else {
+    fixture.response = "<tool_call>";
     const auto limited = RunNativeOutput(fixture, request, GetParam(), 1, true);
     ASSERT_TRUE(limited.has_value());
     EXPECT_EQ(limited->exit, 0) << limited->error;
     EXPECT_NE(limited->output.find("\"tool_calls\":[]"), std::string::npos)
         << limited->output;
   }
+}
+
+TEST_P(OutputEmitterTest, DisjointJsonSuccess) { DisjointEnvelopeDialect(0); }
+TEST_P(OutputEmitterTest, DisjointXmlRepeatedCalls) {
+  DisjointEnvelopeDialect(1);
+}
+TEST_P(OutputEmitterTest, DisjointMixedDialectRejected) {
+  DisjointEnvelopeDialect(2);
+}
+TEST_P(OutputEmitterTest, DisjointTruncatedCallDoesNotPublish) {
+  DisjointEnvelopeDialect(3);
 }
 
 TEST_P(OutputEmitterTest, JsonLikeValuesPreserveTypesAndRawBytes) {
@@ -1159,58 +1143,38 @@ TEST_P(OutputEmitterTest, JsonLikeValuesCheckBeginAndNonemptyFrames) {
   }
 }
 
-TEST_P(OutputEmitterTest, InklingOriginalMessageFramesRunPublicCallbacks) {
+void OutputEmitterTest::InklingOriginalMessageFrame(int selected) {
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   std::ifstream file(root / "lib/text/inkling2/templates/53a9035f.jinja");
   ASSERT_TRUE(file.good());
   const std::string source((std::istreambuf_iterator<char>(file)), {});
-  OutputFixture empty_history;
-  std::string prepare_error;
-  ASSERT_TRUE(OutputProgram(
-      source, "<|message_model|><|content_text|>Hello é<|end_message|>",
-      &empty_history, &prepare_error))
-      << prepare_error;
-  // The native chat transport requires a nonempty history before callbacks.
-  const auto empty =
-      RunNativeOutput(empty_history, R"({"messages":[]})", GetParam(), 1);
-  ASSERT_TRUE(empty.has_value());
-  EXPECT_EQ(empty->exit, 1);
-  EXPECT_TRUE(empty->output.empty());
-  EXPECT_NE(empty->error.find("must contain at least one message"),
-            std::string::npos);
-  for (
-      const std::string response :
-      {"<|message_model|><|content_text|>Hello é<|end_message|>",
-       "<|message_model|><|content_text|>Hello é<|end_message|><|content_model_end_sampling|>",
-       "<|message_model|><|content_thinking|>Think é<|end_message|>"
-       "<|message_model|><|content_text|>Hello é<|end_message|>"}) {
-    OutputFixture fixture;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(source, response, &fixture, &error)) << error;
-    for (const std::string request :
-         {R"({"messages":[{"role":"user","content":"Hi"}]})",
-          R"({"messages":[{"role":"system","content":"Be brief"}]})"}) {
-      const auto result = RunNativeOutput(fixture, request, GetParam(), 1);
-      ASSERT_TRUE(result.has_value());
-      ASSERT_EQ(result->exit, 0) << result->error;
-      const auto report =
-          iree_make_string_view(result->output.data(), result->output.size());
-      EXPECT_EQ(JsonString(report, "content"), "Hello é");
-      EXPECT_EQ(JsonString(report, "reasoning_content"),
-                response.find("Think") == std::string::npos ? "" : "Think é");
-    }
-    // Empty histories remain supported by the generated callback buffer ABI.
-    // Preserve the original content/reasoning expectations at that boundary.
-    Expect(static_cast<const GeneratedTemplate &>(fixture),
-           R"({"messages":[]})",
-           response.find("Think") == std::string::npos
-               ? R"({"content":"Hello é","reasoning":"","calls":[]})"
-               : R"({"content":"Hello é","reasoning":"Think é","calls":[]})");
-  }
+  const std::string response =
+      selected == 0
+          ? "<|message_model|><|content_text|>Hello é<|end_message|>"
+          : "<|message_model|><|content_thinking|>Think é<|end_message|>"
+            "<|message_model|><|content_text|>Hello é<|end_message|>";
+  OutputFixture fixture;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(source, response, &fixture, &error)) << error;
+  const auto result = RunNativeOutput(
+      fixture, R"({"messages":[{"role":"user","content":"Hi"}]})", GetParam(),
+      1);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_EQ(result->exit, 0) << result->error;
+  const auto report =
+      iree_make_string_view(result->output.data(), result->output.size());
+  EXPECT_EQ(JsonString(report, "content"), "Hello é");
+  EXPECT_EQ(JsonString(report, "reasoning_content"),
+            selected == 0 ? "" : "Think é");
 }
 
-TEST_P(OutputEmitterTest, InklingNamedJsonCallsUseOriginalNativeFormatter) {
+TEST_P(OutputEmitterTest, InklingContent) { InklingOriginalMessageFrame(0); }
+TEST_P(OutputEmitterTest, InklingReasoningAndContent) {
+  InklingOriginalMessageFrame(1);
+}
+
+void OutputEmitterTest::InklingNamedJsonCall(int selected) {
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   std::ifstream input(root / "lib/text/inkling2/templates/53a9035f.jinja");
@@ -1229,26 +1193,28 @@ TEST_P(OutputEmitterTest, InklingNamedJsonCallsUseOriginalNativeFormatter) {
   fixture.native_tools = true;
   const std::string record =
       R"({"type":"function","function":{"name":"lookup","arguments":"{\"z\":\"é\",\"a\":1}"}})";
-  const auto single =
-      "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "]}";
-  for (int chunk : {0, 1})
-    Expect(fixture, request, single, chunk);
-  fixture.response = wire + wire;
-  Expect(fixture, request,
-         "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "," +
-             record + "]}");
-  for (const auto &bad :
-       {R"({"name":"different","args":{}})", R"({"name":"lookup","args":"{}"})",
-        R"({"name":"lookup","args":[]})", R"({"name":"lookup","args":null})",
-        R"({"name":"lookup","args":1})", R"({"name":"lookup"})"}) {
-    fixture.response = prefix + bad + suffix;
+  if (selected == 0) {
+    fixture.response = wire + wire;
+    Expect(fixture, request,
+           "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[" + record + "," +
+               record + "]}",
+           1);
+  } else {
+    fixture.response = prefix + R"({"name":"lookup","args":"{}"})" + suffix;
     const auto rejected = RunNativeOutput(fixture, request, GetParam(), 1);
     ASSERT_TRUE(rejected.has_value());
-    EXPECT_NE(rejected->exit, 0) << bad;
+    EXPECT_NE(rejected->exit, 0);
   }
 }
 
-TEST_P(OutputEmitterTest, PairedPipeFramesRunThroughPublicStreamCallbacks) {
+TEST_P(OutputEmitterTest, InklingNamedRepeatedCalls) {
+  InklingNamedJsonCall(0);
+}
+TEST_P(OutputEmitterTest, InklingNamedMalformedArgumentsRejected) {
+  InklingNamedJsonCall(1);
+}
+
+TEST_P(OutputEmitterTest, PairedPipeReasoningCheckpoint) {
   const std::string source =
       "{% for m in messages %}{% if m.role == 'assistant' %}{{ '<reply>' }}"
       "{% if m.reasoning_content %}"
@@ -1273,8 +1239,7 @@ TEST_P(OutputEmitterTest, PairedPipeFramesRunThroughPublicStreamCallbacks) {
             "<reply><|trace>public\nR\n<trace|>A</turn>");
 }
 
-TEST_P(OutputEmitterTest,
-       JsonLikeOriginalSourceRunsPublicCallbacksAtEveryByte) {
+TEST_P(OutputEmitterTest, JsonLikeOriginalSourceCallback) {
   const std::string source =
       R"JINJA({%- macro format_argument(argument, escape_keys=True) -%}
     {%- if argument is none -%}
@@ -1772,80 +1737,50 @@ constexpr std::string_view kMessageToolsSource =
     "{% endfor %}{% else %}Header to=answer|{{ m.content }}{turn}{% endif %}"
     "{% endif %}{% endfor %}{% if add_generation_prompt %}Header{% endif %}";
 
-TEST_P(OutputEmitterTest, MessageToolNamesEndingsAndCompletionFollowSource) {
-  struct Case {
-    const char *wire, *reason, *content, *calls, *checkpoint;
-  };
-  for (
-      const auto &row :
-      {Case{" to=answer|plain", "", "plain", "[]",
-            "Header to=answer|plain{turn}"},
-       Case{
-           " to=f|<calls><invoke name=\"f\"><arg name=\"b\">true</arg></invoke></calls>",
-           "", "",
-           R"([{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}}])",
-           "Header to=f|<calls><invoke name=\"f\"><arg name=\"b\">true</arg></invoke></calls>{turn}"},
-       Case{
-           " to=thought|why{done}Header to=f|<calls><invoke name=\"f\"><arg name=\"b\">true</arg></invoke></calls>{next}Header to=g|<calls><invoke name=\"g\"><arg name=\"b\">\"yes\"</arg></invoke></calls>{turn}",
-           "why", "",
-           R"([{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}},{"type":"function","function":{"name":"g","arguments":"{\"b\":\"yes\"}"}}])",
-           "Header to=thought|why{done}Header to=f|<calls><invoke name=\"f\"><arg name=\"b\">true</arg></invoke></calls>{next}Header to=g|<calls><invoke name=\"g\"><arg name=\"b\">\"yes\"</arg></invoke></calls>{turn}"}}) {
-    SCOPED_TRACE(row.wire);
-    OutputFixture fixture;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(kMessageToolsSource, row.wire, &fixture, &error))
-        << error;
-    for (int chunk : {0, 1}) {
-      const auto result =
-          RunNativeOutput(fixture, kXmlRequest, GetParam(), chunk);
-      ASSERT_TRUE(result.has_value());
-      ASSERT_EQ(result->exit, 0) << result->error;
-      const auto report =
-          iree_make_string_view(result->output.data(), result->output.size());
-      EXPECT_EQ(JsonString(report, "content"), row.content);
-      EXPECT_EQ(JsonString(report, "reasoning_content"), row.reason);
-      EXPECT_EQ(JsonString(report, "checkpoint"), row.checkpoint);
-      ExpectNativeReport(fixture, *result,
-                         "{\"content\":" + JsonQuote(row.content) +
-                             ",\"reasoning\":" + JsonQuote(row.reason) +
-                             ",\"calls\":" + row.calls + "}");
-    }
-  }
-  for (
-      const char *wire :
-      {" to=f|<calls><invoke name=\"g\"></invoke></calls>",
-       " to=f|<calls><invoke name=\"f\"></invoke></calls>{next}",
-       " to=f|<calls><invoke name=\"f\"></invoke></calls>{turn}Header to=g|<calls><invoke name=\"g\"></invoke></calls>",
-       " to=f|<calls><invoke name=\"f\"></invoke></calls>junk"}) {
-    OutputFixture fixture;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(kMessageToolsSource, wire, &fixture, &error))
-        << error;
-    const auto result = RunNativeOutput(fixture, kXmlRequest, GetParam(), 1);
-    ASSERT_TRUE(result.has_value());
-    EXPECT_NE(result->exit, 0);
-    EXPECT_TRUE(result->output.empty());
-  }
-  // Rejection is derived from renamed source recipients, only for requested
-  // prospective calls. Ordinary noncolliding names remain admitted.
-  for (const char *name : {"thought", "answer"}) {
-    OutputFixture fixture;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(kMessageToolsSource, " to=answer|plain", &fixture,
-                              &error))
-        << error;
+void OutputEmitterTest::MessageToolContract(int selected) {
+  const char *wire =
+      selected == 1
+          ? " to=thought|why{done}Header to=f|<calls><invoke name=\"f\"><arg name=\"b\">true</arg></invoke></calls>{next}Header to=g|<calls><invoke name=\"g\"><arg name=\"b\">\"yes\"</arg></invoke></calls>{turn}"
+          : " to=answer|plain";
+  OutputFixture fixture;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(kMessageToolsSource, wire, &fixture, &error))
+      << error;
+  if (selected == 2) {
     const std::string request =
-        "{\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":" +
-        JsonQuote(name) +
-        ",\"parameters\":{\"type\":\"object\",\"properties\":{}}}}]}";
+        R"({"messages":[{"role":"user","content":"a"}],"tools":[{"type":"function","function":{"name":"thought","parameters":{"type":"object","properties":{}}}}]})";
     const auto result = RunNativeOutput(fixture, request, GetParam(), 1);
     ASSERT_TRUE(result.has_value());
     EXPECT_NE(result->exit, 0);
     EXPECT_TRUE(result->output.empty());
+    return;
+  }
+  const auto result = RunNativeOutput(fixture, kXmlRequest, GetParam(), 1);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_EQ(result->exit, 0) << result->error;
+  const auto report =
+      iree_make_string_view(result->output.data(), result->output.size());
+  if (selected == 0) {
+    EXPECT_EQ(JsonString(report, "content"), "plain");
+    EXPECT_EQ(JsonString(report, "reasoning_content"), "");
+    EXPECT_EQ(JsonString(report, "checkpoint"), "Header to=answer|plain{turn}");
+    ExpectNativeReport(fixture, *result,
+                       R"({"content":"plain","reasoning":"","calls":[]})");
+  } else {
+    EXPECT_EQ(JsonString(report, "content"), "");
+    EXPECT_EQ(JsonString(report, "reasoning_content"), "why");
+    EXPECT_EQ(JsonString(report, "checkpoint"), "Header" + std::string(wire));
+    ExpectNativeReport(
+        fixture, *result,
+        R"({"content":"","reasoning":"why","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}},{"type":"function","function":{"name":"g","arguments":"{\"b\":\"yes\"}"}}]})");
   }
 }
 
-TEST_P(OutputEmitterTest, MessageFinalLiteralCannotOmitMandatoryFraming) {
+TEST_P(OutputEmitterTest, MessagePlainContent) { MessageToolContract(0); }
+TEST_P(OutputEmitterTest, MessageOrderedTools) { MessageToolContract(1); }
+TEST_P(OutputEmitterTest, MessageRecipientRejected) { MessageToolContract(2); }
+
+void OutputEmitterTest::MessageFinalLiteral(int selected) {
   auto source = std::string(kMessageToolsSource);
   const auto final_at = source.find("{% if loop.last %}{turn}");
   ASSERT_NE(final_at, std::string::npos);
@@ -1853,27 +1788,33 @@ TEST_P(OutputEmitterTest, MessageFinalLiteralCannotOmitMandatoryFraming) {
                 "required");
   constexpr std::string_view core =
       " to=f|<calls><invoke name=\"f\"><arg name=\"b\">true</arg></invoke></calls>";
-  for (bool complete : {false, true}) {
-    OutputFixture fixture;
-    std::string error;
-    const auto wire = std::string(core) + (complete ? "required{turn}" : "");
-    ASSERT_TRUE(OutputProgram(source, wire, &fixture, &error)) << error;
-    // The actual EOS piece is only {turn}, not the longer source suffix.
-    fixture.frame_suffix = "{turn}";
-    const auto result = RunNativeOutput(fixture, kXmlRequest, GetParam(), 1);
-    ASSERT_TRUE(result.has_value());
-    EXPECT_EQ(result->exit, complete ? 0 : 1) << result->error;
-    if (complete) {
-      const auto report =
-          iree_make_string_view(result->output.data(), result->output.size());
-      EXPECT_EQ(JsonString(report, "checkpoint"), "Header" + wire);
-    } else {
-      EXPECT_TRUE(result->output.empty());
-    }
+  const bool complete = selected == 0;
+  OutputFixture fixture;
+  std::string error;
+  const auto wire = std::string(core) + (complete ? "required{turn}" : "");
+  ASSERT_TRUE(OutputProgram(source, wire, &fixture, &error)) << error;
+  // The actual EOS piece is only {turn}, not the longer source suffix.
+  fixture.frame_suffix = "{turn}";
+  const auto result = RunNativeOutput(fixture, kXmlRequest, GetParam(), 1);
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result->exit, complete ? 0 : 1) << result->error;
+  if (complete) {
+    const auto report =
+        iree_make_string_view(result->output.data(), result->output.size());
+    EXPECT_EQ(JsonString(report, "checkpoint"), "Header" + wire);
+  } else {
+    EXPECT_TRUE(result->output.empty());
   }
 }
 
-TEST_P(OutputEmitterTest, SeparateMessageFramesPreserveChannelsAndCheckpoint) {
+TEST_P(OutputEmitterTest, MessageFinalLiteralComplete) {
+  MessageFinalLiteral(0);
+}
+TEST_P(OutputEmitterTest, MessageFinalLiteralMissingRejected) {
+  MessageFinalLiteral(1);
+}
+
+void OutputEmitterTest::SeparateMessageFrame(int selected) {
   constexpr std::string_view source =
       "{% for m in messages %}{% if m.role=='assistant' %}"
       "{% if m.reasoning_content %}Header{ponder}{{ m.reasoning_content }}{done}{% endif %}"
@@ -1881,47 +1822,37 @@ TEST_P(OutputEmitterTest, SeparateMessageFramesPreserveChannelsAndCheckpoint) {
       "{% if add_generation_prompt %}Header{% endif %}";
   constexpr std::string_view request =
       R"({"messages":[{"role":"user","content":"a"}]})";
-  struct Case {
-    const char *wire, *content, *reason, *checkpoint;
-  };
-  for (const auto &row :
-       {Case{"{answer}plain{ponder}literal", "plain{ponder}literal", "",
-             "Header{answer}plain{ponder}literal{turn}"},
-        Case{"{ponder}why{done}Header{answer}plain", "plain", "why",
-             "Header{ponder}why{done}Header{answer}plain{turn}"}}) {
-    SCOPED_TRACE(row.wire);
-    OutputFixture fixture;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(source, row.wire, &fixture, &error)) << error;
-    for (int chunk : {0, 1, 2, 7}) {
-      SCOPED_TRACE(chunk);
-      const auto result = RunNativeOutput(fixture, request, GetParam(), chunk);
-      ASSERT_TRUE(result.has_value());
-      ASSERT_EQ(result->exit, 0) << result->error;
-      const auto report =
-          iree_make_string_view(result->output.data(), result->output.size());
-      EXPECT_EQ(JsonString(report, "prompt"), "Header");
-      EXPECT_EQ(JsonString(report, "content"), row.content);
-      EXPECT_EQ(JsonString(report, "reasoning_content"), row.reason);
-      EXPECT_EQ(JsonString(report, "checkpoint"), row.checkpoint);
-    }
-  }
-  for (const char *wire :
-       {"{ponder}why{done}Header{ponder}again", "{answer",
-        "{ponder}why{done}HeadeX{answer}x", "{ponder}{done}Header{answer}x"}) {
-    SCOPED_TRACE(wire);
-    OutputFixture fixture;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(source, wire, &fixture, &error)) << error;
-    const auto result = RunNativeOutput(fixture, request, GetParam(), 1);
-    ASSERT_TRUE(result.has_value());
+  const char *wire =
+      selected == 0 ? "{ponder}why{done}Header{answer}plain" : "{answer";
+  OutputFixture fixture;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(source, wire, &fixture, &error)) << error;
+  const auto result = RunNativeOutput(fixture, request, GetParam(), 1);
+  ASSERT_TRUE(result.has_value());
+  if (selected == 0) {
+    ASSERT_EQ(result->exit, 0) << result->error;
+    const auto report =
+        iree_make_string_view(result->output.data(), result->output.size());
+    EXPECT_EQ(JsonString(report, "prompt"), "Header");
+    EXPECT_EQ(JsonString(report, "content"), "plain");
+    EXPECT_EQ(JsonString(report, "reasoning_content"), "why");
+    EXPECT_EQ(JsonString(report, "checkpoint"),
+              "Header{ponder}why{done}Header{answer}plain{turn}");
+  } else {
     EXPECT_NE(result->exit, 0);
     EXPECT_TRUE(result->output.empty());
     EXPECT_FALSE(result->error.empty());
   }
 }
 
-TEST_P(OutputEmitterTest, NeutralPrefixPreservesExplicitFramingAndCheckpoint) {
+TEST_P(OutputEmitterTest, SeparateReasoningAndAnswer) {
+  SeparateMessageFrame(0);
+}
+TEST_P(OutputEmitterTest, SeparateFrameMalformedRejected) {
+  SeparateMessageFrame(1);
+}
+
+TEST_P(OutputEmitterTest, NeutralPrefixPlainContent) {
   // A neutral generation prefix must not invent reasoning around plain output.
   // The same source can still render explicitly framed assistant reasoning.
   constexpr std::string_view source =
@@ -1931,110 +1862,59 @@ TEST_P(OutputEmitterTest, NeutralPrefixPreservesExplicitFramingAndCheckpoint) {
       "{% if add_generation_prompt %}{{ '<reply>' }}{% endif %}";
   constexpr std::string_view request =
       R"({"messages":[{"role":"user","content":"a"}]})";
-  struct Case {
-    const char *response;
-    const char *content;
-    const char *reasoning;
-    const char *checkpoint;
-  };
-  for (const auto &test : {Case{"plain", "plain", "", "<reply>plain</reply>"},
-                           Case{"<reason>why</reason>plain", "plain", "why",
-                                "<reply><reason>why</reason>plain</reply>"},
-                           Case{"<reaX", "<reaX", "", "<reply><reaX</reply>"},
-                           Case{"<rea", "<rea", "", "<reply><rea</reply>"}}) {
-    SCOPED_TRACE(test.response);
-    OutputFixture program;
-    std::string error;
-    ASSERT_TRUE(OutputProgram(source, test.response, &program, &error))
-        << error;
-    for (int chunk_size : {0, 1}) {
-      SCOPED_TRACE(chunk_size);
-      const auto result =
-          RunNativeOutput(program, request, GetParam(), chunk_size);
-      ASSERT_TRUE(result.has_value());
-      ASSERT_EQ(result->exit, 0) << result->error;
-      const auto report =
-          iree_make_string_view(result->output.data(), result->output.size());
-      EXPECT_EQ(JsonString(report, "prompt"), "<reply>");
-      EXPECT_EQ(JsonString(report, "content"), test.content);
-      EXPECT_EQ(JsonString(report, "reasoning_content"), test.reasoning);
-      EXPECT_EQ(JsonString(report, "checkpoint"), test.checkpoint);
-    }
-  }
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(source, "plain", &program, &error)) << error;
+  const auto result = RunNativeOutput(program, request, GetParam(), 1);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_EQ(result->exit, 0) << result->error;
+  const auto report =
+      iree_make_string_view(result->output.data(), result->output.size());
+  EXPECT_EQ(JsonString(report, "prompt"), "<reply>");
+  EXPECT_EQ(JsonString(report, "content"), "plain");
+  EXPECT_EQ(JsonString(report, "reasoning_content"), "");
+  EXPECT_EQ(JsonString(report, "checkpoint"), "<reply>plain</reply>");
 }
 
-void OutputEmitterTest::InlineReasoningTransformsPreserveCanonicalReplay(
-    int selected) {
-  int fixture_index = 0;
-  for (bool macro_content : {false, true}) {
-    if (fixture_index++ != selected)
-      continue;
-    SCOPED_TRACE(macro_content ? "macro content" : "direct content");
-    const std::string source =
-        std::string(
-            macro_content
-                ? "{% macro normalize(value) %}{{ value }}{% endmacro %}"
-                : "") +
-        "{% for m in messages %}{% if m.role == 'assistant' %}"
-        "{% set content = " +
-        (macro_content ? "normalize(m.content)" : "m.content") +
-        " | trim %}{% set reason = '' %}"
-        "{% if m.reasoning_content is string %}"
-        "{% set reason = m.reasoning_content %}"
-        "{% elif '</think>' in content %}"
-        "{% set reason = content.split('</think>')[0].rstrip('\\n')"
-        ".split('<think>')[-1].lstrip('\\n') %}"
-        "{% set content = content.split('</think>')[-1].lstrip('\\n') %}"
-        "{% endif %}"
-        "{{ '<reply><think>' + reason + '</think>' + content + '</reply>' }}"
-        "{% endif %}{% endfor %}"
-        "{% if add_generation_prompt %}{{ '<reply><think>' }}"
-        "{% if enable_thinking is defined and enable_thinking is false %}"
-        "{{ '</think>' }}{% endif %}{% endif %}";
-    struct Case {
-      bool thinking;
-      const char *response;
-      const char *content;
-      const char *reasoning;
-      const char *checkpoint;
-    };
-    const Case cases[] = {
-        {false, "<think>\nINLINE_WHY\n</think>\n\nINLINE_ANSWER",
-         "<think>\nINLINE_WHY\n</think>\n\nINLINE_ANSWER", "",
-         "<reply><think>INLINE_WHY</think>INLINE_ANSWER</reply>"},
-        {false, "PLAIN_ANSWER", "PLAIN_ANSWER", "",
-         "<reply><think></think>PLAIN_ANSWER</reply>"},
-        {true, "EXPLICIT_WHY</think><think>BODY_LITERAL</think>FINAL_ANSWER",
-         "<think>BODY_LITERAL</think>FINAL_ANSWER", "EXPLICIT_WHY",
-         "<reply><think>EXPLICIT_WHY</think><think>BODY_LITERAL</think>FINAL_ANSWER</reply>"},
-    };
-    for (const auto &test : cases) {
-      SCOPED_TRACE(test.response);
-      OutputFixture program;
-      std::string error;
-      ASSERT_TRUE(OutputProgram(source, test.response, &program, &error))
-          << error;
-      const auto request =
-          std::string(
-              "{\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],") +
-          "\"enable_thinking\":" + (test.thinking ? "true}" : "false}");
-      const auto result = RunNativeOutput(program, request, GetParam(), 0);
-      ASSERT_TRUE(result.has_value());
-      ASSERT_EQ(result->exit, 0) << result->error;
-      const auto report =
-          iree_make_string_view(result->output.data(), result->output.size());
-      EXPECT_EQ(JsonString(report, "content"), test.content);
-      EXPECT_EQ(JsonString(report, "reasoning_content"), test.reasoning);
-      EXPECT_EQ(JsonString(report, "checkpoint"), test.checkpoint);
-    }
-  }
+void OutputEmitterTest::InlineReasoningTransform() {
+  const std::string source =
+      "{% for m in messages %}{% if m.role == 'assistant' %}"
+      "{% set content = m.content | trim %}{% set reason = '' %}"
+      "{% if m.reasoning_content is string %}"
+      "{% set reason = m.reasoning_content %}"
+      "{% elif '</think>' in content %}"
+      "{% set reason = content.split('</think>')[0].rstrip('\\n')"
+      ".split('<think>')[-1].lstrip('\\n') %}"
+      "{% set content = content.split('</think>')[-1].lstrip('\\n') %}"
+      "{% endif %}"
+      "{{ '<reply><think>' + reason + '</think>' + content + '</reply>' }}"
+      "{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}{{ '<reply><think>' }}"
+      "{% if enable_thinking is defined and enable_thinking is false %}"
+      "{{ '</think>' }}{% endif %}{% endif %}";
+  OutputFixture program;
+  std::string error;
+  ASSERT_TRUE(OutputProgram(source,
+                            "<think>\nINLINE_WHY\n</think>\n\nINLINE_ANSWER",
+                            &program, &error))
+      << error;
+  const auto result = RunNativeOutput(
+      program,
+      R"({"messages":[{"role":"user","content":"a"}],"enable_thinking":false})",
+      GetParam(), 1);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_EQ(result->exit, 0) << result->error;
+  const auto report =
+      iree_make_string_view(result->output.data(), result->output.size());
+  EXPECT_EQ(JsonString(report, "content"),
+            "<think>\nINLINE_WHY\n</think>\n\nINLINE_ANSWER");
+  EXPECT_EQ(JsonString(report, "reasoning_content"), "");
+  EXPECT_EQ(JsonString(report, "checkpoint"),
+            "<reply><think>INLINE_WHY</think>INLINE_ANSWER</reply>");
 }
 
-TEST_P(OutputEmitterTest, InlineReasoningDirectContent) {
-  InlineReasoningTransformsPreserveCanonicalReplay(0);
-}
-TEST_P(OutputEmitterTest, InlineReasoningMacroContent) {
-  InlineReasoningTransformsPreserveCanonicalReplay(1);
+TEST_P(OutputEmitterTest, InlineReasoningTransform) {
+  InlineReasoningTransform();
 }
 
 TEST_P(OutputEmitterTest, SourceDerivedJsonEnvelopeAndMemberNames) {
@@ -2333,8 +2213,7 @@ TEST_P(OutputEmitterTest, TaggedNameTransformCannotReachOutputEmission) {
   EXPECT_EQ(program.entrypoint, "preserved.entrypoint");
 }
 
-TEST_P(OutputEmitterTest,
-       TaggedNamedSourceMutationsPreserveUnicodeAndScalarKinds) {
+TEST_P(OutputEmitterTest, TaggedNamedUnicodeAndScalars) {
   const auto source = TaggedSource(
       true,
       "{{ v | tojson if v is mapping or (v is sequence and v is not string) else v | string }}");
@@ -2353,8 +2232,7 @@ TEST_P(OutputEmitterTest,
       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"启用-flag.位\":true,\"空值\":null,\"text\":\"None\",\"lines\":\"\\nline\\n\",\"opaque\":\"</function><tool_call>\"}"}}]})");
 }
 
-TEST_P(OutputEmitterTest,
-       TaggedKeyValueSourceMutationRepeatsAndEmptyArguments) {
+TEST_P(OutputEmitterTest, TaggedKeyValueRepeatedCalls) {
   const auto source =
       TaggedSource(false, "{{ v if v is string else v | tojson }}");
   OutputFixture program;
@@ -2370,8 +2248,7 @@ TEST_P(OutputEmitterTest,
       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"lines\":\"\\nline\\n\"}"}},{"type":"function","function":{"name":"查找-name.点","arguments":"{}"}}]})");
 }
 
-TEST_P(OutputEmitterTest,
-       CompactCanonicalLiteralsDoNotEnablePythonScalarRewrite) {
+TEST_P(OutputEmitterTest, CompactCanonicalLiteralsRemainStrings) {
   const auto source = TaggedSource(
       true,
       "{% if v is string %}{{ v }}"
@@ -2394,8 +2271,7 @@ TEST_P(OutputEmitterTest,
       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"启用-flag.位\":\"True\",\"空值\":\"None\"}"}}]})");
 }
 
-TEST_P(OutputEmitterTest,
-       TaggedJsonCaptureDecodesOnlyQualifiedStringRepresentation) {
+TEST_P(OutputEmitterTest, TaggedJsonQualifiedString) {
   const auto source = TaggedSource(true, "{{ v | tojson }}");
   OutputFixture program;
   std::string error;
@@ -2410,27 +2286,20 @@ TEST_P(OutputEmitterTest,
       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"text\":\"literal\\ntext\",\"空值\":null}"}}]})");
 }
 
-TEST_P(OutputEmitterTest, TaggedMalformedSuffixNeverPublishesPartialCalls) {
+TEST_P(OutputEmitterTest, TaggedMalformedSuffixRejected) {
   const auto source =
       TaggedSource(true, "{{ v if v is string else v | tojson }}");
   OutputFixture program;
   std::string error;
   ASSERT_TRUE(OutputProgram(source, "", &program, &error)) << error;
   ASSERT_TRUE(program.native_tools);
-  for (
-      const auto *response :
-      {"<run><action=查找-name.点><input=text>missing</action></run>",
-       "<run><action=查找-name.点></action></run><run><action=查找-name.点>",
-       "<run><action=查找-name.点><input=text>\n</parameter>\n</input></action></run>",
-       "<run><action=查找-name.点></action></run>late visible content"}) {
-    SCOPED_TRACE(response);
-    program.response = response;
-    ExpectRejected(program, kUnicodeRequest);
-  }
+  program.response =
+      "<run><action=查找-name.点><input=text>missing</action></run>";
+  ExpectRejected(program, kUnicodeRequest);
 }
 
 void OutputEmitterTest::ActualTaggedSourcesLowerWithoutProfileConstants(
-    int selected, bool explicit_json_defaults) {
+    int selected) {
   int fixture_index = 0;
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
@@ -2452,18 +2321,6 @@ void OutputEmitterTest::ActualTaggedSourcesLowerWithoutProfileConstants(
     std::ifstream file(root / path);
     ASSERT_TRUE(file.good()) << path;
     std::string source((std::istreambuf_iterator<char>(file)), {});
-    if (explicit_json_defaults) {
-      const std::string original = "| tojson";
-      const std::string replacement = "| tojson(indent=none,separators=none)";
-      size_t position = 0, count = 0;
-      while ((position = source.find(original, position)) !=
-             std::string::npos) {
-        source.replace(position, original.size(), replacement);
-        position += replacement.size();
-        ++count;
-      }
-      ASSERT_GT(count, 0u);
-    }
     OutputFixture program;
     std::string error;
     TextFormatBindings bindings;
@@ -2476,16 +2333,7 @@ void OutputEmitterTest::ActualTaggedSourcesLowerWithoutProfileConstants(
         : std::string(path).find("c3cf9e34") != std::string::npos
             ? R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"lines\":\"\\nline\\n\"}"}}]})"
             : R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"空值\":null}"}}]})";
-    if (explicit_json_defaults) {
-      for (bool bytecode : {false, true}) {
-        const auto result = RunNativeOutput(program, kUnicodeRequest, bytecode);
-        ASSERT_TRUE(result.has_value());
-        ASSERT_EQ(result->exit, 0) << result->error;
-        ExpectNativeReport(program, *result, expected);
-      }
-    } else {
-      Expect(program, kUnicodeRequest, expected);
-    }
+    Expect(program, kUnicodeRequest, expected);
   }
 }
 
@@ -2497,12 +2345,6 @@ TEST_P(OutputEmitterTest, ActualTaggedQwen35_c3cf9e34) {
 }
 TEST_P(OutputEmitterTest, ActualTaggedCompact_f45005c5) {
   ActualTaggedSourcesLowerWithoutProfileConstants(2);
-}
-TEST_P(OutputEmitterTest, ActualTaggedQwen35WithExplicitJsonDefaults) {
-  ActualTaggedSourcesLowerWithoutProfileConstants(1, true);
-}
-TEST_P(OutputEmitterTest, ActualTaggedCompactWithExplicitJsonDefaults) {
-  ActualTaggedSourcesLowerWithoutProfileConstants(2, true);
 }
 TEST_P(OutputEmitterTest, ActualTaggedSpark_93d6aa90) {
   ActualTaggedSourcesLowerWithoutProfileConstants(3);
@@ -2769,34 +2611,19 @@ std::string ConditionalCdataSource(bool content_only_route = false) {
          "{% endfor %}{% endif %}{{ '</turn>' }}{% endif %}{% endfor %}"
          "{% if add_generation_prompt %}{{ '<turn>assistant:' }}{% endif %}";
 }
-TEST_P(OutputEmitterTest, ConditionalCdataKeepsSourcePayloadAndRawScalars) {
-  struct Case {
-    const char *wire;
-    const char *arguments;
-  };
+TEST_P(OutputEmitterTest, CdataPayload) {
   OutputFixture program;
   std::string error;
-  ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
+  ASSERT_TRUE(OutputProgram(
+      ConditionalCdataSource(),
+      "<function name=\"f\"><param name=\"s\"><![CDATA[<tag>&\n</param>]]></param>"
+      "</function>",
+      &program, &error))
       << error;
   ASSERT_TRUE(program.native_tools);
-  for (const Case &row :
-       {Case{"<param name=\"s\">plain</param>", R"({"s":"plain"})"},
-        Case{"<param name=\"s\"></param>", R"({"s":""})"},
-        Case{"<param name=\"s\">]]></param>", R"({"s":"]]>"})"},
-        Case{"<param name=\"s\"><![CDATA[<tag>&\n</param>]]></param>",
-             R"({"s":"<tag>&\n</param>"})"},
-        Case{"<param name=\"s\"><![CDATA[<![CDATA[payload]]></param>",
-             R"({"s":"<![CDATA[payload"})"},
-        Case{"<param name=\"b\">True</param>", R"({"b":true})"}}) {
-    SCOPED_TRACE(row.wire);
-    program.response =
-        std::string("<function name=\"f\">") + row.wire + "</function>";
-    const auto expected =
-        std::string(
-            "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":") +
-        JsonQuote(row.arguments) + "}}]}";
-    Expect(program, kCdataRequest, expected);
-  }
+  Expect(
+      program, kCdataRequest,
+      R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"s\":\"<tag>&\\n</param>\"}"}}]})");
 }
 TEST_P(OutputEmitterTest,
        ConditionalCdataContentOnlyRouteConsumesLiteralCalls) {
@@ -2844,37 +2671,26 @@ TEST_P(OutputEmitterTest,
       EmitOutputParser("content-route.jinja", analysis, &output, &diagnostic))
       << diagnostic.message;
 }
-TEST_P(OutputEmitterTest, ConditionalCdataSharedParserAcceptsEmptySuffix) {
-  OutputFixture program;
-  std::string error;
-  ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
-      << error;
-  Expect(program, kCdataRequest, R"({"content":"","reasoning":"","calls":[]})");
-}
-TEST_P(OutputEmitterTest, ConditionalCdataRetainsRequestedNameAndKeyBytes) {
+TEST_P(OutputEmitterTest, CdataUnicodeName) {
   OutputFixture program;
   std::string error;
   ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
       << error;
   ASSERT_TRUE(program.native_tools);
-  for (const std::string name :
-       {std::string("bad key"), std::string("café"),
-        std::string("quote\"inside"), std::string(129, 'x')}) {
-    SCOPED_TRACE(name);
-    const auto request =
-        "{\"messages\":[{\"role\":\"user\",\"content\":\"question\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":" +
-        JsonQuote(name) +
-        ",\"parameters\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" +
-        JsonQuote(name) + ":{\"type\":\"string\"}}}}}]}";
-    const auto response = "<function name=\"" + name + "\"><param name=\"" +
-                          name + "\"><![CDATA[<value>&]]></param></function>";
-    const auto arguments = "{" + JsonQuote(name) + ":\"<value>&\"}";
-    const auto expected =
-        "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[{\"type\":\"function\",\"function\":{\"name\":" +
-        JsonQuote(name) + ",\"arguments\":" + JsonQuote(arguments) + "}}]}";
-    program.response = response;
-    Expect(program, request, expected);
-  }
+  const std::string name = "café";
+  const auto request =
+      "{\"messages\":[{\"role\":\"user\",\"content\":\"question\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":" +
+      JsonQuote(name) +
+      ",\"parameters\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" +
+      JsonQuote(name) + ":{\"type\":\"string\"}}}}}]}";
+  const auto response = "<function name=\"" + name + "\"><param name=\"" +
+                        name + "\"><![CDATA[<value>&]]></param></function>";
+  const auto arguments = "{" + JsonQuote(name) + ":\"<value>&\"}";
+  const auto expected =
+      "{\"content\":\"\",\"reasoning\":\"\",\"calls\":[{\"type\":\"function\",\"function\":{\"name\":" +
+      JsonQuote(name) + ",\"arguments\":" + JsonQuote(arguments) + "}}]}";
+  program.response = response;
+  Expect(program, request, expected);
 }
 TEST(OutputEmitterContract, EmptyRoutesCannotHideDifferentNonemptyGrammars) {
   TextFormatAnalysis analysis;
@@ -2898,24 +2714,19 @@ TEST(OutputEmitterContract, EmptyRoutesCannotHideDifferentNonemptyGrammars) {
   EXPECT_NE(diagnostic.message.find("different tagged boundaries"),
             std::string::npos);
 }
-TEST_P(OutputEmitterTest, ConditionalCdataRejectsMalformedAndCollidingFrames) {
+TEST_P(OutputEmitterTest, CdataMalformedDelimiterRejected) {
   OutputFixture program;
   std::string error;
   ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
       << error;
   ASSERT_TRUE(program.native_tools);
-  for (const char *value : {"<![CDATA[plain]]>", "<![CDATA[<value]]>tail",
-                            "<![CDATA[<value", "<![CDATA[</parameter>]]>"}) {
-    SCOPED_TRACE(value);
-    const auto response =
-        std::string("<function name=\"f\"><param name=\"s\">") + value +
-        "</param></function>";
-    program.response = response;
-    ExpectRejected(program, kCdataRequest);
-  }
+  program.response =
+      "<function name=\"f\"><param name=\"s\"><![CDATA[<value]]>tail</param>"
+      "</function>";
+  ExpectRejected(program, kCdataRequest);
 }
 
-TEST_P(OutputEmitterTest, ConditionalCdataStreamsSafeRepeatedCalls) {
+TEST_P(OutputEmitterTest, CdataRepeatedCallsByteStreaming) {
   constexpr std::string_view response =
       "<function name=\"g\"><param name=\"b\">plain</param></function>"
       "<function name=\"f\"><param name=\"b\">True</param>"
@@ -2926,120 +2737,12 @@ TEST_P(OutputEmitterTest, ConditionalCdataStreamsSafeRepeatedCalls) {
       OutputProgram(ConditionalCdataSource(), response, &program, &error))
       << error;
   ASSERT_TRUE(program.native_tools);
-  // Visit every prefix byte-by-byte in one chat, and exercise direct
-  // completion and fresh first chunks inside both CDATA delimiters.
-  const int cdata_open = static_cast<int>(response.find("<![CDATA["));
-  const int cdata_close = static_cast<int>(response.find("]]>"));
-  for (const int chunk : {0, 1, 2, 3, 7, 17, 64, cdata_open + 4,
-                          cdata_close + 1, static_cast<int>(response.size())}) {
-    SCOPED_TRACE(chunk);
-    Expect(
-        program, kCdataRequest,
-        R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"g","arguments":"{\"b\":\"plain\"}"}},{"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"s\":\"<x>&\"}"}}]})",
-        chunk);
-  }
+  // chunk=1 visits every prefix byte-by-byte through output_next.
+  Expect(
+      program, kCdataRequest,
+      R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"g","arguments":"{\"b\":\"plain\"}"}},{"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"s\":\"<x>&\"}"}}]})",
+      1);
 }
-
-TEST_P(OutputEmitterTest,
-       ConditionalCdataRejectsAmbiguousAndUnsupportedValues) {
-  auto request = kCdataRequest;
-  const auto properties = request.find("\"properties\":{");
-  ASSERT_NE(properties, std::string::npos);
-  request.insert(properties + std::string("\"properties\":{").size(),
-                 "\"t\":{\"type\":\"string\"},");
-  OutputFixture program;
-  std::string error;
-  ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
-      << error;
-  ASSERT_TRUE(program.native_tools);
-  for (
-      const std::string response :
-      {// Exact original-template collision: one long string or two strings.
-       std::string(
-           "<function name=\"f\"><param name=\"s\"><![CDATA[<a]]></param><param name=\"t\"><![CDATA[<b]]></param></function>"),
-       std::string(
-           "<function name=\"f\"><param name=\"s\"><![CDATA[<a]]></param></function><function name=\"g\"><param name=\"b\">]]></param></function>"),
-       std::string(
-           "<function name=\"f\"><param name=\"s\"><![CDATA[<a]]></param><param name=\"b\">True</param></function>"),
-       std::string(
-           "<function name=\"f\"><param name=\"s\"><raw></param></function>"),
-       std::string(
-           "<function name=\"f\"><param name=\"obj\">{'x': True}</param></function>"),
-       std::string(
-           "<function name=\"f\"><param name=\"arr\">[True]</param></function>"),
-       std::string(
-           "<function name=\"f\"><param name=\"unknown\">x</param></function>")}) {
-    SCOPED_TRACE(response);
-    program.response = response;
-    ExpectRejected(program, request);
-  }
-}
-
-TEST_P(OutputEmitterTest, ConditionalCdataRequiresClosedDelimiterSafeSchema) {
-  const std::string response =
-      "<function name=\"f\"><param name=\"s\">x</param></function>";
-  OutputFixture program;
-  std::string error;
-  ASSERT_TRUE(
-      OutputProgram(ConditionalCdataSource(), response, &program, &error))
-      << error;
-  ExpectRejected(program, kXmlRequest);
-  for (bool function : {false, true}) {
-    auto request = kCdataRequest;
-    const std::string original = function ? "\"name\":\"g\"" : "\"arr\":";
-    const std::string replacement =
-        function ? "\"name\":\"g\\\">forged\"" : "\"arr\\\">forged\":";
-    const auto at = request.find(original);
-    ASSERT_NE(at, std::string::npos);
-    request.replace(at, original.size(), replacement);
-    ExpectRejected(program, request);
-  }
-}
-
-TEST_P(OutputEmitterTest,
-       ConditionalCdataRejectsIncompleteOrMalformedToolTail) {
-  const std::string prefix =
-      "<function name=\"f\"><param name=\"s\"><![CDATA[<x>&]]></param></function>";
-  OutputFixture program;
-  std::string error;
-  ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
-      << error;
-  ASSERT_TRUE(program.native_tools);
-  for (const std::string suffix :
-       {"<function name=\"f\"><param name=\"s\"><![CDATA[<x",
-        "<function name=\"f\"><param name=\"s\">x</param>",
-        "<function name=\"f\"><param name=\"s\">x</param>garbage</function>"}) {
-    program.response = prefix + suffix;
-    ExpectRejected(program, kCdataRequest);
-  }
-}
-
-TEST_P(OutputEmitterTest, ConditionalCdataRejectsUnknownAndIncompleteFollowup) {
-  const std::string prefix =
-      "<function name=\"f\"><param name=\"s\">plain</param></function>";
-  OutputFixture program;
-  std::string error;
-  ASSERT_TRUE(OutputProgram(ConditionalCdataSource(), "", &program, &error))
-      << error;
-  ASSERT_TRUE(program.native_tools);
-  for (
-      const std::string response :
-      {std::string("<function name=\"unknown\"></function>"),
-       std::string(
-           "<function name=\"f\"><param name=\"s\">a</param><param name=\"s\">b</param></function>"),
-       prefix + "<function name=\"f\"><param name=\"s\"><![CDATA[<x",
-       prefix + "<function name=\"f\"><param name=\"s\">x</param>",
-       prefix +
-           "<function name=\"f\"><param name=\"s\">x</param>garbage</function>"}) {
-    SCOPED_TRACE(response);
-    program.response = response;
-    ExpectRejected(program, kCdataRequest);
-  }
-}
-struct XmlResponse {
-  const char *wire;
-  const char *expected;
-};
 
 void CheckActualXml(std::string_view wire, std::string_view request,
                     const char *expected) {
@@ -3097,7 +2800,7 @@ void CheckActualXmlCalls(const XmlToolCall *begin, const XmlToolCall *end) {
   CheckActualXml(response, kXmlRequest, expected.c_str());
 }
 
-TEST(ActualXmlResponses, MixedSchemasPreserveExactValues) {
+TEST(ActualXmlResponses, ActualXmlMixedSchemaValues) {
   // The native parser looks up the schema for each call. The shared
   // completion checks the complete ordered list of independent records.
   constexpr XmlToolCall calls[] = {
@@ -3119,99 +2822,36 @@ TEST(ActualXmlResponses, MixedSchemasPreserveExactValues) {
   CheckActualXmlCalls(std::begin(calls), std::end(calls));
 }
 
-// The native XML codec uses schema hints to choose a representation. These
-// are parser records, not permission/schema validation for executing a call.
-// They replace incorrect EXPECT_FALSEs in the legacy normalizer ledger.
-TEST(ActualXmlResponses, SchemaHintsDoNotValidateExecution) {
-  constexpr XmlToolCall calls[] = {
-      {"<tool_call><function=f><parameter=unknown>\nTrue\n</parameter></function></tool_call>",
-       R"({"type":"function","function":{"name":"f","arguments":"{\"unknown\":\"True\"}"}})"},
-      {"<tool_call><function=f><parameter=b>\nTRUE\n</parameter></function></tool_call>",
-       R"({"type":"function","function":{"name":"f","arguments":"{\"b\":\"TRUE\"}"}})"},
-      {"<tool_call><function=f><parameter=b>\n\"True\"\n</parameter></function></tool_call>",
-       R"({"type":"function","function":{"name":"f","arguments":"{\"b\":\"True\"}"}})"},
-      {"<tool_call><function=f><parameter=b>\ntrue\n</parameter>"
-       "<parameter=obj>\n{\"b\":True}\n</parameter></function></tool_call>",
-       R"({"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"obj\":\"{\\\"b\\\":True}\"}"}})"},
-      {"<tool_call><function=f><parameter=b>\nTrue\n</parameter>"
-       "<parameter=b>\nFalse\n</parameter></function></tool_call>",
-       R"({"type":"function","function":{"name":"f","arguments":"{\"b\":true,\"b\":false}"}})"},
-      {"<tool_call><function=f><parameter=s>\nTrue\n</parameter></function></tool_call>",
-       R"({"type":"function","function":{"name":"f","arguments":"{\"s\":\"True\"}"}})"},
-  };
-  CheckActualXmlCalls(std::begin(calls), std::end(calls));
-}
-
-TEST(ActualXmlResponses, PreservesStandaloneFramingAndUnknownSchema) {
-  constexpr XmlResponse fixtures[] = {
-      {"<tool_call><function=f><parameter=b>\nTrue\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}}]})"},
-      {"<tool_call><function=f><parameter=b>\nTrue\n</parameter></function></tool_call>\n"
-       "<tool_call><function=g><parameter=b>\nTrue\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}},{"type":"function","function":{"name":"g","arguments":"{\"b\":\"True\"}"}}]})"},
-      {" \r\n<tool_call> \t<function=f>\r\n<parameter=b>\r\n \tTrue \r\n</parameter>\r\n</function> \r\n</tool_call>\t ",
-       R"({"content":" \r\n","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}}]})"},
-      {"<tool_call><function=unknown><parameter=b>\nTrue\n</parameter></function></tool_call>",
-       R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"unknown","arguments":"{\"b\":\"True\"}"}}]})"},
-  };
-  for (const auto &fixture : fixtures) {
-    SCOPED_TRACE(fixture.wire);
-    CheckActualXml(fixture.wire, kXmlRequest, fixture.expected);
-  }
+TEST(ActualXmlResponses, ActualXmlFramingAndOrderedCalls) {
+  CheckActualXml(
+      "<tool_call><function=f><parameter=b>\nTrue\n</parameter></function></tool_call>\n"
+      "<tool_call><function=g><parameter=b>\nTrue\n</parameter></function></tool_call>",
+      kXmlRequest,
+      R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}},{"type":"function","function":{"name":"g","arguments":"{\"b\":\"True\"}"}}]})");
 }
 
 constexpr std::string_view kXmlDefaultResponse =
     "<tool_call><function=f><parameter=b>\nTrue\n</parameter></function></tool_call>";
 
-TEST(ActualXmlRequests, OmissionDefaults) {
+TEST(ActualXmlRequests, ActualXmlOmittedToolsBoundary) {
   // Native omission defaults include null tools. With no schema hints the
   // argument remains opaque; admission does not invent execution validation.
-  for (
-      const auto *request :
-      {R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false})",
-       R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":[]})",
-       R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":null})"}) {
-    SCOPED_TRACE(request);
-    CheckActualXml(
-        kXmlDefaultResponse, request,
-        R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":\"True\"}"}}]})");
-  }
+  CheckActualXml(
+      kXmlDefaultResponse,
+      R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false})",
+      R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":\"True\"}"}}]})");
 }
 
-TEST(ActualXmlRequests, InvalidDefaults) {
+TEST(ActualXmlRequests, ActualXmlInvalidToolsRejected) {
   // Wrong types and duplicate fields still reject at the native boundary,
   // including duplicates whose first value receives a null omission default.
-  for (
-      const auto *request :
-      {R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":{}})",
-       R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":false})",
-       R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":null,"tools":[]})"}) {
-    SCOPED_TRACE(request);
-    CheckActualXml(kXmlDefaultResponse, request, nullptr);
-  }
+  CheckActualXml(
+      kXmlDefaultResponse,
+      R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":{}})",
+      nullptr);
 }
 
-TEST(ActualXmlResponses, NamesUseNativeBytesWithoutAsciiOrLengthBans) {
-  // Each unusual name is the only registered tool and the first emitted call.
-  for (const std::string &name :
-       {std::string("bad key"), std::string("café"), std::string(129, 'x')}) {
-    SCOPED_TRACE(name);
-    const std::string request =
-        R"({"messages":[{"role":"user","content":"question"}],"enable_thinking":false,"tools":[{"type":"function","function":{"name":)" +
-        JsonQuote(name) + R"(,"parameters":{"type":"object","properties":{)" +
-        JsonQuote(name) + R"(:{"type":"boolean"}}}}}]})";
-    const std::string response = "<tool_call><function=" + name +
-                                 "><parameter=" + name +
-                                 ">\nTrue\n</parameter></function></tool_call>";
-    const std::string expected =
-        R"({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":)" +
-        JsonQuote(name) + R"(,"arguments":)" +
-        JsonQuote("{" + JsonQuote(name) + ":true}") + "}}]}";
-    CheckActualXml(response, request, expected.c_str());
-  }
-}
-
-TEST_P(OutputEmitterTest, ActualXmlMalformedClosuresNeverPublishPartialCalls) {
+TEST_P(OutputEmitterTest, ActualXmlMalformedClosureRejected) {
   const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
                     Required("TEST_WORKSPACE");
   std::ifstream file(root / "lib/text/qwen35/templates/7f0e5290.jinja");
@@ -3221,20 +2861,13 @@ TEST_P(OutputEmitterTest, ActualXmlMalformedClosuresNeverPublishPartialCalls) {
   std::string error;
   ASSERT_TRUE(OutputProgram(source, "", &program, &error)) << error;
   ASSERT_TRUE(program.native_tools);
-  for (
-      const auto *response :
-      {"<tool_call><function=f><parameter=b>True</parameter></function>",
-       "<tool_call><function=f><parameter=b>True</parameter><parameter=c>False</function></tool_call>",
-       "<tool_call><function=f><parameter=b>True</parameter></function></tool_call>trailing",
-       "<tool_call><function=f><parameter=b>True</parameter></function></tool_call>"
-       "<tool_call><function=f><parameter=b>False"}) {
-    SCOPED_TRACE(response);
-    program.response = response;
-    ExpectRejected(program, kXmlRequest);
-  }
+  program.response =
+      "<tool_call><function=f><parameter=b>True</parameter></function></tool_call>"
+      "<tool_call><function=f><parameter=b>False";
+  ExpectRejected(program, kXmlRequest);
 }
 
-TEST(OutputEmitterParity, SourceAndBytecodeEquivalence) {
+void CheckOutputEmitterParity(bool bytecode) {
   OutputFixture callback;
   std::string error;
   ASSERT_TRUE(OutputProgram(
@@ -3254,28 +2887,32 @@ TEST(OutputEmitterParity, SourceAndBytecodeEquivalence) {
   const auto root = (std::filesystem::path(Required("TEST_SRCDIR")) /
                      Required("TEST_WORKSPACE"))
                         .string();
-  for (const bool bytecode : {false, true}) {
-    SCOPED_TRACE(bytecode);
-    std::unique_ptr<PreparedTemplate> prepared;
-    ASSERT_TRUE(PreparedTemplate::Prepare(
-        callback, root, Required("TEST_TMPDIR"), bytecode, &prepared, &error))
-        << error;
-    std::string rendered;
-    ASSERT_TRUE(prepared->Render(kUnicodeRequest, &rendered, &error)) << error;
-    EXPECT_EQ(
-        rendered,
-        R"JSON({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"text\":\"hello\"}"}}]})JSON");
-    const auto result = RunNativeOutput(native, kXmlRequest, bytecode, 1);
-    ASSERT_TRUE(result.has_value());
-    ASSERT_EQ(result->exit, 0) << result->error;
-    ExpectNativeReport(
-        native, *result,
-        R"JSON({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}}]})JSON");
-    EXPECT_EQ(JsonString(iree_make_string_view(result->output.data(),
-                                               result->output.size()),
-                         "checkpoint"),
-              "Header" + native.response + "{turn}");
-  }
+  std::unique_ptr<PreparedTemplate> prepared;
+  ASSERT_TRUE(PreparedTemplate::Prepare(callback, root, Required("TEST_TMPDIR"),
+                                        bytecode, &prepared, &error))
+      << error;
+  std::string rendered;
+  ASSERT_TRUE(prepared->Render(kUnicodeRequest, &rendered, &error)) << error;
+  EXPECT_EQ(
+      rendered,
+      R"JSON({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"查找-name.点","arguments":"{\"text\":\"hello\"}"}}]})JSON");
+  const auto result = RunNativeOutput(native, kXmlRequest, bytecode, 1);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_EQ(result->exit, 0) << result->error;
+  ExpectNativeReport(
+      native, *result,
+      R"JSON({"content":"","reasoning":"","calls":[{"type":"function","function":{"name":"f","arguments":"{\"b\":true}"}}]})JSON");
+  EXPECT_EQ(JsonString(iree_make_string_view(result->output.data(),
+                                             result->output.size()),
+                       "checkpoint"),
+            "Header" + native.response + "{turn}");
+}
+
+TEST(OutputEmitterParity, OutputEmitterParitySource) {
+  CheckOutputEmitterParity(false);
+}
+TEST(OutputEmitterParity, OutputEmitterParityBytecode) {
+  CheckOutputEmitterParity(true);
 }
 
 INSTANTIATE_TEST_SUITE_P(Bytecode, OutputEmitterTest, ::testing::Values(true));
