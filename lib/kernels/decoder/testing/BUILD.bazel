@@ -3,7 +3,7 @@ load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
 load("//build_tools:loom_merge.bzl", "loom_merge")
-load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks", "loom_provider_checks")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -1536,3 +1536,27 @@ loom_checks(
     "text",
     "bc",
 ]]
+
+genrule(
+    name = "post_add_norm_scaled_f16_fixtures",
+    testonly = True,
+    srcs = [
+        "post_add_norm_scaled_f16_fixtures.py",
+        "//lib/programs/projection/testing/matrix:scenario_helpers",
+    ],
+    outs = ["post_add_norm_scaled_f16_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location post_add_norm_scaled_f16_fixtures.py) $(locations //lib/programs/projection/testing/matrix:scenario_helpers) $@",
+)
+
+loom_provider_checks(
+    name = "post_add_norm_scaled_f16",
+    checks = [":post_add_norm_scaled_f16_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "post_add_norm_scaled_f16_provider",
+    provider_srcs = [
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/kernels/projection:post_add_norm_scaled_f16.loom",
+        "//lib/kernels/projection:scaled_f16.loom",
+        "//lib/kernels/projection:scaled_f16_policy.loom",
+    ],
+)

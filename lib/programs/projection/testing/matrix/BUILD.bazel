@@ -968,6 +968,7 @@ filegroup(
         "//lib/programs/projection/testing:fixture_config.py",
     ],
     visibility = [
+        "//lib/kernels/decoder/testing:__pkg__",
         "//lib/programs/ffn/testing/routed:__pkg__",
         "//benchmarks/attention:__pkg__",
         "//benchmarks/experts:__pkg__",

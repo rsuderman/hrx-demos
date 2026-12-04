@@ -4,6 +4,10 @@ kernel.decl @llm.decoder.rmsnorm_active(%C: index, %E: index) launch(%C0: index,
 
 kernel.decl @llm.decoder.residual(%C: index, %E: index) launch(%E0: index, %count: buffer, %source: buffer, %residual: buffer)
 
+kernel.decl @llm.rmsnorm.post_add_scaled_f16(%capacity: index, %padded: index, %width: index) launch(%capacity_arg: index, %padded_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %delta: buffer, %post_gamma: buffer, %residual: buffer, %gamma: buffer, %scales: buffer, %output: buffer)
+
+func.decl pure @loomify.gemma4.ffn_scaled_pair(%layer: index, %C: index, %P: index, %E: index) -> (i1)
+
 func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
 config.decl @loomify.model.hidden_size : index
@@ -19,6 +23,8 @@ kernel.decl @gemma4_scale_rows(%C: index, %E: index) launch(%C0: index, %E0: ind
 command.decl @loomify.gemma4.attention(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %normal: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer, %output: buffer)
 
 command.decl @loomify.gemma4.ffn(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
+
+command.decl @loomify.gemma4.ffn_prepared(%layer: index, %C: index, %scaled: i1) launch(%parameters: buffer, %residual: buffer, %count: buffer, %normal: buffer, %scales: buffer)
 
 config.decl @gemma4.model.layer_input_width : index
 
@@ -37,15 +43,28 @@ command.def @loomify.gemma4.layer_validated(%layer: index, %C: index, %origin: o
   %mb = index.scale %me, %word : index, offset -> offset
   %normal = buffer.alloca<global> align(256) %nb : buffer
   %mixed = buffer.alloca<global> align(256) %mb : buffer
-  %post = buffer.alloca<global> align(256) %nb : buffer
   %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%E]xf32>
   %post_gamma = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%E]xf32>
   %scale = command.parameter %parameters, "blk.{}.layer_output_scale.weight"[%layer] : view<1xf32>
   kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %cc, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
   command.launch @loomify.gemma4.attention[%layer, %C, %origin](%parameters, %normal, %cc, %ce, %map, %cache, %mixed) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %cc, %mixed, %post_gamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
-  kernel.launch @llm.decoder.residual[%C, %E](%E, %cc, %post, %residual) : [index, index](index, buffer, buffer, buffer)
-  command.launch @loomify.gemma4.ffn[%layer, %C](%parameters, %residual, %cc) : [index, index](buffer, buffer, buffer)
+  %scaled = func.call pure @loomify.gemma4.ffn_scaled_pair(%layer, %C, %physical, %E) : (index, index, index, index) -> (i1)
+  scf.if %scaled {
+    %ffn_gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%E]xf32>
+    %half = index.constant 2 : offset
+    %eight = index.constant 8 : offset
+    %half_bytes = index.scale %me, %half : index, offset -> offset
+    %scale_bytes = index.scale %physical, %eight : index, offset -> offset
+    %half_rows = buffer.alloca<global> align(256) %half_bytes : buffer
+    %factors = buffer.alloca<global> align(256) %scale_bytes : buffer
+    kernel.launch @llm.rmsnorm.post_add_scaled_f16[%C, %physical, %E](%C, %physical, %E, %epsilon, %cc, %mixed, %post_gamma, %residual, %ffn_gamma, %factors, %half_rows) : [index, index, index](index, index, index, f32, buffer, buffer, view<[%E]xf32>, buffer, view<[%E]xf32>, buffer, buffer)
+    command.launch @loomify.gemma4.ffn_prepared[%layer, %C, %scaled](%parameters, %residual, %cc, %half_rows, %factors) : [index, index, i1](buffer, buffer, buffer, buffer, buffer)
+  } else {
+    %post = buffer.alloca<global> align(256) %nb : buffer
+    kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %cc, %mixed, %post_gamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
+    kernel.launch @llm.decoder.residual[%C, %E](%E, %cc, %post, %residual) : [index, index](index, buffer, buffer, buffer)
+    command.launch @loomify.gemma4.ffn[%layer, %C](%parameters, %residual, %cc) : [index, index](buffer, buffer, buffer)
+  }
   %P = config.get @gemma4.model.layer_input_width : index
   %zero = index.constant 0 : index
   %has_inputs = index.cmp ne, %P, %zero : index

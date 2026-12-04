@@ -18,6 +18,7 @@ filegroup(
     name = "implementation_sources",
     srcs = _SOURCES + [
         "//lib/kernels/epoch:chunk.loom",
+        "//lib/kernels/projection:post_add_norm_scaled_f16.loom",
         "//lib/programs/decoder:padded_attention_sources",
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:prepared_rows_sources",

@@ -1,0 +1,107 @@
+// Copyright 2026 AMD ROCm Software
+// Copyright 2026 The HRX Authors
+// SPDX-License-Identifier: MIT
+
+func.def inline @llm.rmsnorm.inverse_from_sum(%thread_sum: f32, %element_count_f32: f32, %epsilon: f32) -> (f32) {
+  %sum = kernel.workgroup.reduce<addf> %thread_sum : f32
+  %mean = scalar.divf<nnan|ninf|nsz|arcp> %sum, %element_count_f32 : f32
+  %biased_mean = scalar.addf<nnan|ninf|nsz> %mean, %epsilon : f32
+  %inverse_rms = scalar.rsqrtf<nnan|ninf|nsz|afn> %biased_mean : f32
+  func.return %inverse_rms : f32
+}
+
+func.def inline @llm.rmsnorm.inverse_row(%hidden_size: index, %element_count_f32: f32, %input_row_count: index, %input_row: index, %epsilon: f32, %input: buffer) -> (f32) {
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
+  %workgroup_size = index.constant 256 : index
+  %c0_offset = index.constant 0 : offset
+  %c0_f32 = scalar.constant 0.0 : f32
+  %input_view = buffer.view %input[%c0_offset] : buffer -> view<[%input_row_count]x[%hidden_size]xf32>
+  %thread_sum = scf.for %element = [%lane to %hidden_size step %workgroup_size](%partial_sum = %c0_f32 : f32) -> (f32) {
+    %input_value = view.load %input_view[%input_row, %element] : view<[%input_row_count]x[%hidden_size]xf32> -> f32
+    %square = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %input_value, %input_value : f32
+    %next_sum = scalar.addf<reassoc|nnan|ninf|nsz> %partial_sum, %square : f32
+    scf.yield %next_sum : f32
+  }
+  %inverse_rms = func.call @llm.rmsnorm.inverse_from_sum(%thread_sum, %element_count_f32, %epsilon) : (f32, f32, f32) -> (f32)
+  func.return %inverse_rms : f32
+}
+
+func.def inline @llm.rmsnorm.post_add_row(%width: index, %extent: index, %row: index, %output_origin: offset, %divisor: f32, %epsilon: f32, %normalize_delta: i1, %delta: buffer, %post_gamma: buffer, %residual: buffer, %gamma: buffer, %normalized: buffer) {
+  %lane = kernel.workitem.id<x> : index
+  %step = index.constant 256 : index
+  %origin = index.constant 0 : offset
+  %zero_f32 = scalar.constant 0.0 : f32
+  %input = buffer.view %delta[%origin] : buffer -> view<[%extent]x[%width]xf32>
+  %state = buffer.view %residual[%origin] : buffer -> view<[%extent]x[%width]xf32>
+  %delta_inverse = scf.if %normalize_delta -> (f32) {
+    %inverse = func.call @llm.rmsnorm.inverse_row(%width, %divisor, %extent, %row, %epsilon, %delta) : (index, f32, index, index, f32, buffer) -> (f32)
+    scf.yield %inverse : f32
+  } else {
+    %one = scalar.constant 1.0 : f32
+    scf.yield %one : f32
+  }
+  %local = scf.for %channel = [%lane to %width step %step](%sum = %zero_f32 : f32) -> (f32) {
+    %lhs = view.load %state[%row, %channel] : view<[%extent]x[%width]xf32> -> f32
+    %rhs = view.load %input[%row, %channel] : view<[%extent]x[%width]xf32> -> f32
+    %addend = scf.if %normalize_delta -> (f32) {
+      %weights = buffer.view %post_gamma[%origin] : buffer -> view<[%width]xf32>
+      %weight = view.load %weights[%channel] : view<[%width]xf32> -> f32
+      %unit = scalar.mulf<nnan|ninf|nsz> %rhs, %delta_inverse : f32
+      %weighted = scalar.mulf<nnan|ninf|nsz> %unit, %weight : f32
+      scf.yield %weighted : f32
+    } else {
+      scf.yield %rhs : f32
+    }
+    %added = scalar.addf<nnan|ninf|nsz> %lhs, %addend : f32
+    view.store %added, %state[%row, %channel] : f32, view<[%extent]x[%width]xf32>
+    %square = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %added, %added : f32
+    %next = scalar.addf<reassoc|nnan|ninf|nsz> %sum, %square : f32
+    scf.yield %next : f32
+  }
+  %inverse = func.call @llm.rmsnorm.inverse_from_sum(%local, %divisor, %epsilon) : (f32, f32, f32) -> (f32)
+  %weights = buffer.view %gamma[%origin] : buffer -> view<[%width]xf32>
+  %output = buffer.view %normalized[%output_origin] : buffer -> view<[%width]xf32>
+  scf.for %channel = [%lane to %width step %step] {
+    %value = view.load %state[%row, %channel] : view<[%extent]x[%width]xf32> -> f32
+    %weight = view.load %weights[%channel] : view<[%width]xf32> -> f32
+    %unit = scalar.mulf<nnan|ninf|nsz> %value, %inverse : f32
+    %weighted = scalar.mulf<nnan|ninf|nsz> %unit, %weight : f32
+    view.store %weighted, %output[%channel] : f32, view<[%width]xf32>
+  }
+  func.return
+}
+
+func.decl @llm.projection.packet_row_live(%row: index, %capacity: index, %origin: offset, %count: buffer) -> (i1)
+
+func.decl @llm.projection.prepare_scaled_f16_row(%capacity: index, %padded: index, %width: index, %source_rows: index, %source_row: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer)
+
+kernel.def @llm.rmsnorm.post_add_scaled_f16(%capacity: index, %padded: index, %width: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%padded, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity_arg: index, %padded_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %delta: buffer, %post_gamma: buffer, %residual: buffer, %gamma: buffer, %scales: buffer, %output: buffer) {
+  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
+  %padded = index.assume %padded_arg [range(%padded_arg, 1, 512), le(%capacity, %padded_arg)] : index
+  %width = index.assume %width_arg [range(%width_arg, 256, 8192), multiple_of(%width_arg, 256)] : index
+  %width32 = index.cast %width : index to i32
+  %divisor = scalar.uitofp %width32 : i32 to f32
+  %yes = scalar.constant true : i1
+  %row_id = kernel.workgroup.id<x> : index
+  %row = index.assume %row_id [lt(%row_id, %padded)] : index
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %word = index.constant 4 : offset
+  %scratch_bytes = index.scale %width, %word : index, offset -> offset
+  %normalized = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
+  %live = func.call @llm.projection.packet_row_live(%row, %capacity, %origin, %count) : (index, index, offset, buffer) -> (i1)
+  scf.if %live {
+    %source_row = index.assume %row [lt(%row, %capacity)] : index
+    func.call @llm.rmsnorm.post_add_row(%width, %capacity, %source_row, %origin, %divisor, %epsilon, %yes, %delta, %post_gamma, %residual, %gamma, %normalized) : (index, index, index, offset, f32, f32, i1, buffer, buffer, buffer, buffer, buffer)
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  // The original producer defines every physical row, including the padded tail.
+  func.call @llm.projection.prepare_scaled_f16_row(%capacity, %padded, %width, %one, %zero, %origin, %count, %normalized, %scales, %output) : (index, index, index, index, index, offset, buffer, buffer, buffer, buffer)
+  kernel.return
+}
