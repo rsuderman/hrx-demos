@@ -25,16 +25,27 @@ import xml.etree.ElementTree as ET
 import source_identity as source
 
 # These tests materialize/inspect compiler IR; they do not create GPU devices.
-NATIVE_TARGETS = (
+NATIVE_REQUEST_TARGETS = (
     "//lib/programs/projection/testing:materialization_test",
     "//lib/programs/ffn/testing:capability_test",
     "//lib/kernels/embedding/testing:materialization_test",
     "//lib/architectures/llama:configured_model_test",
 )
+CONFIGURED_MODEL_RESULT_TARGETS = (
+    "//lib/architectures/llama:configured_model_routes_test",
+    "//lib/architectures/llama:configured_model_synthetic_test",
+    "//lib/architectures/llama:configured_model_real_assets_test",
+    "//lib/architectures/llama:configured_model_admission_test",
+)
+NATIVE_RESULT_TARGETS = (
+    *NATIVE_REQUEST_TARGETS[:-1],
+    *CONFIGURED_MODEL_RESULT_TARGETS,
+)
 FIXTURES = (
     "LOOMIFY_TEST_MINICPM_GGUF",
     "LOOMIFY_TEST_GGUF",
     "LOOMIFY_TEST_HYPERCLOVAX_GGUF",
+    "LOOMIFY_TEST_LLAMA_F16_GGUF",
 )
 ROOT = Path(__file__).resolve().parents[1]
 HARDWARE_TAGS = {
@@ -103,19 +114,47 @@ def preflight(args, root):
             )
 
 
-def read_results(events, started_ns, targets=NATIVE_TARGETS, hardware=False):
+def read_results(events, started_ns, targets=NATIVE_RESULT_TARGETS, hardware=False):
     """Associate fresh XML with this invocation's uncached Bazel test events."""
+    records = [json.loads(line) for line in events.read_text().splitlines()]
+    expected_shards = {}
+    for event in records:
+        label = event.get("id", {}).get("targetCompleted", {}).get("label")
+        if label not in targets:
+            continue
+        shards = {
+            child["testResult"].get("shard", 1)
+            for child in event.get("children", [])
+            if child.get("testResult", {}).get("label") == label
+        }
+        if shards:
+            expected_shards[label] = shards
     outputs = {}
-    for line in events.read_text().splitlines():
-        event = json.loads(line)
+    for event in records:
         test = event.get("testResult")
         if test is None:
             continue
         label = event.get("id", {}).get("testResult", {}).get("label")
         if label not in targets:
             continue
-        if label in outputs:
-            raise ValueError(f"Unexpected multiple test attempts/shards: {label}")
+        result_id = event.get("id", {}).get("testResult", {})
+        shard = result_id.get("shard", 1)
+        if result_id.get("run", 1) != 1 or result_id.get("attempt", 1) != 1:
+            raise ValueError(f"Unexpected repeated test attempt: {label}")
+        output = outputs.setdefault(
+            label,
+            {
+                "xml": [],
+                "cases": [],
+                "count": 0,
+                "failures": 0,
+                "errors": 0,
+                "skips": 0,
+                "_shards": set(),
+            },
+        )
+        if shard in output["_shards"]:
+            raise ValueError(f"Unexpected duplicate test shard: {label} shard {shard}")
         if (
             test.get("status") != "PASSED"
             or test.get("cachedLocally")
@@ -152,24 +191,31 @@ def read_results(events, started_ns, targets=NATIVE_TARGETS, hardware=False):
             )
         ):
             raise ValueError(f"Empty, failed, skipped or disabled XML: {label}")
-        outputs[label] = {
-            "xml": identity(path),
-            "cases": [
-                {"class": c.get("classname", ""), "name": c.get("name", "")}
-                for c in cases
-            ],
-            "count": len(cases),
-            "failures": 0,
-            "errors": 0,
-            "skips": 0,
-        }
+        output["_shards"].add(shard)
+        output["xml"].append(identity(path))
+        output["cases"].extend(
+            {"class": c.get("classname", ""), "name": c.get("name", "")} for c in cases
+        )
+        output["count"] += len(cases)
         if hardware:
-            outputs[label]["reports"] = hardware_reports(document)
+            output.setdefault("reports", []).extend(hardware_reports(document))
     if set(outputs) != set(targets):
         raise ValueError(
             "Missing current results for: "
             + ", ".join(sorted(set(targets) - set(outputs)))
         )
+    for label, output in outputs.items():
+        shards = output.pop("_shards")
+        if label not in expected_shards:
+            raise ValueError(f"Missing target completion metadata for: {label}")
+        expected = expected_shards[label]
+        if expected != set(range(1, max(expected) + 1)):
+            raise ValueError(f"Noncontiguous declared test shards for: {label}")
+        if shards != expected:
+            raise ValueError(f"Missing test shard for: {label}")
+        output["shards"] = len(shards)
+        if len(output["xml"]) == 1:
+            output["xml"] = output["xml"][0]
     return outputs
 
 
@@ -570,7 +616,8 @@ def run(args, root=ROOT):
         "stage": args.stage,
         "status": "failed",
         "jobs": args.jobs,
-        "targets": list(NATIVE_TARGETS),
+        "targets": list(NATIVE_REQUEST_TARGETS),
+        "result_targets": list(NATIVE_RESULT_TARGETS),
     }
     child = None
     interrupted = None
@@ -614,7 +661,7 @@ def run(args, root=ROOT):
             "--nocache_test_results",
             f"--build_event_json_file={destination / 'events.jsonl'}",
             *[f"--test_env={name}" for name in FIXTURES],
-            *NATIVE_TARGETS,
+            *NATIVE_REQUEST_TARGETS,
         ]
         result["command"] = command
         result["started"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -685,7 +732,7 @@ def run(args, root=ROOT):
         if child.returncode:
             raise ValueError(f"Native command failed: exit {child.returncode}")
         result["tests"] = read_results(
-            destination / "events.jsonl", result["started_ns"]
+            destination / "events.jsonl", result["started_ns"], NATIVE_RESULT_TARGETS
         )
         if source.digest(source.inputs(root)) != result["source"]["digest"]:
             raise ValueError("Source changed during native validation")

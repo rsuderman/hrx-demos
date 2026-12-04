@@ -67,14 +67,29 @@ class NativeValidationTest(unittest.TestCase):
     ):
         events = self.base / "events.jsonl"
         records = []
-        for index, label in enumerate(validation.NATIVE_TARGETS):
+        for index, label in enumerate(validation.NATIVE_RESULT_TARGETS):
             path = self.base / f"{index}.xml"
             path.write_text(xml)
             if stale:
                 os.utime(path, (1, 1))
             records.append(
                 {
-                    "id": {"testResult": {"label": label}},
+                    "id": {"targetCompleted": {"label": label}},
+                    "children": [
+                        {"testResult": {"label": label, "run": 1, "shard": 1}}
+                    ],
+                }
+            )
+            records.append(
+                {
+                    "id": {
+                        "testResult": {
+                            "label": label,
+                            "run": 1,
+                            "shard": 1,
+                            "attempt": 1,
+                        }
+                    },
                     "testResult": {
                         "status": status,
                         "cachedLocally": cached,
@@ -110,7 +125,7 @@ class NativeValidationTest(unittest.TestCase):
     def test_fresh_results_keep_complete_case_identity(self):
         start = time.time_ns()
         results = validation.read_results(self.events(), start)
-        self.assertEqual(set(results), set(validation.NATIVE_TARGETS))
+        self.assertEqual(set(results), set(validation.NATIVE_RESULT_TARGETS))
         self.assertTrue(
             all(
                 row["cases"] == [{"class": "Admission", "name": "source_and_bc"}]
@@ -141,12 +156,52 @@ class NativeValidationTest(unittest.TestCase):
         events.write_text("\n".join(rows[:-1]))
         with self.assertRaisesRegex(ValueError, "Missing current"):
             validation.read_results(events, 0)
-        events.write_text("\n".join(rows + [rows[0]]))
-        with self.assertRaisesRegex(ValueError, "multiple test attempts"):
+        events.write_text("\n".join(rows + [rows[1]]))
+        with self.assertRaisesRegex(ValueError, "duplicate test shard"):
             validation.read_results(events, 0)
         events = self.events()
         (self.base / "0.xml").unlink()
         with self.assertRaisesRegex(ValueError, "Missing or stale"):
+            validation.read_results(events, 0)
+
+    def test_distinct_complete_shards_are_aggregated(self):
+        events = self.events()
+        rows = [json.loads(row) for row in events.read_text().splitlines()]
+        completion = rows[0]
+        first = rows[1]
+        second = copy.deepcopy(first)
+        second["id"]["testResult"]["shard"] = 2
+        completion["children"].append(
+            {
+                "testResult": {
+                    "label": validation.NATIVE_RESULT_TARGETS[0],
+                    "run": 1,
+                    "shard": 2,
+                }
+            }
+        )
+        events.write_text(
+            "\n".join(json.dumps(row) for row in [completion, first, second, *rows[2:]])
+        )
+        results = validation.read_results(events, 0)
+        self.assertEqual(results[validation.NATIVE_RESULT_TARGETS[0]]["shards"], 2)
+        self.assertEqual(results[validation.NATIVE_RESULT_TARGETS[0]]["count"], 2)
+        events.write_text(
+            "\n".join(json.dumps(row) for row in [completion, first, *rows[2:]])
+        )
+        with self.assertRaisesRegex(ValueError, "Missing test shard"):
+            validation.read_results(events, 0)
+        second["id"]["testResult"]["shard"] = 3
+        completion["children"][1]["testResult"]["shard"] = 3
+        events.write_text(
+            "\n".join(json.dumps(row) for row in [completion, first, second, *rows[2:]])
+        )
+        with self.assertRaisesRegex(ValueError, "Noncontiguous declared test shards"):
+            validation.read_results(events, 0)
+        events.write_text(
+            "\n".join(json.dumps(row) for row in [first, second, *rows[2:]])
+        )
+        with self.assertRaisesRegex(ValueError, "Missing target completion metadata"):
             validation.read_results(events, 0)
 
     def test_missing_fixture_stops_before_any_command_and_records_failure(self):
@@ -177,7 +232,9 @@ class NativeValidationTest(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertNotIn("tests", result)
         self.assertEqual(result["command"].count("--local_test_jobs=4"), 1)
-        self.assertEqual(result["command"][-4:], list(validation.NATIVE_TARGETS))
+        self.assertEqual(
+            result["command"][-4:], list(validation.NATIVE_REQUEST_TARGETS)
+        )
         for name in validation.FIXTURES:
             self.assertIn(f"--test_env={name}", result["command"])
 
@@ -187,10 +244,18 @@ class NativeValidationTest(unittest.TestCase):
             "import json, pathlib, sys\n"
             "event_path=pathlib.Path(next(a.split('=',1)[1] for a in sys.argv if a.startswith('--build_event_json_file=')))\n"
             "events=[]\n"
-            "for index,label in enumerate(a for a in sys.argv if a.startswith('//')):\n"
+            "labels=[a for a in sys.argv if a.startswith('//')]\n"
+            "labels=labels[:-1]+[\n"
+            " '//lib/architectures/llama:configured_model_routes_test',\n"
+            " '//lib/architectures/llama:configured_model_synthetic_test',\n"
+            " '//lib/architectures/llama:configured_model_real_assets_test',\n"
+            " '//lib/architectures/llama:configured_model_admission_test',\n"
+            "]\n"
+            "for index,label in enumerate(labels):\n"
             " path=event_path.parent/f'{index}.xml'\n"
             " path.write_text(\"<testsuite><testcase classname='Native' name='SOURCE_and_BC'/></testsuite>\")\n"
-            " events.append({'id':{'testResult':{'label':label}},'testResult':{'status':'PASSED','testActionOutput':[{'name':'test.xml','uri':path.as_uri()}]}})\n"
+            " events.append({'id':{'targetCompleted':{'label':label}},'children':[{'testResult':{'label':label,'run':1,'shard':1}}]})\n"
+            " events.append({'id':{'testResult':{'label':label,'run':1,'shard':1,'attempt':1}},'testResult':{'status':'PASSED','testActionOutput':[{'name':'test.xml','uri':path.as_uri()}]}})\n"
             "event_path.write_text('\\n'.join(json.dumps(e) for e in events))\n"
         )
         with (
@@ -202,7 +267,10 @@ class NativeValidationTest(unittest.TestCase):
             self.assertEqual(validation.run(self.args, self.root), 0)
         result = json.loads((self.args.result_dir / "result.json").read_text())
         self.assertEqual(result["status"], "passed")
-        self.assertEqual(sum(t["count"] for t in result["tests"].values()), 4)
+        self.assertEqual(
+            sum(t["count"] for t in result["tests"].values()),
+            len(validation.NATIVE_RESULT_TARGETS),
+        )
         self.args.result_dir = self.base / "drift"
         with (
             mock.patch.dict(os.environ, self.environment, clear=True),
@@ -404,7 +472,8 @@ if stage=='test':
   xml=events.parent/f'{index}.xml';doc=ET.Element('testsuite');ET.SubElement(doc,'testcase',{'name':'hardware'})
   ET.SubElement(doc,'system-out').text=json.dumps(report)
   xml.write_text(ET.tostring(doc,encoding='unicode'))
-  rows.append({'id':{'testResult':{'label':label}},'testResult':{'status':'PASSED','testActionOutput':[{'name':'test.xml','uri':xml.as_uri()}]}})
+  rows.append({'id':{'targetCompleted':{'label':label}},'children':[{'testResult':{'label':label,'run':1,'shard':1}}]})
+  rows.append({'id':{'testResult':{'label':label,'run':1,'shard':1,'attempt':1}},'testResult':{'status':'PASSED','testActionOutput':[{'name':'test.xml','uri':xml.as_uri()}]}})
  events.write_text('\n'.join(json.dumps(row) for row in rows))
  profile=pathlib.Path(next(a.split('=',1)[1] for a in sys.argv if a.startswith('--profile=')))
  producer=os.environ.get('FAKE_BUILD_IN_TEST') and '--noslim_profile' in sys.argv
