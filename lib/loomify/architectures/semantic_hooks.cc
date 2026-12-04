@@ -23,6 +23,23 @@ bool ReadGemma4SourceFacts(FILE *file, uint64_t size, model::ModelDescriptor *m,
     error->clear();
   return true;
 }
+namespace {
+bool SupportsPaddedDecoderLayer(const PaddedAttentionLayer &layer,
+                                uint64_t stride) {
+  // Mirrors @llm.attention.padded_profile. Physical cache capacity is derived
+  // from all layers, so compatible Q/KV grouping alone is insufficient.
+  constexpr uint64_t profiles[][4] = {
+      {256, 16, 8, 2048},  {512, 16, 1, 2048}, {512, 16, 2, 2048},
+      {256, 32, 16, 4096}, {512, 32, 4, 4096}, {256, 8, 2, 1024},
+      {512, 8, 2, 1024},   {256, 8, 1, 512},   {512, 8, 1, 512},
+  };
+  for (const auto &profile : profiles)
+    if (profile[0] == layer.head_size && profile[1] == layer.query_heads &&
+        profile[2] == layer.kv_heads && profile[3] == stride)
+      return true;
+  return false;
+}
+} // namespace
 bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
                             const ConfigurationSettings &s,
                             const model::ArchitectureSpec &spec,
@@ -33,17 +50,11 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
   const auto E = m.embedding_width, V = m.vocabulary_size;
   const bool routed = m.routed_experts.has_value();
   const auto P = m.layer_input_width;
-  const bool dense12 = !routed && !P && !m.shared_kv_layers && E == 3840 &&
-                       m.layers.size() == 48;
-  const bool dense31 = !routed && !P && !m.shared_kv_layers && E == 5376 &&
-                       m.layers.size() == 60;
-  const bool efficient_small = !routed && E == 1536 && m.layers.size() == 35 &&
-                               P == 256 && m.shared_kv_layers == 20;
-  const bool layer_input = !routed && E == 2560 && m.layers.size() == 42 &&
-                           P == 256 && m.shared_kv_layers == 18;
-  if (V != 262144 || m.key_head_width != 512 || m.value_head_width != 512 ||
+  const auto L = m.layers.size();
+  if (!V || V > 262208 || !L || L > 256 || m.shared_kv_layers >= L ||
+      m.key_head_width != 512 || m.value_head_width != 512 ||
       m.rope.width != 512 || !m.rope.proportional_pairs ||
-      m.rope.proportional_pairs > 256 || m.final_logit_softcap != 30 ||
+      m.rope.proportional_pairs > 256 || !PositiveF32(m.final_logit_softcap) ||
       !m.output_tied_to_embedding || m.ssm || m.short_convolution ||
       m.vision_language || !PositiveF32(m.rms_epsilon) ||
       !PositiveF32(m.rope.base) || m.rope.base < 1 ||
@@ -54,50 +65,45 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
     return false;
   if (routed) {
     const auto &e = *m.routed_experts;
-    if (E != 2816 || m.layers.size() != 30 || P || m.shared_kv_layers ||
-        e.expert_count != 128 || e.experts_per_token != 8 ||
-        e.feed_forward_width != 704 || e.shared_feed_forward_width ||
-        e.leading_dense_layers)
+    if (E != 2816 || L != 30 || V != 262144 || m.final_logit_softcap != 30 ||
+        P || m.shared_kv_layers || e.expert_count != 128 ||
+        e.experts_per_token != 8 || e.feed_forward_width != 704 ||
+        e.shared_feed_forward_width || e.leading_dense_layers)
       return Fail(error, "unsupported Gemma4 routed profile");
-  } else if (!(dense12 || dense31 || layer_input || efficient_small)) {
-    return Fail(error, "unsupported Gemma4 dense profile");
+  } else if (E < 128 || E > 32768 || E % 32 || (P != 0 && P != 256) ||
+             P * L > 32768 || (!P && m.shared_kv_layers)) {
+    return Fail(error, "unsupported Gemma4 dense geometry");
   }
-  const uint64_t query_heads = routed || dense12 ? 16 : (dense31 ? 32 : 8),
-                 local_heads = routed || dense12
-                                   ? 8
-                                   : (dense31 ? 16 : (efficient_small ? 1 : 2)),
-                 global_heads =
-                     dense12 ? 1 : (dense31 ? 4 : (efficient_small ? 1 : 2)),
-                 feed_forward =
-                     routed ? 2112
-                            : (dense12 ? 15360 : (dense31 ? 21504 : 10240));
   const auto pool = layout.pool_capacity, base = layout.cache_base;
   std::vector<PaddedAttentionLayer> layers;
   double local_base = 0;
   for (size_t i = 0; i < m.layers.size(); ++i) {
     const auto &l = m.layers[i];
     const bool local = l.attention_window != 0;
-    const uint64_t period = efficient_small ? 5 : 6;
-    const uint64_t expected_ffn =
-        efficient_small ? (i < 15 ? 6144 : 12288) : feed_forward;
-    const uint64_t H = local ? 256 : 512,
-                   KH = local ? local_heads : global_heads;
-    if ((l.attention_window != 0) != (i % period != period - 1) ||
-        l.index != i || l.kind != model::LayerKind::kAttention ||
+    const uint64_t H = local ? 256 : 512;
+    const uint64_t F = l.feed_forward_width;
+    if (l.index != i || l.kind != model::LayerKind::kAttention ||
         l.attention_ordinal != i || l.recurrent_ordinal ||
-        l.convolution_ordinal || l.query_heads != query_heads ||
-        l.kv_heads != KH || l.key_head_width != H || l.value_head_width != H ||
-        l.rope_width != H || l.feed_forward_width != expected_ffn ||
-        (local && l.attention_window != (P ? 512u : 1024u)) ||
+        l.convolution_ordinal || l.key_head_width != H ||
+        l.value_head_width != H || l.rope_width != H ||
+        (local && l.attention_window != 512 && l.attention_window != 1024) ||
         (!PositiveF32(l.rope_base) || l.rope_base < 1) ||
         (!local && l.rope_base != m.rope.base))
       return Fail(error, "invalid Gemma4 mixed-width layer facts");
+    if (routed) {
+      if (local != (i % 6 != 5) || l.query_heads != 16 ||
+          l.kv_heads != (local ? 8u : 2u) || F != 2112 ||
+          (local && l.attention_window != 1024))
+        return Fail(error, "invalid Gemma4 routed layer facts");
+    } else if (F < 256 || F > 32768 || F % 64) {
+      return Fail(error, "invalid Gemma4 dense feed-forward width");
+    }
     if (local) {
       if (local_base && local_base != l.rope_base)
         return Fail(error, "inconsistent Gemma4 local rotary base");
       local_base = l.rope_base;
     }
-    layers.push_back({H, l.query_heads, KH});
+    layers.push_back({H, l.query_heads, l.kv_heads});
   }
   if (!local_base)
     return Fail(error, "Gemma4 base requires local layers");
@@ -106,6 +112,9 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
                                   error))
     return false;
   const auto M = cache.row_stride / 2;
+  for (const auto &layer : layers)
+    if (!SupportsPaddedDecoderLayer(layer, M))
+      return Fail(error, "unsupported Gemma4 padded attention profile");
   std::vector<std::vector<uint64_t>> geometry, attention, ffn, experts, ple,
       cache_roles;
   const auto producers = m.layers.size() - m.shared_kv_layers;

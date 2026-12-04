@@ -128,6 +128,10 @@ TEST(LagunaConfiguration, UnusedResolvedAnnotationsDoNotRestrictSelectedMath) {
     EXPECT_EQ(facts.parameters.size(), expected.parameters.size());
   }
 }
+TEST(LagunaConfiguration, MaterializesAlternateAttentionGeometryAndFormats) {
+  testing::CheckPlatformMaterialization(
+      testing::laguna::Catalog(5, 40, 56, 384, true));
+}
 TEST(LagunaConfiguration, RejectsMalformedFactsTransactionally) {
   const auto c = testing::laguna::Catalog();
   model::ModelDescriptor original;
@@ -157,7 +161,7 @@ TEST(LagunaConfiguration, RejectsMalformedFactsTransactionally) {
       m.rope.yarn_high = 64;
       break;
     case 6:
-      m.layers[1].query_heads = 48;
+      m.layers[1].query_heads = 130;
       break;
     case 7:
       m.layers[0].query_heads = 64;

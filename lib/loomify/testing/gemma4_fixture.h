@@ -199,10 +199,12 @@ inline model::GgufCatalog Gemma4BoltCatalog() {
 }
 // Plain profiles share the family metadata, but carry no expert tensors.
 inline model::GgufCatalog Gemma4DenseCatalog(bool large = false,
-                                             uint32_t matrix_tag = 12) {
+                                             uint32_t matrix_tag = 12,
+                                             uint64_t layer_count = 0) {
   auto c = Gemma4Catalog();
-  const uint64_t L = large ? 60 : 48, E = large ? 5376 : 3840,
-                 F = large ? 21504 : 15360, QH = large ? 32 : 16;
+  const uint64_t L = layer_count ? layer_count : (large ? 60 : 48),
+                 E = large ? 5376 : 3840, F = large ? 21504 : 15360,
+                 QH = large ? 32 : 16;
   c.name = "Gemma4 plain dense constructed fixture";
   c.metadata.erase(std::remove_if(c.metadata.begin(), c.metadata.end(),
                                   [](const auto &f) {

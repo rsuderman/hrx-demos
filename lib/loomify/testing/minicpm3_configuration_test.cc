@@ -13,14 +13,18 @@
 #include <set>
 namespace hrx::loomify_gguf {
 namespace {
-model::GgufCatalog MiniCpm3Catalog(uint64_t ffn = 6400, int down = -1) {
+model::GgufCatalog MiniCpm3Catalog(uint64_t ffn = 6400, int down = -1,
+                                   uint64_t layers = 62,
+                                   uint64_t vocabulary = 73448,
+                                   uint32_t embedding_tag = 14,
+                                   uint32_t query_tag = 12) {
   model::GgufCatalog c;
   c.architecture = "minicpm3";
   c.name = "MiniCPM3 low-rank fixture";
   for (auto [key, value] :
-       std::map<std::string, uint64_t>{{"block_count", 62},
+       std::map<std::string, uint64_t>{{"block_count", layers},
                                        {"embedding_length", 2560},
-                                       {"vocab_size", 73448},
+                                       {"vocab_size", vocabulary},
                                        {"context_length", 32768},
                                        {"feed_forward_length", ffn},
                                        {"attention.head_count", 40},
@@ -46,15 +50,15 @@ model::GgufCatalog MiniCpm3Catalog(uint64_t ffn = 6400, int down = -1) {
     next += (t.byte_size + 255) / 256 * 256;
     c.tensors.push_back(t);
   };
-  tensor("token_embd.weight", 14, 2560, 73448);
+  tensor("token_embd.weight", embedding_tag, 2560, vocabulary);
   tensor("output_norm.weight", 0, 2560);
   tensor("rope_factors_short.weight", 0, 16);
   tensor("rope_factors_long.weight", 0, 16);
-  for (uint32_t i = 0; i < 62; ++i) {
+  for (uint32_t i = 0; i < layers; ++i) {
     const auto p = "blk." + std::to_string(i) + ".";
     tensor(p + "attn_norm.weight", 0, 2560);
     tensor(p + "ffn_norm.weight", 0, 2560);
-    tensor(p + "attn_q_a.weight", 12, 2560, 768);
+    tensor(p + "attn_q_a.weight", query_tag, 2560, 768);
     tensor(p + "attn_q_a_norm.weight", 0, 768);
     tensor(p + "attn_q_b.weight", 12, 768, 3840);
     tensor(p + "attn_kv_a_mqa.weight", 12, 2560, 288);
@@ -70,6 +74,22 @@ model::GgufCatalog MiniCpm3Catalog(uint64_t ffn = 6400, int down = -1) {
 }
 TEST(PlatformMaterialization, minicpm3) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(MiniCpm3Catalog());
+}
+TEST(MiniCpm3, MaterializesAlternateVocabularyDepthAndFormats) {
+  auto c = MiniCpm3Catalog(6400, -1, 3, 32768, 12, 14);
+  c.metadata.push_back({"minicpm3.rope.freq_base", 6, 20000.0});
+  auto epsilon =
+      std::find_if(c.metadata.begin(), c.metadata.end(), [](const auto &field) {
+        return field.key == "minicpm3.attention.layer_norm_rms_epsilon";
+      });
+  ASSERT_NE(epsilon, c.metadata.end());
+  epsilon->scalar = 0.00002;
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(c, &m, &error)) << error;
+  EXPECT_EQ(m.rope.base, 20000.0);
+  EXPECT_EQ(m.rms_epsilon, 0.00002);
+  testing::CheckPlatformMaterialization(m);
 }
 TEST(MiniCpm3, OriginalRanksAndDistinctLogicalPhysicalHeads) {
   const auto c = MiniCpm3Catalog();
@@ -134,12 +154,13 @@ TEST(MiniCpm3, DeclarativeSizeAndQuantVariantsUseExistingOperations) {
       }
   }
 }
-TEST(MiniCpm3, SelectedFfnBoundsAndOriginalEncodingRemainTransactional) {
+TEST(MiniCpm3, SelectedFfnBoundsAndUnsupportedEncodingRemainTransactional) {
   for (const auto width : {256u, 32768u, 255u, 33024u}) {
     model::ModelDescriptor m;
     ConfigurationFacts facts;
     std::string error;
-    ASSERT_TRUE(model::LoadModelDescriptor(MiniCpm3Catalog(width), &m, &error))
+    ASSERT_TRUE(
+        model::LoadModelDescriptor(MiniCpm3Catalog(width, 12), &m, &error))
         << error;
     facts.source = "prior";
     EXPECT_EQ(DeriveConfiguration(m, "fixture", {17, 32768}, &facts, &error),
@@ -147,6 +168,17 @@ TEST(MiniCpm3, SelectedFfnBoundsAndOriginalEncodingRemainTransactional) {
         << width << ": " << error;
     if (width == 255 || width == 33024)
       EXPECT_EQ(facts.source, "prior");
+  }
+  {
+    model::ModelDescriptor wide_q6;
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(MiniCpm3Catalog(27904, 14), &wide_q6,
+                                           &error))
+        << error;
+    EXPECT_FALSE(
+        DeriveConfiguration(wide_q6, "fixture", {17, 32768}, &facts, &error));
+    EXPECT_NE(error.find("ffn_down.weight"), std::string::npos);
   }
   model::ModelDescriptor m;
   std::string error;

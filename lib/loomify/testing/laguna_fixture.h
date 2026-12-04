@@ -8,7 +8,11 @@
 #include <utility>
 #include <vector>
 namespace hrx::loomify_gguf::testing::laguna {
-inline model::GgufCatalog Catalog(uint32_t layers = 5) {
+inline model::GgufCatalog Catalog(uint32_t layers = 5,
+                                  uint32_t global_heads = 48,
+                                  uint32_t local_heads = 64,
+                                  uint32_t window = 512,
+                                  bool alternate_formats = false) {
   model::GgufCatalog c;
   c.architecture = "laguna";
   c.name = "Laguna header fixture";
@@ -26,7 +30,7 @@ inline model::GgufCatalog Catalog(uint32_t layers = 5) {
            {"expert_shared_feed_forward_length", 512},
            {"expert_gating_func", 2},
            {"leading_dense_block_count", 1},
-           {"attention.sliding_window", 512},
+           {"attention.sliding_window", window},
            {"rope.dimension_count", 64},
            {"rope.dimension_count_swa", 128},
            {"rope.scaling.original_context_length", 8192}})
@@ -49,7 +53,7 @@ inline model::GgufCatalog Catalog(uint32_t layers = 5) {
   heads.element_type = 4;
   heads.element_count = layers;
   for (uint32_t i = 0; i < layers; ++i)
-    heads.elements.push_back(uint64_t(i % 4 ? 64 : 48));
+    heads.elements.push_back(uint64_t(i % 4 ? local_heads : global_heads));
   c.metadata.push_back(heads);
   model::MetadataRecord vocab;
   vocab.key = "tokenizer.ggml.tokens";
@@ -107,28 +111,29 @@ inline model::GgufCatalog Catalog(uint32_t layers = 5) {
   tensor("output_norm.weight", 0, 2048);
   for (uint32_t i = 0; i < layers; ++i) {
     const auto p = "blk." + std::to_string(i) + ".";
-    const uint64_t qh = i % 4 ? 64 : 48, q = qh * 128;
+    const uint64_t qh = i % 4 ? local_heads : global_heads, q = qh * 128;
     tensor(p + "attn_norm.weight", 0, 2048);
     tensor(p + "ffn_norm.weight", 0, 2048);
     tensor(p + "attn_q_norm.weight", 0, 128);
     tensor(p + "attn_k_norm.weight", 0, 128);
-    tensor(p + "attn_q.weight", 8, 2048, q);
+    tensor(p + "attn_q.weight", alternate_formats ? 12 : 8, 2048, q);
     tensor(p + "attn_k.weight", 8, 2048, 1024);
     tensor(p + "attn_v.weight", 8, 2048, 1024);
-    tensor(p + "attn_output.weight", 14, q, 2048);
-    tensor(p + "attn_gate.weight", 8, 2048, qh);
+    tensor(p + "attn_output.weight", alternate_formats ? 8 : 14, q, 2048);
+    tensor(p + "attn_gate.weight", alternate_formats ? 6 : 8, 2048, qh);
     if (!i) {
-      tensor(p + "ffn_gate.weight", 12, 2048, 8192);
+      tensor(p + "ffn_gate.weight", alternate_formats ? 8 : 12, 2048, 8192);
       tensor(p + "ffn_up.weight", 12, 2048, 8192);
       tensor(p + "ffn_down.weight", 12, 8192, 2048);
       continue;
     }
     tensor(p + "ffn_gate_inp.weight", 0, 2048, 256);
     tensor(p + "exp_probs_b.bias", 0, 256);
-    tensor(p + "ffn_gate_exps.weight", 12, 2048, 512, 256);
+    tensor(p + "ffn_gate_exps.weight", alternate_formats ? 13 : 12, 2048, 512,
+           256);
     tensor(p + "ffn_up_exps.weight", 12, 2048, 512, 256);
     tensor(p + "ffn_down_exps.weight", 12, 512, 2048, 256);
-    tensor(p + "ffn_gate_shexp.weight", 8, 2048, 512);
+    tensor(p + "ffn_gate_shexp.weight", alternate_formats ? 12 : 8, 2048, 512);
     tensor(p + "ffn_up_shexp.weight", 8, 2048, 512);
     tensor(p + "ffn_down_shexp.weight", 8, 512, 2048);
   }

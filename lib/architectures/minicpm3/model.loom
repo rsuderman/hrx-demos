@@ -15,6 +15,8 @@ config.decl @loomify.model.embedding_weight_bytes : index
 
 config.decl @loomify.model.embedding_tag : index
 
+config.decl @loomify.model.output_tag : index
+
 config.decl @loomify.model.output_weight_bytes : index
 
 config.decl @loomify.attention.cache_capacity : index
@@ -64,7 +66,7 @@ command.def @loomify.minicpm3.execute(%rows: index) launch(%parameters: buffer, 
   %output_bytes = config.get @loomify.model.output_weight_bytes : index
   %gamma = command.parameter %parameters, "output_norm.weight" : view<[%hidden]xf32>
   %weight = command.parameter %parameters, "token_embd.weight" : view<[%output_bytes]xi8>
-  %head_tag = index.constant 14 : index
+  %head_tag = config.get @loomify.model.output_tag : index
   %head_policy = func.call pure @llm.projection.policy(%zero, %head_tag) : (index, index) -> (index)
   template.apply<@llm.output.last_greedy>(%rows, %zero, %zero_offset, %hidden, %vocab, %output_bytes, %head_policy, %head_tag, %residual, %checked_count, %gamma, %weight, %selected_ids) : (index, index, offset, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%output_bytes]xi8>, buffer)
   command.return

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #ifndef HRX_SOLUTIONS_TOOLS_MODEL_ARCHITECTURE_SPEC_H_
 #define HRX_SOLUTIONS_TOOLS_MODEL_ARCHITECTURE_SPEC_H_
+#include <initializer_list>
 #include <string_view>
 #include <optional>
 #include <cstdint>
@@ -80,9 +81,14 @@ enum class RoutingDispatch {
   kMxfp4,
   kGatedShared
 };
+struct AllowedFormats {
+  std::initializer_list<uint32_t> expert_gate_up;
+  std::initializer_list<uint32_t> expert_down;
+};
 struct RoutingSpec {
   RoutingScore score = RoutingScore::kNone;
   RoutingDispatch dispatch = RoutingDispatch::kNone;
+  const AllowedFormats &ExpertFormats() const;
 };
 
 enum class SourcePublication {

@@ -98,6 +98,13 @@ constexpr ArchitectureSpec GatedDeltaDecoder(const char *family, bool routed) {
   return s;
 }
 } // namespace
+const AllowedFormats &RoutingSpec::ExpertFormats() const {
+  // The selected-expert operations publish separate gate/up and down format
+  // domains. The MXFP4 route reads a separate fixed-format expert view.
+  static constexpr AllowedFormats selected{{12, 13, 14, 8}, {12, 13, 14, 8, 6}};
+  static constexpr AllowedFormats mxfp4{{39}, {39}};
+  return dispatch == RoutingDispatch::kMxfp4 ? mxfp4 : selected;
+}
 const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
   static constexpr ArchitectureSpec entries[] = {
       {"qwen2", "qwen2", kBiasedAttention, DecoderRotary::kPlain,

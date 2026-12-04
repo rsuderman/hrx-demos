@@ -193,6 +193,48 @@ TEST(Gemma4Facts, ActualPlainDenseBuilders) {
                builder->descriptor().layers.size() == 60);
   }
 }
+TEST(Gemma4Facts, MaterializesAlternateDenseLayerCountAndSoftcap) {
+  auto catalog = testing::Gemma4DenseCatalog(false, 12, 6);
+  auto softcap = std::find_if(
+      catalog.metadata.begin(), catalog.metadata.end(), [](const auto &field) {
+        return field.key == "gemma4.final_logit_softcapping";
+      });
+  ASSERT_NE(softcap, catalog.metadata.end());
+  softcap->scalar = 24.0;
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(catalog, &m, &error)) << error;
+  m.rope.proportional_pairs = 64;
+  testing::CheckPlatformMaterialization(m);
+}
+TEST(Gemma4Facts, RejectsGroupedHeadsWithoutAPaddedAttentionKernel) {
+  model::ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(
+      testing::Gemma4DenseCatalog(false, 12, 6), &m, &error))
+      << error;
+  m.rope.proportional_pairs = 64;
+  auto &layer = m.layers.front();
+  layer.query_heads = 12;
+  layer.kv_heads = 4;
+  for (auto &binding : layer.tensors) {
+    auto &tensor = binding.tensor;
+    if (binding.role == "query")
+      tensor.normalized_extents[1] = 12 * 256;
+    else if (binding.role == "key" || binding.role == "value")
+      tensor.normalized_extents[1] = 4 * 256;
+    else if (binding.role == "attention_output")
+      tensor.normalized_extents[0] = 12 * 256;
+    else
+      continue;
+    ASSERT_TRUE(model::EncodedTensorByteSize(
+        tensor.storage_type, tensor.normalized_extents[0],
+        tensor.normalized_extents[1], &tensor.byte_size));
+  }
+  ConfigurationFacts facts;
+  ASSERT_FALSE(DeriveConfiguration(m, "fixture", {17, 512}, &facts, &error));
+  EXPECT_EQ(error, "unsupported Gemma4 padded attention profile");
+}
 TEST(Gemma4Facts, DenseRejectsStrayExpertTensorAndUnsupportedGeometry) {
   auto c = testing::Gemma4DenseCatalog();
   auto expert = testing::Gemma4Catalog();
@@ -210,7 +252,7 @@ TEST(Gemma4Facts, DenseRejectsStrayExpertTensorAndUnsupportedGeometry) {
     if (std::string(mutation) == "heads")
       bad.layers[5].kv_heads = 2;
     if (std::string(mutation) == "pattern")
-      bad.layers[5].attention_window = 1024;
+      bad.layers[5].attention_window = 513;
     if (std::string(mutation) == "pairs")
       bad.rope.proportional_pairs = 0;
     if (std::string(mutation) == "width")
@@ -438,7 +480,7 @@ TEST(Gemma4Facts,
       if (change == 1)
         m.layers[small ? 15 : 24].feed_forward_width += 256;
       if (change == 2)
-        m.shared_kv_layers += 1;
+        m.shared_kv_layers = m.layers.size();
       for (auto &binding : m.layers[0].tensors) {
         if (binding.role == "layer_input_gate" && change == 3)
           binding.tensor.byte_size -= 4;

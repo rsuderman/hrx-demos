@@ -274,6 +274,10 @@ TEST(MellumConfiguration, SharedCompatibleHeadKeepsVocabularyBoundary) {
     }
   }
 }
+TEST(MellumConfiguration, MaterializesAlternateAttentionGeometryAndFormats) {
+  testing::CheckPlatformMaterialization(
+      testing::mellum::Catalog(6, 24, 4, 768, true));
+}
 TEST(MellumConfiguration, RejectsUnsupportedOrMalformedFactsTransactionally) {
   const auto c = testing::mellum::Catalog();
   model::ModelDescriptor original;
@@ -315,7 +319,7 @@ TEST(MellumConfiguration, RejectsUnsupportedOrMalformedFactsTransactionally) {
       m.rope.yarn_amplitude = std::numeric_limits<float>::quiet_NaN();
       break;
     case 10:
-      m.layers[0].attention_window = 999;
+      m.layers[0].attention_window = 262145;
       break;
     case 11:
       m.layers[1].rope_base = 10000;
@@ -383,8 +387,8 @@ TEST(MellumConfiguration, RejectsUnsupportedOrMalformedFactsTransactionally) {
     case 29:
       for (auto &binding : m.globals)
         if (binding.role == "token_embedding") {
-          binding.tensor.storage_type = 14;
-          ASSERT_TRUE(model::EncodedTensorByteSize(14, m.embedding_width,
+          binding.tensor.storage_type = 0;
+          ASSERT_TRUE(model::EncodedTensorByteSize(0, m.embedding_width,
                                                    m.vocabulary_size,
                                                    &binding.tensor.byte_size));
         }
