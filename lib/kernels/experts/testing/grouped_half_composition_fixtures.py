@@ -233,6 +233,7 @@ def generate(
     sys.path.insert(0, str(Path(paths["preparation_subjects_fixtures.py"]).parent))
     prep = shared.load(paths["preparation_subjects_fixtures.py"], "composition_prep")
     F, H = shared.f32, shared.half
+    rows_kernel = f"fixture.copy_rows.c{tokens}"
     text = [
         "kernel.decl @llm.routing.weighted_topk(%M:index,%K:index,%T:index) launch(%m:index,%k:index,%t:index,%count:buffer,%products:buffer,%weights:buffer,%output:buffer)\n"
     ]
@@ -349,6 +350,7 @@ def generate(
                         else "gate" if op < 2 else "down"
                     ),
                     extent=stride * experts,
+                    kernel=rows_kernel,
                 )
                 setups.append(setup)
                 logical.append(values)
@@ -602,7 +604,9 @@ def generate(
             declarations.add(line)
         lines.append(line)
     Path(destination).write_text(
-        (baseline.rows_kernel() if device_setup else "") + "\n".join(lines) + "\n"
+        (baseline.rows_kernel(rows_kernel) if device_setup else "")
+        + "\n".join(lines)
+        + "\n"
     )
 
 

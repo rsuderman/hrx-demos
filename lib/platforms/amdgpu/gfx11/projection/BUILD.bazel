@@ -51,7 +51,7 @@ filegroup(
         "gated_q4k.loom",
         "paired_scaled_f16.loom",
         "//lib/platforms/amdgpu/gfx11/experts:grouped_half_sources",
-        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_bindings",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic.loom",
         "//lib/platforms/amdgpu/gfx11/matrix:panel_sources",
         "//lib/platforms/amdgpu/gfx11/matrix:paired_sources",
     ],
