@@ -251,15 +251,19 @@ bool LinkNumericalProducts(
     return false;
   Module provider(raw_provider, loomc_module_release);
   if (exact_gfx1151) {
-    // This binding only applies to a provider that declares this schedule.
-    // Apply it before native LINK and materialization can consume the default.
-    const loomc_config_binding_t binding{
-        loomc_make_cstring_view(
-            "llm.platform.normalization.flat_scaled_f16_prefill"),
-        loomc_make_cstring_view("1")};
+    // Apply schedule bindings before native LINK and materialization can
+    // consume their defaults. Other architectures retain the shared fallback.
+    const bool split_q8_t4 = std::string_view(architecture.family) == "qwen3" &&
+                             prefill_capacity == 4;
+    const loomc_config_binding_t bindings[] = {
+        {loomc_make_cstring_view(
+             "llm.platform.normalization.flat_scaled_f16_prefill"),
+         loomc_make_cstring_view("1")},
+        {loomc_make_cstring_view("llm.platform.projection.split_q8_t4"),
+         loomc_make_cstring_view("1")}};
     loomc_module_config_options_t options{};
-    options.config.bindings = &binding;
-    options.config.binding_count = 1;
+    options.config.bindings = bindings;
+    options.config.binding_count = split_q8_t4 ? 2 : 1;
     loomc_result_t *raw_result = nullptr;
     const auto status =
         loomc_module_apply_config(provider.get(), workspace, &options,
