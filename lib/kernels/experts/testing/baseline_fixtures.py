@@ -26,87 +26,176 @@ def floats(values):
     return struct.pack("<" + "f" * len(values), *values)
 
 
-def rows_initializer(out, name, rows, columns, stride, up_offset=0, *, batch_rows=1):
-    """Repeat independently encoded rows, preserving the provider's real stride."""
-    if batch_rows not in (1, 64):
-        raise ValueError(
-            "periodic row setup supports only the default or 64-row batches"
-        )
-    experts = sorted({expert for expert, _ in rows})
-    # Coarsening is opt-in and only applies to complete, equal-sized periods in
-    # disjoint expert regions. Sparse recipes retain their original store order.
-    sizes = {len(wire) for wire in rows.values()}
-    batched = (
-        batch_rows == 64
-        and columns >= 0
-        and up_offset >= 0
-        and len(sizes) == 1
-        and min(sizes) > 0
-        and stride >= up_offset + columns * next(iter(sizes))
-        and all(expert >= 0 for expert in experts)
-        and set(rows)
-        == {(expert, channel) for expert in experts for channel in range(4)}
+def rows_kernel(symbol="fixture.copy_rows"):
+    """Test setup only: expand compact encoded rows before the subject dispatch."""
+    return """kernel.def @fixture.copy_rows(%P:index,%R:index,%D:index,%first:index,%count:index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%count,%one,%one) workgroup_size(%threads,%one,%one) : index
+} launch(%P:index,%R:index,%D:index,%first:index,%patterns:buffer,%recipes:buffer,%destination:buffer) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %four = index.constant 4 : index
+  %step = index.constant 256 : index
+  %group = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %record = index.add %group, %first : index
+  %valid_record = index.cmp ult, %record, %R : index
+  scf.if %valid_record {
+  %table = buffer.view %recipes[%origin] : buffer -> view<[%R]x4xi32>
+  %src32 = view.load %table[%record,0] : view<[%R]x4xi32> -> i32
+  %dst32 = view.load %table[%record,1] : view<[%R]x4xi32> -> i32
+  %size32 = view.load %table[%record,2] : view<[%R]x4xi32> -> i32
+  %rows32 = view.load %table[%record,3] : view<[%R]x4xi32> -> i32
+  %source = index.cast %src32 : i32 to index
+  %base = index.cast %dst32 : i32 to index
+  %size = index.cast %size32 : i32 to index
+  %rows = index.cast %rows32 : i32 to index
+  %one = index.constant 1 : index
+  %stride = index.mul %four, %size : index
+  %input = buffer.view %patterns[%origin] : buffer -> view<[%P]xi8>
+  %output = buffer.view %destination[%origin] : buffer -> view<[%D]xi8>
+  scf.for %row = [%zero to %rows step %one] {
+  scf.for %within = [%lane to %size step %step] {
+    %src = index.add %source, %within : index
+    %relative = index.mul %row, %stride : index
+    %at = index.add %base, %relative : index
+    %dst = index.add %at, %within : index
+    %source_valid = index.cmp ult, %src, %P : index
+    %dest_valid = index.cmp ult, %dst, %D : index
+    %src_nonnegative = index.cmp sge, %src, %zero : index
+    %dst_nonnegative = index.cmp sge, %dst, %zero : index
+    %upper_valid = scalar.andi %source_valid, %dest_valid : i1
+    %lower_valid = scalar.andi %src_nonnegative, %dst_nonnegative : i1
+    %valid = scalar.andi %upper_valid, %lower_valid : i1
+    scf.if %valid {
+      %src_index = index.assume %src [range(%src,0,2147483647),lt(%src,%P)] : index
+      %dst_index = index.assume %dst [range(%dst,0,2147483647),lt(%dst,%D)] : index
+      %value = view.load %input[%src_index] : view<[%P]xi8> -> i8
+      view.store %value, %output[%dst_index] : i8, view<[%D]xi8>
+    }
+  }
+  }
+  }
+  kernel.return
+}
+""".replace(
+        "@fixture.copy_rows", "@" + symbol
     )
-    if batched:
-        size = next(iter(sizes))
-        complete, remainder = divmod(columns, 64)
-        for expert in experts:
-            chunk = b"".join(rows[expert, channel] for channel in range(4)) * 16
-            if complete:
-                out.add(
-                    f'global.rodata.def @{name}.e{expert}.chunk = bytes("{chunk.hex()}")'
-                )
-            if remainder:
-                out.add(
-                    f'global.rodata.def @{name}.e{expert}.tail = bytes("{chunk[:remainder * size].hex()}")'
-                )
-        out.func(name, ["destination"])
-        out.add("  %begin = index.constant 0 : index")
-        out.add("  %step = index.constant 1 : index")
-        out.add(f"  %blocks = index.constant {complete} : index")
-        out.add(f"  %chunk_bytes = index.constant {64 * size} : offset")
-        for expert in experts:
-            base = expert * stride + up_offset
-            if complete:
-                out.add(
-                    f"""  %source{expert} = global.load @{name}.e{expert}.chunk : buffer
-  %base{expert} = index.constant {base} : offset
-  scf.for %block{expert} = [%begin to %blocks step %step] {{
-    %co{expert} = index.scale %block{expert}, %chunk_bytes : index, offset -> offset
-    %at{expert} = index.add %co{expert}, %base{expert} : offset
-    buffer.copy %source{expert}[%origin], %destination[%at{expert}], %chunk_bytes
-  }}"""
-                )
-            if remainder:
-                out.add(
-                    f"""  %tail{expert} = global.load @{name}.e{expert}.tail : buffer
-  %tail_at{expert} = index.constant {base + complete * 64 * size} : offset
-  %tail_bytes{expert} = index.constant {remainder * size} : offset
-  buffer.copy %tail{expert}[%origin], %destination[%tail_at{expert}], %tail_bytes{expert}"""
-                )
-        out.end()
-        return
+
+
+class RowSetup:
+    """Small host inputs, device setup, and a bulk-copy CPU byte reference."""
+
+    def __init__(self, name, destination, extent, patterns, recipes, disjoint, kernel):
+        prefix = name.replace(".", "_")
+        source, table = prefix + "_patterns", prefix + "_recipes"
+        # Empty recipes still expose nonempty, guarded inputs, but never dispatch.
+        payload = patterns or b"\0"
+        records = recipes or [(0, 0, 0, 0)]
+        self.buffers = [
+            (source, "i8", len(payload), 99),
+            (table, "i32", len(records) * 4, -991),
+        ]
+        self.inputs = {
+            source: payload,
+            table: struct.pack(
+                "<" + "i" * (len(records) * 4), *(v for row in records for v in row)
+            ),
+        }
+        self.command = ""
+        self.expected = ""
+        if not recipes:
+            return
+        count = len(recipes)
+        # Use the table on CPU too, but copy whole rows in recipe order rather
+        # than sharing the GPU's flattened byte indexing implementation.
+        self.reference = f"""func.def @{name}.reference(%patterns:buffer,%recipes:buffer,%destination:buffer) {{
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %end = index.constant {count} : index
+  %four = index.constant 4 : index
+  %table = buffer.view %recipes[%origin] : buffer -> view<{count}x4xi32>
+  scf.for %record = [%zero to %end step %one] {{
+    %src32 = view.load %table[%record,0] : view<{count}x4xi32> -> i32
+    %dst32 = view.load %table[%record,1] : view<{count}x4xi32> -> i32
+    %size32 = view.load %table[%record,2] : view<{count}x4xi32> -> i32
+    %rows32 = view.load %table[%record,3] : view<{count}x4xi32> -> i32
+    %source = index.cast %src32 : i32 to offset
+    %base = index.cast %dst32 : i32 to offset
+    %size = index.cast %size32 : i32 to offset
+    %rows = index.cast %rows32 : i32 to index
+    %stride = index.scale %four, %size : index, offset -> offset
+    scf.for %row = [%zero to %rows step %one] {{
+      %relative = index.scale %row, %stride : index, offset -> offset
+      %at = index.add %base, %relative : offset
+      buffer.copy %patterns[%source], %destination[%at], %size
+    }}
+  }}
+  func.return
+}}
+"""
+        self.expected = f"  func.call @{name}.reference(%{source},%{table},%{destination}):(buffer,buffer,buffer)\n"
+        ranges = [(0, count)] if disjoint else [(i, 1) for i in range(count)]
+        for serial, (first, length) in enumerate(ranges):
+            values = (len(payload), count, extent, first, length)
+            args = [f"{prefix}_{serial}_{i}" for i in range(5)]
+            self.command += "".join(
+                f"  %{arg}=index.constant {value}:index\n"
+                for arg, value in zip(args, values)
+            )
+            self.command += (
+                "  kernel.launch @"
+                + kernel
+                + "["
+                + ",".join("%" + a for a in args)
+                + "]("
+                + ",".join("%" + a for a in args[:4])
+                + f",%{source},%{table},%{destination}):[index,index,index,index,index](index,index,index,index,buffer,buffer,buffer)\n"
+            )
+
+
+def rows_initializer(
+    out,
+    name,
+    rows,
+    columns,
+    stride,
+    up_offset=0,
+    *,
+    destination,
+    extent,
+    kernel="fixture.copy_rows",
+):
+    """Preserve sparse recipes and write order; batch only disjoint byte ranges."""
+    patterns, recipes, intervals = bytearray(), [], []
     for (expert, channel), wire in rows.items():
-        out.add(
-            f'global.rodata.def @{name}.e{expert}.c{channel} = bytes("{wire.hex()}")'
-        )
-    out.func(name, ["destination"])
-    out.add("  %step = index.constant 4 : index")
-    out.add(f"  %columns = index.constant {columns} : index")
-    for serial, ((expert, channel), wire) in enumerate(rows.items()):
+        count = max(0, (columns - channel + 3) // 4)
         size = len(wire)
-        out.add(
-            f"""  %source{serial} = global.load @{name}.e{expert}.c{channel} : buffer
-  %start{serial} = index.constant {channel} : index
-  %base{serial} = index.constant {expert * stride + up_offset} : offset
-  %stride{serial} = index.constant {size} : offset
-  scf.for %ch{serial} = [%start{serial} to %columns step %step] {{
-    %co{serial} = index.scale %ch{serial}, %stride{serial} : index, offset -> offset
-    %at{serial} = index.add %co{serial}, %base{serial} : offset
-    buffer.copy %source{serial}[%origin], %destination[%at{serial}], %stride{serial}
-  }}"""
+        if not count or not size:
+            continue
+        base = expert * stride + up_offset + channel * size
+        end = base + (count - 1) * 4 * size + size
+        if (
+            min(base, channel) < 0
+            or end > extent
+            or max(end, len(patterns) + size, count) >= 2**31
+        ):
+            raise ValueError("row recipe exceeds its destination or descriptor bounds")
+        recipes.append((len(patterns), base, size, count))
+        patterns.extend(wire)
+        intervals.extend(
+            (base + i * 4 * size, base + i * 4 * size + size) for i in range(count)
         )
-    out.end()
+    intervals.sort()
+    disjoint = all(a[1] <= b[0] for a, b in zip(intervals, intervals[1:]))
+    setup = RowSetup(
+        name, destination, extent, bytes(patterns), recipes, disjoint, kernel
+    )
+    if recipes:
+        out.add(setup.reference)
+    return setup
 
 
 def wire_row(h, family, tag, expert, channel, width, operand):
@@ -171,7 +260,7 @@ def generate(h, raw, destination, family, capacity, down_tag=8):
     out = h.Emit(hidden=F, experts=X, model_width=D, fanout=T)
     ids = [h.selected_ids(C, X, T)[r][s] for r in range(C) for s in range(T)]
     selected = sorted(set(ids))
-    wires, decoded, sizes = [], [], []
+    wires, decoded, sizes, setups = [], [], [], []
     for operand, (K, N) in enumerate(((D, F), (D, F), (F, D))):
         tag = 12 if operand < 2 else down_tag
         row_bytes = (
@@ -187,14 +276,18 @@ def generate(h, raw, destination, family, capacity, down_tag=8):
                     h, family, tag, expert, channel, K, operand
                 )
         name = ("gate", "up", "down")[operand]
-        rows_initializer(
+        setup = rows_initializer(
             out,
             load_prefix + name,
             rows,
             N,
             stride,
             row_bytes * N if family == "gemma4" and operand == 1 else 0,
+            destination="gate" if family == "gemma4" and name == "up" else name,
+            extent=stride * X,
+            kernel=f"fixture.copy_rows.c{C}",
         )
+        setups.append(setup)
         wires.append(rows)
         decoded.append(values)
         sizes.append(stride * X)
@@ -335,6 +428,11 @@ def generate(h, raw, destination, family, capacity, down_tag=8):
         raw.blob_initializer(out, load_prefix + name, [(0, floats(values))])
     if family == "gemma4":
         raw.blob_initializer(out, load_prefix + "scales", [(0, floats(scales))])
+    for setup in setups:
+        for key, kind, size, fill in setup.buffers:
+            args.append(key)
+            tensors.append((key, size, kind, fill))
+            raw.blob_initializer(out, load_prefix + key, [(0, setup.inputs[key])])
     tensors.sort(key=lambda tensor: args.index(tensor[0]))
     assert [tensor[0] for tensor in tensors] == args
     format_suffix = "" if mxfp4 else f"_q{down_tag}"
@@ -383,10 +481,11 @@ def generate(h, raw, destination, family, capacity, down_tag=8):
             out.func(name + ".init", args)
             h.count_init(out, active)
             for key in (
-                ["ids", "input", "gate", "up", "down", "weights"]
+                ["ids", "input", "weights"]
                 + (["gate_bias", "up_bias", "down_bias"] if mxfp4 else [])
                 + (["scales"] if family == "gemma4" else [])
                 + (["packed_input", "packed_hidden"] if indexed else [])
+                + [key for setup in setups for key in setup.inputs]
             ):
                 target = "gate" if family == "gemma4" and key == "up" else key
                 out.add(f"  func.call @{load_prefix}{key}(%{target}) : (buffer)")
@@ -395,8 +494,14 @@ def generate(h, raw, destination, family, capacity, down_tag=8):
             if cut.startswith("down_"):
                 out.add(f"  func.call @{name}.gold.hidden(%hidden) : (buffer)")
             out.end()
-            out.command(name + ".actual", args, body)
+            out.command(
+                name + ".actual",
+                args,
+                "".join(setup.command for setup in setups) + body,
+            )
             out.func(name + ".expected", args)
+            for setup in setups:
+                out.add(setup.expected)
             for key in outputs:
                 out.add(f"  func.call @{name}.gold.{key}(%{key}) : (buffer)")
             out.end()
@@ -421,7 +526,9 @@ def generate(h, raw, destination, family, capacity, down_tag=8):
                 out.add(
                     f"check.benchmark<@{name}> @bench_{family}{format_suffix}_{cut}_c{C}"
                 )
-    Path(destination).write_text("".join(out.lines))
+    Path(destination).write_text(
+        rows_kernel(f"fixture.copy_rows.c{C}") + "".join(out.lines)
+    )
 
 
 def commands(h, family, C, D, F, X, T, sizes, tag):

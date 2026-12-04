@@ -43,6 +43,7 @@ def scenario(
     tolerances=None,
     initializers="",
     unchecked=(),
+    expected_initializers="",
 ):
     """Build checks with disjoint nonzero-origin views and whole-owner assertions.
 
@@ -67,7 +68,9 @@ def scenario(
     text.append(
         f"func.def @{name}.init({args}) {{\n{init}{initializers}  func.return\n}}\n"
     )
-    text.append(f"func.def @{name}.expected({args}) {{\n{expected}  func.return\n}}\n")
+    text.append(
+        f"func.def @{name}.expected({args}) {{\n{expected_initializers}{expected}  func.return\n}}\n"
+    )
     text.append(
         f"command.def @{name}.actual() launch({args}) {{\n{command}  command.return\n}}\n"
     )

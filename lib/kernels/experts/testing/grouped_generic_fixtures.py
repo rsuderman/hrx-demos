@@ -62,8 +62,10 @@ def emit_case(
     selection_minimum=None,
     allow_half_scale_zero=False,
     seeded=False,
-    setup_batch_rows=1,
+    device_setup=True,
 ):
+    # Dedicated benchmark callers keep setup in .init; correctness subjects may
+    # include device initialization before the operation being checked.
     # A retained raw benchmark must keep the old producer after public policy
     # adoption; invoke the explicit zero-minimum common path, never the selector.
     if quantized and combine and selection_minimum is None:
@@ -86,7 +88,7 @@ def emit_case(
         ids[:4] = [-1, x, -2147483648, 2147483647]
     effective = [max(0, min(x - 1, e)) for e in ids]
     selected = sorted(set(effective))
-    banks, sizes, initializers = [], [], ""
+    banks, sizes, setups = [], [], []
     for operand, (width, columns, tag) in enumerate(
         ((d, f, tags[0]), (d, f, tags[1]), (f, d, tags[2]))
     ):
@@ -109,10 +111,17 @@ def emit_case(
                     values if quantized else [half(v) for v in values]
                 )
         role = ("gate", "up", "down")[operand]
-        baseline.rows_initializer(
-            emit, name + "." + role, rows, columns, stride, batch_rows=setup_batch_rows
+        setups.append(
+            baseline.rows_initializer(
+                emit,
+                name + "." + role,
+                rows,
+                columns,
+                stride,
+                destination=role,
+                extent=x * stride,
+            )
         )
-        initializers += f"  func.call @{name}.{role}(%{role}) : (buffer)\n"
         banks.append(decoded)
         sizes.append(x * stride)
     inputs = [f32(((i * 7 + r * 3) % 23 - 11) / 32) for r in range(c) for i in range(d)]
@@ -343,6 +352,9 @@ def emit_case(
             command += "  kernel.launch @llm.routing.weighted_topk[%C,%D,%T](%C,%D,%T,%count,%slots,%weights,%product):[index,index,index](index,index,index,buffer,buffer,buffer,buffer)\n"
     elif quantized:
         raise ValueError("the complete selected baseline includes weighted combine")
+    for setup in setups:
+        buffers += setup.buffers
+        inputs_by_role.update(setup.inputs)
     return (
         declaration
         + "".join(emit.lines)
@@ -351,12 +363,18 @@ def emit_case(
             buffers,
             inputs_by_role,
             {"product": prep.bytes_of(result, "f")},
-            command,
+            ("".join(setup.command for setup in setups) if device_setup else "")
+            + command,
             approximate=("product",),
             tolerances={"product": (0.002, 0.005)},
             inactive=(c - live) * (1 if combine else t) * d,
             inactive_numeric_zero=True,
-            initializers=initializers,
+            initializers=(
+                "" if device_setup else "".join(setup.expected for setup in setups)
+            ),
+            expected_initializers=(
+                "".join(setup.expected for setup in setups) if device_setup else ""
+            ),
             benchmark=benchmark,
         )
     )
@@ -389,7 +407,7 @@ def main():
                 continue
             declarations.add(line)
         lines.append(line)
-    Path(sys.argv[-1]).write_text("".join(lines))
+    Path(sys.argv[-1]).write_text(baseline.rows_kernel() + "".join(lines))
 
 
 if __name__ == "__main__":

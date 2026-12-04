@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
-"""Whole-owner byte witnesses for periodic packed-row host initialization."""
+"""Independent whole-owner byte witnesses for device and CPU row setup."""
 
 from pathlib import Path
 import sys
@@ -15,8 +15,8 @@ def generate(paths, destination):
     sys.path.insert(0, str(Path(paths["preparation_subjects_fixtures.py"]).parent))
     prep = baseline.load(paths["preparation_subjects_fixtures.py"], "row_copy_checks")
     out = h.Emit()
-    out.add("""target.decl @llm.platform.experts.wave32
-kernel.def target(@llm.platform.experts.wave32) @rows.observe() {
+    out.add(baseline.rows_kernel())
+    out.add("""kernel.def @rows.observe() {
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%one,%one,%one) : index
 } launch(%data:buffer) {
@@ -26,44 +26,22 @@ kernel.def target(@llm.platform.experts.wave32) @rows.observe() {
   view.store %value, %view[0] : i8, view<1xi8>
   kernel.return
 }""")
-    # Includes actual packed row tails, sub-vector lengths and empty channel sets.
+    cases = []
     for size in (1, 15, 16, 17, 484, 748, 1530, 1584):
-        name = f"rows.bytes{size}"
         columns, up_offset = 9, 7
         stride = columns * size + up_offset + 11
-        total = 4 * stride + 23
         rows = {
             (expert, channel): bytes(
                 (i * 37 + expert * 71 + channel * 43) % 256 for i in range(size)
             )
             for expert, channel in ((0, 0), (0, 3), (2, 1), (3, 2), (1, 12))
         }
-        baseline.rows_initializer(
-            out, name + ".write", rows, columns, stride, up_offset
+        cases.append(
+            (f"bytes{size}", rows, columns, stride, up_offset, 4 * stride + 23)
         )
-        # Independently enumerate every byte; untouched gaps retain poison.
-        gold = bytearray([99] * total)
-        for (expert, channel), wire in rows.items():
-            for column in range(channel, columns, 4):
-                begin = expert * stride + up_offset + column * size
-                gold[begin : begin + size] = wire
-        out.add(
-            prep.scenario(
-                name,
-                [("data", "i8", total, 99)],
-                {},
-                {"data": bytes(gold)},
-                "  kernel.launch @rows.observe(%data):(buffer)\n",
-                initializers=f"  func.call @{name}.write(%data):(buffer)\n",
-            )
-        )
-    # Complete periods exercise coarsening, sub-chunk/tail cases, sparse expert
-    # regions and untouched prefix/inter-expert/suffix bytes. Both initializers
-    # must independently match exactly the same complete byte owner.
     for columns in (0, 1, 63, 64, 65, 129):
         size, up_offset = 17, 7
         stride = columns * size + up_offset + 11
-        total = 4 * stride + 23
         rows = {
             (expert, channel): bytes(
                 (i * 37 + expert * 71 + channel * 43) % 256 for i in range(size)
@@ -71,24 +49,51 @@ kernel.def target(@llm.platform.experts.wave32) @rows.observe() {
             for expert in (0, 2)
             for channel in range(4)
         }
+        cases.append(
+            (f"periodic{columns}", rows, columns, stride, up_offset, 4 * stride + 23)
+        )
+    cases += [
+        # Different row sizes overlap within an expert: later recipes win.
+        (
+            "overlap",
+            {(0, 0): bytes(range(17)), (0, 1): b"abcde", (1, 0): b"XY"},
+            9,
+            13,
+            7,
+            200,
+        ),
+        ("empty", {}, 9, 200, 7, 240),
+        ("zero_bytes", {(0, 0): b"", (0, 1): b"abc"}, 5, 200, 7, 240),
+    ]
+    for suffix, rows, columns, stride, up_offset, total in cases:
+        name = "rows." + suffix
+        setup = baseline.rows_initializer(
+            out,
+            name + ".write",
+            rows,
+            columns,
+            stride,
+            up_offset,
+            destination="data",
+            extent=total,
+        )
+        # Enumerate from the original recipe, independently of packed descriptors
+        # and both implementations. Check every gap, alias and poisoned byte.
         gold = bytearray([99] * total)
-        for expert in (0, 2):
-            for column in range(columns):
-                begin = expert * stride + up_offset + column * size
-                gold[begin : begin + size] = rows[expert, column % 4]
-        for batch in (1, 64):
-            name = f"rows.periodic{columns}.batch{batch}"
-            baseline.rows_initializer(
-                out, name + ".write", rows, columns, stride, up_offset, batch_rows=batch
-            )
+        for (expert, channel), wire in rows.items():
+            for column in range(channel, columns, 4):
+                begin = expert * stride + up_offset + column * len(wire)
+                gold[begin : begin + len(wire)] = wire
+        for mode in ("device", "reference"):
             out.add(
                 prep.scenario(
-                    name,
-                    [("data", "i8", total, 99)],
-                    {},
+                    name + "." + mode,
+                    [("data", "i8", total, 99)] + setup.buffers,
+                    setup.inputs,
                     {"data": bytes(gold)},
-                    "  kernel.launch @rows.observe(%data):(buffer)\n",
-                    initializers=f"  func.call @{name}.write(%data):(buffer)\n",
+                    (setup.command if mode == "device" else "")
+                    + "  kernel.launch @rows.observe(%data):(buffer)\n",
+                    initializers=setup.expected if mode == "reference" else "",
                 )
             )
     Path(destination).write_text("".join(out.lines))

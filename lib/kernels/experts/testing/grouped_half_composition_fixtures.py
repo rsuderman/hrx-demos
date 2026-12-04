@@ -223,6 +223,7 @@ def generate(
     families=None,
     minimum=64,
     balanced_ids=False,
+    device_setup=True,
 ):
     sys.path.insert(0, str(Path(paths["grouped_half_fixtures.py"]).parent))
     import grouped_half_fixtures as shared
@@ -311,7 +312,7 @@ def generate(
             selected_experts = sorted({max(0, min(experts - 1, e)) for e in ids})
             emission = h.Emit()
             emission.lines = []
-            initializers = ""
+            setups = []
             use_half = not raw_control and (
                 not selected or (tokens >= minimum and minimum <= active <= tokens)
             )
@@ -335,15 +336,21 @@ def generate(
                         rows[e, c] = wire
                         values[e, c] = [convert(v) for v in anchor]
                 name = case + ".initialize_" + str(op)
-                baseline.rows_initializer(
+                setup = baseline.rows_initializer(
                     emission,
                     name,
                     rows,
                     n,
                     stride,
                     row_bytes * n if not mx and op == 1 else 0,
+                    destination=(
+                        ("gate", "up", "down")[op]
+                        if mx
+                        else "gate" if op < 2 else "down"
+                    ),
+                    extent=stride * experts,
                 )
-                initializers += f"  func.call @{name}(%{('gate','up','down')[op] if mx else 'gate' if op<2 else 'down'}) : (buffer)\n"
+                setups.append(setup)
                 logical.append(values)
             # The connected GeGLU-to-half oracle uses positive dyadic inputs
             # away from half midpoints. Cancellation/subnormal and negative
@@ -516,6 +523,11 @@ def generate(
                     ):
                         approximate.append(role)
             text.extend(emission.lines)
+            for setup in setups:
+                buffers += setup.buffers
+                inputs.update(setup.inputs)
+            if device_setup:
+                command = "".join(setup.command for setup in setups) + command
             scenario = prep.scenario(
                 case,
                 buffers,
@@ -524,7 +536,12 @@ def generate(
                 command,
                 benchmark=active == tokens,
                 approximate=approximate,
-                initializers=initializers,
+                initializers=(
+                    "" if device_setup else "".join(setup.expected for setup in setups)
+                ),
+                expected_initializers=(
+                    "".join(setup.expected for setup in setups) if device_setup else ""
+                ),
             )
             if compact:
                 marker = (
@@ -584,7 +601,9 @@ def generate(
                 continue
             declarations.add(line)
         lines.append(line)
-    Path(destination).write_text("\n".join(lines) + "\n")
+    Path(destination).write_text(
+        (baseline.rows_kernel() if device_setup else "") + "\n".join(lines) + "\n"
+    )
 
 
 if __name__ == "__main__":

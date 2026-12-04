@@ -108,7 +108,7 @@ def generate(paths, destination):
     original = f32(1.0004) - f32(1.0)
     assert narrowed == 0 and abs(original * 1440) > 0.5
     codec = load(paths["mxfp4_fixtures.py"], "grouped_mx_codec")
-    text = [half_codec(prep, codec)]
+    text = [baseline.rows_kernel(), half_codec(prep, codec)]
     for name, width, columns, experts, fanout, paired, biased in (
         ("mxfp4_gate_up", 2880, 2880, 32, 4, True, True),
         ("mxfp4_down", 2880, 2880, 32, 4, False, True),
@@ -150,7 +150,7 @@ def generate(paths, destination):
             emission = h.Emit()
             emission.lines = []
             logical = []
-            initializers = ""
+            setups = []
             roles = ("weight", "up") if paired and biased else ("weight",)
             for operand in range(2 if paired else 1):
                 role = roles[operand] if biased else "weight"
@@ -176,15 +176,17 @@ def generate(paths, destination):
                         # half-metadata/FMA order; typed host values match exactly.
                         values[expert, channel] = [half(v) for v in anchor]
                 symbol = case + ".load_" + str(operand)
-                baseline.rows_initializer(
+                setup = baseline.rows_initializer(
                     emission,
                     symbol,
                     rows,
                     columns,
                     expert_stride,
                     row_bytes * columns if name == "q4_geglu" and operand else 0,
+                    destination=role,
+                    extent=weight_bytes,
                 )
-                initializers += f"  func.call @{symbol}(%{role}) : (buffer)\n"
+                setups.append(setup)
                 logical.append(values)
             raw_input = [math.nan] * (source_rows * width)
             factors = [math.nan] * (source_rows * 2)
@@ -320,6 +322,10 @@ def generate(paths, destination):
                 + ",".join("view<" + concrete[r] + ">" for r, _ in decl)
                 + ")\n"
             )
+            for setup in setups:
+                buffers += setup.buffers
+                inputs.update(setup.inputs)
+            command = "".join(setup.command for setup in setups) + command
             scenario = prep.scenario(
                 case,
                 buffers,
@@ -328,7 +334,7 @@ def generate(paths, destination):
                 command,
                 benchmark=True,
                 approximate=("product",),
-                initializers=initializers,
+                expected_initializers="".join(setup.expected for setup in setups),
             )
             # Exact positive-zero hole spans supplement approximate math, reusing
             # the scenario's existing retained-tail checks for final tile holes.
@@ -349,7 +355,7 @@ def generate(paths, destination):
                     benchmark=True,
                     approximate=("product",),
                     inactive=tail,
-                    initializers=initializers,
+                    expected_initializers="".join(setup.expected for setup in setups),
                 )
             if groups >= 128:
                 view = f"    %inner_holes = check.tensor.view %product offset({2 * columns * 4}) : tensor<{groups * columns}xf32> -> tensor<{62 * columns}xf32>\n"

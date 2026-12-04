@@ -33,6 +33,7 @@ def generate(paths, destination, family, rows, distribution="spread"):
                 families=(family,),
                 minimum=minimum,
                 balanced_ids=distribution == "spread",
+                device_setup=False,
             )
             text = output.read_text()
             case = f"experts_{label}_c{rows}_{policy}"

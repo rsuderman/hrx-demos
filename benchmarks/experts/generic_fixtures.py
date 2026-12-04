@@ -41,6 +41,7 @@ def generate(paths, destination, family, capacity, distribution, correctness=Fal
                 quantized=arm != "grouped",
                 combine=True,
                 benchmark=True,
+                device_setup=False,
             )
         )
     seen, lines = set(), []

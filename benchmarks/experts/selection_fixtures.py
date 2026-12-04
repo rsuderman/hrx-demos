@@ -50,7 +50,7 @@ for arm in ("raw", "selected"):
             benchmark=True,
             selection_minimum=chosen_minimum,
             allow_half_scale_zero=True,
-            setup_batch_rows=64,
+            device_setup=False,
         )
     )
 seen, lines = set(), []

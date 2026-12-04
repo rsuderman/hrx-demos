@@ -15,7 +15,7 @@ h = generic.load(paths["fixtures.py"], "selected_generic_math")
 baseline = generic.load(paths["baseline_fixtures.py"], "selected_generic_baseline")
 sys.path.insert(0, str(Path(paths["preparation_subjects_fixtures.py"]).parent))
 prep = generic.load(paths["preparation_subjects_fixtures.py"], "selected_generic_prep")
-chunks = []
+chunks = [baseline.rows_kernel()]
 for capacity, minimum, active in [(16, 17, 16), (17, 0, 17), (17, 64, 17)] + [
     (17, 17, n) for n in (-1, 0, 1, 16, 17, 18)
 ]:
