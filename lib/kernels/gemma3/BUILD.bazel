@@ -13,8 +13,6 @@ filegroup(
         "elementwise.loom",
         "embedding.loom",
         "norm.loom",
-        "output_norm_last.loom",
-        "publication.loom",
         "//lib/kernels/attention:core.loom",
         "//lib/kernels/attention:kv_position.loom",
         "//lib/kernels/attention:normalization.loom",
