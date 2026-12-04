@@ -523,6 +523,17 @@ template.def<@llm.projection.matrix_qkv> @llm_projection_matrix_qkv_regular(%cap
 
 func.decl pure @llm.projection.raw_tag(%tag: index) -> (i1)
 
+config.def @llm.platform.projection.donor_q4_plain_m256 = 0 : %enabled: index where [range(%enabled, 0, 1)]
+
+template.decl @llm.platform.projection.donor_q4_plain_enabled() -> (i1)
+
+template.def<@llm.platform.projection.donor_q4_plain_enabled> priority(10) @llm_platform_projection_q4_plain_m256_configured() -> (i1) {
+  %choice = config.get @llm.platform.projection.donor_q4_plain_m256 : index
+  %zero = index.constant 0 : index
+  %enabled = index.cmp ne, %choice, %zero : index
+  template.return %enabled : i1
+}
+
 config.def @llm.platform.projection.donor_q6_m256 = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
 template.decl @llm.platform.projection.donor_q6_enabled() -> (i1)

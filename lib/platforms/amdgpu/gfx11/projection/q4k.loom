@@ -159,15 +159,9 @@ func.def inline @llm.platform.projection.q4_m256_decode(%column: index, %header:
   func.return %values : vector<16xf16>
 }
 
-kernel.def target(@llm.platform.projection.q6_m256.wave32) @llm.platform.q4k_donor_m256_residual(%rows: index, %n: index) {
-  %c1 = index.constant 1 : index
-  %c256 = index.constant 256 : index
-  %cnt = index.constant 256 : index
-  %tn = index.constant 128 : index
-  %row_tiles = index.div %rows, %c256 : index
-  %out_tiles = index.div %n, %tn : index
-  kernel.launch.config workgroups(%out_tiles, %row_tiles, %c1) workgroup_size(%cnt, %c1, %c1) : index
-} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %y: buffer) {
+template.decl @llm.platform.projection.q4_m256_body(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %y: buffer, %accumulate: i1)
+
+template.def<@llm.platform.projection.q4_m256_body> @llm_platform_projection_q4_m256_body(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %y: buffer, %accumulate: i1) {
   %rows = index.assume %rows_arg [range(%rows_arg, 256, 8192), multiple_of(%rows_arg, 256)] : index
   %k = index.assume %k_arg [range(%k_arg, 256, 65536), multiple_of(%k_arg, 256)] : index
   %n = index.assume %n_arg [range(%n_arg, 128, 262144), multiple_of(%n_arg, 128)] : index
@@ -206,7 +200,9 @@ kernel.def target(@llm.platform.projection.q6_m256.wave32) @llm.platform.q4k_don
   %tile_any = kernel.workgroup.reduce<maxnumf> %tile_abs : f32
   %no_scale = scalar.constant 0.0 : f32
   %tile_live = scalar.cmpf one, %tile_any, %no_scale : f32
-  scf.if %tile_live {
+  %true = scalar.constant true : i1
+  %execute = scf.select %accumulate, %tile_live, %true : i1
+  scf.if %execute {
     %x_bytes = index.constant 36864 : offset
     %x_stage = buffer.alloca<workgroup> align(16) %x_bytes : buffer
     %x_stage_view = buffer.view %x_stage[%origin] : buffer -> view<256x72xf16>
@@ -290,7 +286,6 @@ kernel.def target(@llm.platform.projection.q6_m256.wave32) @llm.platform.q4k_don
     %tile_first = index.madd %row_origin, %n, %out_origin : index
     %tile_offset = index.scale %tile_first, %four : index, offset -> offset
     %y_view = buffer.view %y[%tile_offset] : buffer -> view<256x128xf32, %y_layout>
-    %accumulate = scalar.constant true : i1
     %c48 = index.constant 48 : index
     template.apply<@llm.platform.projection.q6_m256_epilogue>(%accumulate, %y_layout, %y_view, %wave_row, %wave_col, %c0, %o0r0c0, %inv0, %zero8) : (i1, encoding<layout>, view<256x128xf32, %y_layout>, index, index, index, vector<8xf32>, vector<8xf32>, vector<8xf32>)
     template.apply<@llm.platform.projection.q6_m256_epilogue>(%accumulate, %y_layout, %y_view, %wave_row, %wave_col, %c16, %o0r0c1, %inv0, %zero8) : (i1, encoding<layout>, view<256x128xf32, %y_layout>, index, index, index, vector<8xf32>, vector<8xf32>, vector<8xf32>)
@@ -309,5 +304,33 @@ kernel.def target(@llm.platform.projection.q6_m256.wave32) @llm.platform.q4k_don
     template.apply<@llm.platform.projection.q6_m256_epilogue>(%accumulate, %y_layout, %y_view, %wave_row3, %wave_col, %c32, %o0r3c2, %inv3, %zero8) : (i1, encoding<layout>, view<256x128xf32, %y_layout>, index, index, index, vector<8xf32>, vector<8xf32>, vector<8xf32>)
     template.apply<@llm.platform.projection.q6_m256_epilogue>(%accumulate, %y_layout, %y_view, %wave_row3, %wave_col, %c48, %o0r3c3, %inv3, %zero8) : (i1, encoding<layout>, view<256x128xf32, %y_layout>, index, index, index, vector<8xf32>, vector<8xf32>, vector<8xf32>)
   }
+  template.return
+}
+
+kernel.def target(@llm.platform.projection.q6_m256.wave32) @llm.platform.q4k_donor_m256(%rows: index, %n: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %cnt = index.constant 256 : index
+  %tn = index.constant 128 : index
+  %row_tiles = index.div %rows, %c256 : index
+  %out_tiles = index.div %n, %tn : index
+  kernel.launch.config workgroups(%out_tiles, %row_tiles, %c1) workgroup_size(%cnt, %c1, %c1) : index
+} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %y: buffer) {
+  %accumulate = scalar.constant false : i1
+  template.apply<@llm.platform.projection.q4_m256_body>(%rows_arg, %k_arg, %n_arg, %x, %scales, %w, %y, %accumulate) : (index, index, index, buffer, buffer, buffer, buffer, i1)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.projection.q6_m256.wave32) @llm.platform.q4k_donor_m256_residual(%rows: index, %n: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %cnt = index.constant 256 : index
+  %tn = index.constant 128 : index
+  %row_tiles = index.div %rows, %c256 : index
+  %out_tiles = index.div %n, %tn : index
+  kernel.launch.config workgroups(%out_tiles, %row_tiles, %c1) workgroup_size(%cnt, %c1, %c1) : index
+} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %y: buffer) {
+  %accumulate = scalar.constant true : i1
+  template.apply<@llm.platform.projection.q4_m256_body>(%rows_arg, %k_arg, %n_arg, %x, %scales, %w, %y, %accumulate) : (index, index, index, buffer, buffer, buffer, buffer, i1)
   kernel.return
 }
