@@ -236,7 +236,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        false,
        {nullptr, false, AttentionGate::kPerHead},
        {WindowPattern::kPeriodic, 4},
-       {2048, 2048, 128, 0, 262144},
+       {2048, 256, 128, 0, 262144, 128, 3072},
        {},
        {RoutingScore::kSigmoid, RoutingDispatch::kCorrectedTop8},
        true,
@@ -562,7 +562,7 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
       "leading_dense_block_count",
       (corrected || corrected4) ? std::nullopt : std::optional<uint64_t>(0),
       false);
-  if (corrected && (e.shared_expert_count != 1 || e.leading_dense_layers != 1))
+  if (corrected && e.shared_expert_count != 1)
     l.Fail("unsupported corrected sigmoid shared/dense structure");
   if (e.experts_per_token > e.expert_count ||
       e.leading_dense_layers >= m.layers.size() ||

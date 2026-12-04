@@ -7,6 +7,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "layer.loom",
     "ffn.loom",
+    "routed_ffn.loom",
     "dense_ffn.loom",
     "attention_workspace.loom",
     "attention.loom",

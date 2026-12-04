@@ -13,7 +13,9 @@ namespace hrx::loomify_gguf::testing::qwen3moe {
 // Header facts only. Synthetic layer parity deliberately exercises independent
 // V/down tags; actual checkpoint layer assignments are checked from its header.
 inline model::GgufCatalog Catalog(uint32_t layers = 2, bool q8_backbone = false,
-                                  uint64_t dense_width = 5472) {
+                                  uint64_t dense_width = 5472,
+                                  uint64_t experts = 128, uint64_t fanout = 8,
+                                  uint64_t expert_width = 768) {
   model::GgufCatalog c;
   c.architecture = "qwen3moe";
   c.name = "Qwen3MoE header fixture";
@@ -26,9 +28,9 @@ inline model::GgufCatalog Catalog(uint32_t layers = 2, bool q8_backbone = false,
            {"attention.head_count_kv", 4},
            {"attention.key_length", 128},
            {"attention.value_length", 128},
-           {"expert_count", 128},
-           {"expert_used_count", 8},
-           {"expert_feed_forward_length", 768}})
+           {"expert_count", experts},
+           {"expert_used_count", fanout},
+           {"expert_feed_forward_length", expert_width}})
     c.metadata.push_back({std::string("qwen3moe.") + key, 4, value});
   c.metadata.push_back({"qwen3moe.rope.freq_base", 6, 1e7});
   c.metadata.push_back({"qwen3moe.attention.layer_norm_rms_epsilon", 6, 1e-6});
@@ -68,11 +70,11 @@ inline model::GgufCatalog Catalog(uint32_t layers = 2, bool q8_backbone = false,
     tensor(p + "attn_k.weight", matrix, 2048, 512);
     tensor(p + "attn_v.weight", q8_backbone ? 8 : varied, 2048, 512);
     tensor(p + "attn_output.weight", matrix, 4096, 2048);
-    tensor(p + "ffn_gate_inp.weight", 0, 2048, 128);
-    tensor(p + "ffn_gate_exps.weight", 12, 2048, 768, 128);
-    tensor(p + "ffn_up_exps.weight", 12, 2048, 768, 128);
-    tensor(p + "ffn_down_exps.weight", q8_backbone ? 12 : varied, 768, 2048,
-           128);
+    tensor(p + "ffn_gate_inp.weight", 0, 2048, experts);
+    tensor(p + "ffn_gate_exps.weight", 12, 2048, expert_width, experts);
+    tensor(p + "ffn_up_exps.weight", 12, 2048, expert_width, experts);
+    tensor(p + "ffn_down_exps.weight", q8_backbone ? 12 : varied, expert_width,
+           2048, experts);
   }
   return c;
 }

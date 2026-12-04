@@ -1,5 +1,16 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+
+config.decl @loomify.model.rms_epsilon : f32
+
+config.decl @loomify.model.hidden_size : index
+
+config.decl @loomify.model.expert_width : index
+
+config.decl @loomify.model.expert_count : index
+
+config.decl @loomify.model.experts_per_token : index
+
 func.decl pure @loomify.config.layer_experts(%layer: index) -> (index, index, index, index, index, index)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
@@ -9,10 +20,10 @@ kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg
 template.decl @llm.ffn.direct_routed(%rows: index, %D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %router: view<[%X]x[%D]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
 
 command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
-  %D = index.constant 2304 : index
-  %F = index.constant 896 : index
-  %X = index.constant 64 : index
-  %T = index.constant 8 : index
+  %D = config.get @loomify.model.hidden_size : index
+  %F = config.get @loomify.model.expert_width : index
+  %X = config.get @loomify.model.expert_count : index
+  %T = config.get @loomify.model.experts_per_token : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   %word = index.constant 4 : offset
   %elements = index.mul %rows, %D : index

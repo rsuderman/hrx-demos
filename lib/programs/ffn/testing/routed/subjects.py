@@ -35,6 +35,10 @@ def main():
     elif stage == "router":
         h.CAPACITIES = (c,)
         h.emit_router(out, subject=True)
+        if c == 17:
+            for experts, fanout in ((64, 4), (128, 6)):
+                out.experts, out.fanout = experts, fanout
+                h.emit_router(out, experts, subject=True)
     else:
         raise ValueError(stage)
     Path(destination).write_text("".join(out.lines))

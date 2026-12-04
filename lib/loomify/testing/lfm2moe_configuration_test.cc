@@ -149,6 +149,10 @@ TEST(Lfm2MoeConfiguration, AcceptsAlternateLeadingDenseCount) {
   EXPECT_TRUE(expert_gate);
   testing::CheckPlatformMaterialization(testing::Lfm2MoeCatalog(1));
 }
+TEST(Lfm2MoeConfiguration, MaterializesAlternateExpertCountAndFanout) {
+  testing::CheckPlatformMaterialization(
+      testing::Lfm2MoeCatalog(1, 128, 6, 1280));
+}
 TEST(Lfm2MoeConfiguration, MaterializesWithoutLeadingDenseLayers) {
   testing::CheckPlatformMaterialization(testing::Lfm2MoeCatalog(0));
 }
@@ -241,7 +245,7 @@ TEST(Lfm2MoeFacts, ConfigurationRejectsCorruptBindingsTransactionally) {
     if (kind == "leading")
       m.routed_experts->leading_dense_layers = 1;
     if (kind == "profile")
-      m.routed_experts->experts_per_token = 8;
+      m.routed_experts->experts_per_token = 5;
     if (kind == "dense_expert")
       m.layers[0].tensors.push_back(
           *std::find_if(b.begin(), b.end(), [](const auto &t) {

@@ -214,57 +214,46 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
       spec.routing.dispatch == model::RoutingDispatch::kCorrectedTop8;
   const bool corrected4 =
       spec.routing.dispatch == model::RoutingDispatch::kCorrectedTop4;
+  const bool selected_profile = E >= 2048 && E <= 3072 && E % 256 == 0 &&
+                                F >= 512 && F <= 1536 && F % 128 == 0 &&
+                                X >= 64 && X <= 256 && X % 64 == 0 && T >= 4 &&
+                                T <= 8 && T % 2 == 0;
+  const bool yarn = m.rope.scaling_kind == "yarn" && m.rope.original_context;
   bool supported = false;
   switch (spec.routing.dispatch) {
   case model::RoutingDispatch::kRmsRouted:
-    // llm.ffn.rms_routed retains its exact router view and F/X/T operands.
-    supported = E == 2048 && F == 768 && X == 128 && T == 8;
+  case model::RoutingDispatch::kEncoded:
+    supported = selected_profile;
     break;
   case model::RoutingDispatch::kDirect:
-    // The authored direct_routed sequence retains these router and expert
-    // views.
-    supported = E == 2304 && F == 896 && X == 64 && T == 8 &&
-                m.rope.scaling_kind == "yarn" && m.rope.original_context;
+    supported = selected_profile && yarn;
     break;
   case model::RoutingDispatch::kCorrectedTop8:
-    // sigmoid_top8 plus the always-on shared branch has these operand views.
-    supported = E == 2048 && F == 512 && X == 256 && T == 8 &&
-                m.layers.size() >= 2 && m.rope.width == 64 &&
-                m.rope.scaling_kind == "yarn" && m.rope.original_context &&
-                e.shared_feed_forward_width == 512 &&
-                e.leading_dense_layers == 1;
+    supported = selected_profile && m.rope.width == 64 && yarn;
     break;
   case model::RoutingDispatch::kCorrectedTop4:
-    // The retained sigmoid_top4 corrected router and rank-three expert views.
-    supported = E == 2048 && F == 1536 && X == 64 && T == 4 &&
-                e.leading_dense_layers < m.layers.size();
-    break;
-  case model::RoutingDispatch::kEncoded:
-    // sigmoid_top6_encoded fixes the router; selected_profile bounds F.
-    supported = E == 2048 && X == 256 && T == 6 && F >= 512 && F <= 1536 &&
-                F % 128 == 0;
+    // The shortconv3 provider retains a fixed hidden width.
+    supported = selected_profile && E == 2048;
     break;
   case model::RoutingDispatch::kMxfp4:
-    // grouped_half.mxfp4_experts_selected has these physical operand views.
     supported = E == 2880 && F == 2880 && X == 32 && T == 4;
     break;
   default:
     break;
   }
-  if (!supported || !X || !T || T > X ||
-      (spec.shared_experts
-           ? ((!corrected &&
-               (!e.shared_expert_count ||
-                e.shared_feed_forward_width % e.shared_expert_count)) ||
-              !e.shared_feed_forward_width ||
-              e.shared_feed_forward_width > 32768 ||
-              e.shared_feed_forward_width % 256 || !e.leading_dense_layers ||
-              e.leading_dense_layers >= m.layers.size())
-           : ((!corrected4 && e.shared_expert_count) ||
-              e.shared_feed_forward_width ||
-              (spec.routing.dispatch !=
-                   model::RoutingDispatch::kCorrectedTop4 &&
-               e.leading_dense_layers))))
+  if (!supported || e.leading_dense_layers >= m.layers.size() ||
+      (spec.shared_experts ? ((!corrected && (!e.shared_expert_count ||
+                                              e.shared_feed_forward_width %
+                                                  e.shared_expert_count)) ||
+                              !e.shared_feed_forward_width ||
+                              e.shared_feed_forward_width > 32768 ||
+                              e.shared_feed_forward_width % 256 ||
+                              (!corrected && !e.leading_dense_layers))
+                           : ((!corrected4 && e.shared_expert_count) ||
+                              e.shared_feed_forward_width ||
+                              (spec.routing.dispatch !=
+                                   model::RoutingDispatch::kCorrectedTop4 &&
+                               e.leading_dense_layers))))
     return Fail(error, "unsupported selected routing operation geometry");
   return true;
 }
@@ -302,12 +291,12 @@ bool BindDecoderExpertLayer(Producer &p, const model::LayerDescriptor &l,
       return true;
     }
     if (corrected) {
-      if (l.feed_forward_width != 8192 ||
+      if (l.feed_forward_width < 256 || l.feed_forward_width > 32768 ||
+          l.feed_forward_width % 256 ||
           !BindCanonicalFfnProjections(p, l, E, dense))
         return false;
-      dense.back().erase(dense.back().begin());
       experts.push_back(std::vector<uint64_t>(6, 0));
-      shared.push_back(std::vector<uint64_t>(6, 0));
+      shared.push_back(std::vector<uint64_t>(7, 0));
       return true;
     }
     return l.feed_forward_width && l.feed_forward_width <= 32768 &&
@@ -356,8 +345,8 @@ bool BindDecoderExpertLayer(Producer &p, const model::LayerDescriptor &l,
     if (!BindCanonicalSharedFfn(p, l, E, e.shared_feed_forward_width, &values))
       return false;
     if (corrected) {
-      AppendFfnFormatsRow(shared, values);
-      dense.push_back(std::vector<uint64_t>(6, 0));
+      AppendFfnRow(shared, values);
+      dense.push_back(std::vector<uint64_t>(7, 0));
     } else
       AppendFfnRow(shared, values);
     p.Projection(r, E, X);
@@ -906,7 +895,7 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   if (partial) {
     const bool local = i % spec.window.period != 0;
     if (!l.query_heads || l.query_heads > spec.geometry.query_heads_limit ||
-        l.query_heads % KH || l.query_heads * H > 32768 || F != 8192 ||
+        l.query_heads % KH || l.query_heads * H > 32768 ||
         l.rope_width != (local ? 128u : 64u) ||
         (local ? (!l.attention_window ||
                   l.attention_window != m.layers[1].attention_window)

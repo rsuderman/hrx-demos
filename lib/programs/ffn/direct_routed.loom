@@ -15,7 +15,7 @@ kernel.decl @llm.routing.weighted_topk_residual(%tokens: index, %width: index, %
 
 kernel.decl @llm.routing.weighted_topk_seeded(%tokens: index, %width: index, %top: index) launch(%tokens_arg: index, %width_arg: index, %top_arg: index, %count: buffer, %ys: buffer, %wts: buffer, %y: buffer, %seed: buffer)
 
-kernel.decl @llm.routing.softmax_top8(%tokens: index, %experts: index, %width: index) launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer)
+kernel.decl @llm.routing.softmax_topk(%tokens: index, %experts: index, %width: index, %topk: index) launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer)
 
 kernel.decl @llm.experts.indexed_swiglu_w2_small(%gate_tag$81: index, %up_tag$82: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%gate_tag$90: index, %up_tag$91: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
 
@@ -222,13 +222,6 @@ template.def<@llm.experts.indexed_swiglu_small> @llm_experts_indexed_swiglu_smal
   template.return
 }
 
-// Routing keeps top8; selected packets may use the supported even fanouts.
-template.decl @llm.experts.routed_profile(%D: index, %F: index, %X: index, %T: index)
-
-template.def<@llm.experts.routed_profile> @llm_experts_routed_profile(%D: index, %F: index, %X: index, %T: index) where [range(%D, 2048, 3072), multiple_of(%D, 256), range(%F, 512, 1536), multiple_of(%F, 128), range(%X, 64, 256), multiple_of(%X, 64), eq(%T, 8)] {
-  template.return
-}
-
 template.decl @llm.experts.selected_profile(%D: index, %F: index, %X: index, %T: index)
 
 template.def<@llm.experts.selected_profile> @llm_experts_selected_profile(%D: index, %F: index, %X: index, %T: index) where [range(%D, 2048, 3072), multiple_of(%D, 256), range(%F, 512, 1536), multiple_of(%F, 128), range(%X, 64, 256), multiple_of(%X, 64), range(%T, 4, 8), multiple_of(%T, 2)] {
@@ -254,12 +247,13 @@ template.def<@llm.ffn.direct_routed_residual> @llm_ffn_direct_routed_residual(%C
 }
 
 template.def<@llm.ffn.direct_routed_body> @llm_ffn_direct_routed_body(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %router: view<[%X]x[%D]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>, %output: buffer, %post_add: i1) where [range(%C, 1, 512)] {
-  template.apply<@llm.experts.routed_profile>(%D, %F, %X, %T) : (index, index, index, index)
-  %id_stride = index.constant 32 : offset
+  template.apply<@llm.experts.selected_profile>(%D, %F, %X, %T) : (index, index, index, index)
+  %id_word = index.constant 4 : offset
+  %id_stride = index.scale %T, %id_word : index, offset -> offset
   %id_bytes = index.scale %C, %id_stride : index, offset -> offset
   %ids = buffer.alloca<global> align(256) %id_bytes : buffer
   %weights = buffer.alloca<global> align(256) %id_bytes : buffer
-  kernel.launch @llm.routing.softmax_top8[%C, %X, %D](%C, %X, %D, %input, %router, %count, %ids, %weights) : [index, index, index](index, index, index, buffer, view<[%X]x[%D]xf32>, buffer, buffer, buffer)
+  kernel.launch @llm.routing.softmax_topk[%C, %X, %D, %T](%C, %X, %D, %T, %input, %router, %count, %ids, %weights) : [index, index, index, index](index, index, index, index, buffer, view<[%X]x[%D]xf32>, buffer, buffer, buffer)
   %seeded = scalar.constant false : i1
   template.apply<@llm.ffn.selected_experts_body>(%C, %D, %F, %X, %T, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %count, %input, %ids, %weights, %gate, %up, %down, %output, %seeded, %post_add, %output) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>, buffer, i1, i1, buffer)
   template.return

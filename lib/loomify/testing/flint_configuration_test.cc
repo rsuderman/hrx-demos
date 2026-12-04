@@ -201,7 +201,7 @@ TEST(FlintConfiguration,
         b.tensor.normalized_extents[0] = 512;
     }
     if (change == 5)
-      m.routed_experts->experts_per_token = 8;
+      m.routed_experts->experts_per_token = 5;
     ConfigurationFacts f;
     f.source = "preserved";
     EXPECT_FALSE(DeriveConfiguration(m, "weights.gguf", {8, 128}, &f, &error))

@@ -5,17 +5,14 @@ kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%row
 
 template.decl @llm.ffn.direct_routed_residual(%rows: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %router: view<[%X]x[%D]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>, %output: buffer)
 
-template.decl @llm.ffn.rms_routed(%rows: index, %hidden: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %router: view<128x2048xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>)
+template.decl @llm.ffn.rms_routed(%rows: index, %hidden: index, %F: index, %X: index, %T: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %router: view<[%X]x[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>)
 
-template.def<@llm.ffn.rms_routed> @llm_ffn_rms_routed(%rows: index, %hidden: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %router: view<128x2048xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>) where [range(%rows, 1, 512), eq(%hidden, 2048)] {
+template.def<@llm.ffn.rms_routed> @llm_ffn_rms_routed(%rows: index, %hidden: index, %F: index, %X: index, %T: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %router: view<[%X]x[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>) where [range(%rows, 1, 512)] {
   %word = index.constant 4 : offset
   %elements = index.mul %rows, %hidden : index
   %bytes = index.scale %elements, %word : index, offset -> offset
   %normalized = buffer.alloca<global> align(256) %bytes : buffer
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normalized) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
-  %F = index.constant 768 : index
-  %X = index.constant 128 : index
-  %T = index.constant 8 : index
-  template.apply<@llm.ffn.direct_routed_residual>(%rows, %hidden, %F, %X, %T, %gt, %ut, %dt, %gb, %ub, %db, %count, %normalized, %router, %gate, %up, %down, %residual) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<128x2048xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+  template.apply<@llm.ffn.direct_routed_residual>(%rows, %hidden, %F, %X, %T, %gt, %ut, %dt, %gb, %ub, %db, %count, %normalized, %router, %gate, %up, %down, %residual) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%X]x[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
   template.return
 }

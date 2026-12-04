@@ -71,7 +71,7 @@ void CheckPublicEpoch(loomc_context_t *context, loomc_workspace_t *workspace,
             "kernel.launch @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk[") !=
             std::string::npos,
         std::string(epoch_root) == "generated.lfm2moe_epoch");
-    EXPECT_NE(text.find("kernel.launch @llm.routing.sigmoid_bias_top4_kernel["),
+    EXPECT_NE(text.find("kernel.launch @llm.routing.sigmoid_topk["),
               std::string::npos);
     EXPECT_NE(text.find("kernel.launch @loomify_publish_epoch_id"),
               std::string::npos);

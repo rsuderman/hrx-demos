@@ -2,6 +2,10 @@ func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+config.decl @loomify.model.expert_count : index
+
+config.decl @loomify.model.experts_per_token : index
+
 template.decl @llm.ffn.direct_routed(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %router: view<[%X]x[%D]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>, %output: buffer)
 
 template.decl @llm.ffn.matrix_swiglu_products(%rows: index, %hidden: index, %ffn: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %normal: buffer, %gate_weight: view<[%gb]xi8>, %up_weight: view<[%ub]xi8>, %down_weight: view<[%db]xi8>, %down: buffer)
@@ -30,14 +34,14 @@ kernel.decl @loomify.qwen35moe.combine(%rows: index) launch(%count: buffer, %log
 command.def @loomify.qwen.ffn_continuation(%rows: index, %schedule: index, %layer: index, %verification: index, %spans: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%schedule, 1, 512), range(%layer, 0, 63), eq(%verification, 0), range(%spans, 0, 64)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %ffn = config.get @qwen.model.ffn_size : index
-  %experts = index.constant 256 : index
-  %top = index.constant 8 : index
+  %experts = config.get @loomify.model.expert_count : index
+  %top = config.get @loomify.model.experts_per_token : index
   %one = index.constant 1 : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_experts(%layer) : (index) -> (index, index, index, index, index, index)
   %sgt, %sut, %sdt, %sgb, %sub, %sdb = func.call pure @loomify.config.layer_shared_ffn(%layer) : (index) -> (index, index, index, index, index, index)
   %gamma = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden]xf32>
-  %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<256x[%hidden]xf32>
+  %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<[%experts]x[%hidden]xf32>
   %gate = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<[%gb]xi8>
   %up = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<[%ub]xi8>
   %down = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%db]xi8>
@@ -57,7 +61,7 @@ command.def @loomify.qwen.ffn_continuation(%rows: index, %schedule: index, %laye
   %shared = buffer.alloca<global> align(256) %shared_bytes : buffer
   %logits = buffer.alloca<global> align(256) %logit_bytes : buffer
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
-  template.apply<@llm.ffn.direct_routed>(%rows, %hidden, %ffn, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %router, %gate, %up, %down, %routed) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<256x[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+  template.apply<@llm.ffn.direct_routed>(%rows, %hidden, %ffn, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %router, %gate, %up, %down, %routed) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%experts]x[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
   template.apply<@llm.ffn.matrix_swiglu_products>(%rows, %hidden, %ffn, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %shared_gate, %shared_up, %shared_down, %shared) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
   template.apply<@llm.projection.f32_rows>(%rows, %hidden, %one, %count, %normal, %shared_router, %logits) : (index, index, index, buffer, buffer, view<1x[%hidden]xf32>, buffer)
   kernel.launch @loomify.qwen35moe.combine[%rows](%count, %logits, %shared, %routed) : [index](buffer, buffer, buffer, buffer)

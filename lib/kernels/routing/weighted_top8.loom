@@ -19,10 +19,10 @@ func.def public inline @llm.routing.weighted_topk_body(%tokens_arg: index, %widt
   %c256 = index.constant 256 : index
   %boff = index.mul %blk_id, %c256 : index
   %c_raw = index.add %thread_id, %boff : index
-  %cH = index.assume %width_arg [range(%width_arg, 2048, 3072), multiple_of(%width_arg, 64)] : index
+  %cH = index.assume %width_arg [range(%width_arg, 512, 8192), multiple_of(%width_arg, 64)] : index
   %in = index.cmp ult, %c_raw, %cH : index
   scf.if %in {
-    %ch = index.assume %c_raw [range(%c_raw, 0, 3071), lt(%c_raw, %cH)] : index
+    %ch = index.assume %c_raw [range(%c_raw, 0, 8191), lt(%c_raw, %cH)] : index
     %zero = index.constant 0 : offset
     %zero_f = scalar.constant 0.0 : f32
     %ys_view = buffer.view %ys[%zero] : buffer -> view<[%tokens]x[%top]x[%cH]xf32>

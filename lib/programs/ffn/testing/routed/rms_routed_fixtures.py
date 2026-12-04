@@ -85,10 +85,10 @@ def generate(helpers, capacity, down_tag):
     helpers.emit_weight_initializer(out, "rms_up", 12, 2048, 768, up=True)
     helpers.emit_weight_initializer(out, "rms_down", down_tag, 768, 2048)
     out.add(
-        "template.decl @llm.ffn.rms_routed(%C:index,%E:index,%epsilon:f32,"
+        "template.decl @llm.ffn.rms_routed(%C:index,%E:index,%F:index,%X:index,%T:index,%epsilon:f32,"
         "%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,"
         "%residual:buffer,%count:buffer,%gamma:view<[%E]xf32>,"
-        "%router:view<128x2048xf32>,%gate:view<[%GB]xi8>,"
+        "%router:view<[%X]x[%E]xf32>,%gate:view<[%GB]xi8>,"
         "%up:view<[%UB]xi8>,%down:view<[%DB]xi8>)"
     )
     gb, db = helpers.weight_bytes(12), helpers.weight_bytes(down_tag)
@@ -128,7 +128,7 @@ def generate(helpers, capacity, down_tag):
   %gate_view = buffer.view %gate[%origin] : buffer -> view<[%GB]xi8>
   %up_view = buffer.view %up[%origin] : buffer -> view<[%GB]xi8>
   %down_view = buffer.view %down[%origin] : buffer -> view<[%DB]xi8>
-  template.apply<@llm.ffn.rms_routed>(%C,%E,%epsilon,%q4,%q4,%dt,%GB,%GB,%DB,%residual,%count,%gamma_view,%router_view,%gate_view,%up_view,%down_view) : (index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%E]xf32>,view<128x2048xf32>,view<[%GB]xi8>,view<[%GB]xi8>,view<[%DB]xi8>)""",
+  template.apply<@llm.ffn.rms_routed>(%C,%E,%profile_F,%profile_X,%profile_T,%epsilon,%q4,%q4,%dt,%GB,%GB,%DB,%residual,%count,%gamma_view,%router_view,%gate_view,%up_view,%down_view) : (index,index,index,index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%E]xf32>,view<128x2048xf32>,view<[%GB]xi8>,view<[%GB]xi8>,view<[%DB]xi8>)""",
         )
         out.func(name + ".expected", args)
         out.view("residual", capacity * 2048)

@@ -130,7 +130,7 @@ TEST(LagunaConfiguration, UnusedResolvedAnnotationsDoNotRestrictSelectedMath) {
 }
 TEST(LagunaConfiguration, MaterializesAlternateAttentionGeometryAndFormats) {
   testing::CheckPlatformMaterialization(
-      testing::laguna::Catalog(5, 40, 56, 384, true));
+      testing::laguna::Catalog(5, 40, 56, 384, true, 2, 4096, 768));
 }
 TEST(LagunaConfiguration, RejectsMalformedFactsTransactionally) {
   const auto c = testing::laguna::Catalog();
@@ -182,7 +182,7 @@ TEST(LagunaConfiguration, RejectsMalformedFactsTransactionally) {
       m.routed_experts->shared_feed_forward_width = 1024;
       break;
     case 13:
-      m.routed_experts->experts_per_token = 6;
+      m.routed_experts->experts_per_token = 5;
       break;
     case 14:
       Binding(m, "expert_gate").tensor.rank = 2;

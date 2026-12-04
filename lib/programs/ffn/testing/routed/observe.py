@@ -17,7 +17,7 @@ def replace_once(source, before, after):
 
 
 router = Path(sys.argv[1]).read_text()
-router = replace_once(router, "@llm.routing.softmax_top8(", "@routed.observe_route(")
+router = replace_once(router, "@llm.routing.softmax_topk(", "@routed.observe_route(")
 router = replace_once(
     router,
     "%ids: buffer, %wts: buffer) {",

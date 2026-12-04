@@ -8,11 +8,11 @@
 #include <utility>
 #include <vector>
 namespace hrx::loomify_gguf::testing::laguna {
-inline model::GgufCatalog Catalog(uint32_t layers = 5,
-                                  uint32_t global_heads = 48,
-                                  uint32_t local_heads = 64,
-                                  uint32_t window = 512,
-                                  bool alternate_formats = false) {
+inline model::GgufCatalog
+Catalog(uint32_t layers = 5, uint32_t global_heads = 48,
+        uint32_t local_heads = 64, uint32_t window = 512,
+        bool alternate_formats = false, uint32_t leading = 1,
+        uint32_t dense_width = 8192, uint32_t shared_width = 512) {
   model::GgufCatalog c;
   c.architecture = "laguna";
   c.name = "Laguna header fixture";
@@ -20,16 +20,16 @@ inline model::GgufCatalog Catalog(uint32_t layers = 5,
            {"block_count", layers},
            {"context_length", 262144},
            {"embedding_length", 2048},
-           {"feed_forward_length", 8192},
+           {"feed_forward_length", dense_width},
            {"attention.head_count_kv", 8},
            {"attention.key_length", 128},
            {"attention.value_length", 128},
            {"expert_count", 256},
            {"expert_used_count", 8},
            {"expert_feed_forward_length", 512},
-           {"expert_shared_feed_forward_length", 512},
+           {"expert_shared_feed_forward_length", shared_width},
            {"expert_gating_func", 2},
-           {"leading_dense_block_count", 1},
+           {"leading_dense_block_count", leading},
            {"attention.sliding_window", window},
            {"rope.dimension_count", 64},
            {"rope.dimension_count_swa", 128},
@@ -121,10 +121,11 @@ inline model::GgufCatalog Catalog(uint32_t layers = 5,
     tensor(p + "attn_v.weight", 8, 2048, 1024);
     tensor(p + "attn_output.weight", alternate_formats ? 8 : 14, q, 2048);
     tensor(p + "attn_gate.weight", alternate_formats ? 6 : 8, 2048, qh);
-    if (!i) {
-      tensor(p + "ffn_gate.weight", alternate_formats ? 8 : 12, 2048, 8192);
-      tensor(p + "ffn_up.weight", 12, 2048, 8192);
-      tensor(p + "ffn_down.weight", 12, 8192, 2048);
+    if (i < leading) {
+      tensor(p + "ffn_gate.weight", alternate_formats ? 8 : 12, 2048,
+             dense_width);
+      tensor(p + "ffn_up.weight", 12, 2048, dense_width);
+      tensor(p + "ffn_down.weight", 12, dense_width, 2048);
       continue;
     }
     tensor(p + "ffn_gate_inp.weight", 0, 2048, 256);
@@ -133,9 +134,10 @@ inline model::GgufCatalog Catalog(uint32_t layers = 5,
            256);
     tensor(p + "ffn_up_exps.weight", 12, 2048, 512, 256);
     tensor(p + "ffn_down_exps.weight", 12, 512, 2048, 256);
-    tensor(p + "ffn_gate_shexp.weight", alternate_formats ? 12 : 8, 2048, 512);
-    tensor(p + "ffn_up_shexp.weight", 8, 2048, 512);
-    tensor(p + "ffn_down_shexp.weight", 8, 512, 2048);
+    tensor(p + "ffn_gate_shexp.weight", alternate_formats ? 12 : 8, 2048,
+           shared_width);
+    tensor(p + "ffn_up_shexp.weight", 8, 2048, shared_width);
+    tensor(p + "ffn_down_shexp.weight", 8, shared_width, 2048);
   }
   return c;
 }

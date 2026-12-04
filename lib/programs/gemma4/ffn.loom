@@ -38,7 +38,7 @@ kernel.decl @gemma4_moe_inputs(%C: index) launch(%C0: index, %epsilon: f32, %cou
 
 kernel.decl @gemma4_moe_wscale(%C: index) launch(%C0: index, %count: buffer, %ids: buffer, %weights: buffer, %scales: buffer)
 
-kernel.decl @llm.routing.softmax_top8(%C: index, %X: index, %E: index) launch(%C0: index, %X0: index, %E0: index, %input: buffer, %router: buffer, %count: buffer, %ids: buffer, %weights: buffer)
+kernel.decl @llm.routing.softmax_topk(%C: index, %X: index, %E: index, %topk: index) launch(%C0: index, %X0: index, %E0: index, %topk_arg: index, %input: buffer, %router: buffer, %count: buffer, %ids: buffer, %weights: buffer)
 
 kernel.decl @llm.routing.weighted_topk(%C: index, %E: index, %T: index) launch(%C0: index, %E0: index, %T0: index, %count: buffer, %ys: buffer, %weights: buffer, %output: buffer)
 
@@ -134,7 +134,7 @@ command.def @loomify.gemma4.ffn_prepared(%layer: index, %C: index, %scaled: i1) 
     %dng = command.parameter %parameters, "blk.{}.post_ffw_norm_1.weight"[%layer] : view<[%E]xf32>
     %mng = command.parameter %parameters, "blk.{}.post_ffw_norm_2.weight"[%layer] : view<[%E]xf32>
     kernel.launch @gemma4_moe_inputs[%C](%C, %epsilon, %count, %residual, %epre, %rscale, %h2, %hr) : [index](index, f32, buffer, buffer, view<[%E]xf32>, view<[%E]xf32>, buffer, buffer)
-    kernel.launch @llm.routing.softmax_top8[%C, %X, %E](%C, %X, %E, %hr, %router, %count, %ids, %wts) : [index, index, index](index, index, index, buffer, view<128x[%E]xf32>, buffer, buffer, buffer)
+    kernel.launch @llm.routing.softmax_topk[%C, %X, %E, %T](%C, %X, %E, %T, %hr, %router, %count, %ids, %wts) : [index, index, index, index](index, index, index, index, buffer, view<128x[%E]xf32>, buffer, buffer, buffer)
     kernel.launch @gemma4_moe_wscale[%C](%C, %count, %ids, %wts, %escale) : [index](index, buffer, buffer, buffer, view<128xf32>)
     %control_origin = index.constant 0 : offset
     %count_view = buffer.view %count[%control_origin] : buffer -> view<3xi32>

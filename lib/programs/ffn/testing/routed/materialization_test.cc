@@ -237,9 +237,11 @@ std::vector<Case> BytecodeCases() {
       RoutedCase("profile_expert_count_unaligned", 1, 2048, 512, 96, 8);
   expert_count_unaligned.expected = false;
   cases.push_back(expert_count_unaligned);
-  auto routed_top6 = RoutedCase("routed_rejects_top6", 1, 2048, 512, 64, 6);
-  routed_top6.expected = false;
-  cases.push_back(routed_top6);
+  cases.push_back(RoutedCase("routed_top4", 17, 2048, 512, 64, 4));
+  cases.push_back(RoutedCase("routed_top6", 17, 2048, 512, 128, 6));
+  auto routed_top5 = RoutedCase("routed_rejects_top5", 17, 2048, 512, 64, 5);
+  routed_top5.expected = false;
+  cases.push_back(routed_top5);
   auto selected_top5 = RoutedCase("selected_rejects_top5", 1, 2048, 512, 64, 5);
   selected_top5.selected = true;
   selected_top5.expected = false;

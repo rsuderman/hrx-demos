@@ -13,13 +13,14 @@ func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %co
 
 target.decl @llm.platform.experts.wave32
 
-kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%tokens: index, %experts: index, %width: index) {
+kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_topk(%tokens: index, %experts: index, %width: index, %topk: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
-} launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer) {
+} launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer) {
   %width = index.assume %width_arg [range(%width_arg, 2048, 3072), multiple_of(%width_arg, 256)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %topk = index.assume %topk_arg [range(%topk_arg, 4, 8), multiple_of(%topk_arg, 2)] : index
   %token_id = kernel.workgroup.id<x> : index
   %token = index.assume %token_id [lt(%token_id, %tokens)] : index
   %multiplier = index.constant 1 : index
@@ -62,13 +63,12 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%token
     %lden = kernel.workgroup.reduce<addf> %lex_in : f32
     %prob = scalar.divf %lex_in, %lden : f32
     %score0 = scf.select %in_range, %prob, %removed : f32
-    %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]x8xi32>
-    %wts_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x8xf32>
+    %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]x[%topk]xi32>
+    %wts_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x[%topk]xf32>
     %t32 = index.cast %tb : index to i32
     %big_id = scalar.constant 1000000 : i32
-    %cKU = index.constant 8 : index
     %minus1 = scalar.constant -1 : i32
-    %rest, %total, %my_w, %my_k = scf.for %round = [%c0 to %cKU step %c1](%sc = %score0 : f32, %sum = %zero_f : f32, %mw = %zero_f : f32, %mk = %minus1 : i32) -> (f32, f32, f32, i32) {
+    %rest, %total, %my_w, %my_k = scf.for %round = [%c0 to %topk step %c1](%sc = %score0 : f32, %sum = %zero_f : f32, %mw = %zero_f : f32, %mk = %minus1 : i32) -> (f32, f32, f32, i32) {
       %best = kernel.workgroup.reduce<maxnumf> %sc : f32
       %is_best = scalar.cmpf oeq, %sc, %best : f32
       %cand = scf.select %is_best, %t32, %big_id : i32
@@ -76,7 +76,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%token
       %won = scalar.cmpi eq, %winner, %t32 : i32
       %br = index.assume %round [range(%round, 0, 7)] : index
       scf.if %won {
-        view.store %t32, %ids_view[%token, %br] : i32, view<[%tokens]x8xi32>
+        view.store %t32, %ids_view[%token, %br] : i32, view<[%tokens]x[%topk]xi32>
       }
       %mine = scf.select %won, %prob, %zero_f : f32
       %wp = kernel.workgroup.reduce<addf> %mine : f32
@@ -96,20 +96,19 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top8(%token
       %kb = scalar.assume %my_k [range(%my_k, 0, 7)] : i32
       %bk = index.cast %kb : i32 to index
       %wn = func.call @llm.routing.normalize_selected(%my_w, %total) : (f32, f32) -> (f32)
-      view.store %wn, %wts_view[%token, %bk] : f32, view<[%tokens]x8xf32>
+      view.store %wn, %wts_view[%token, %bk] : f32, view<[%tokens]x[%topk]xf32>
     }
   } else {
     %tid_inactive = kernel.workitem.id<x> : index
-    %eight_inactive = index.constant 8 : index
-    %writer_inactive = index.cmp ult, %tid_inactive, %eight_inactive : index
+    %writer_inactive = index.cmp ult, %tid_inactive, %topk : index
     scf.if %writer_inactive {
       %origin_inactive = index.constant 0 : offset
-      %id_inactive = buffer.view %ids[%origin_inactive] : buffer -> view<[%tokens]x8xi32>
-      %wt_inactive = buffer.view %wts[%origin_inactive] : buffer -> view<[%tokens]x8xf32>
+      %id_inactive = buffer.view %ids[%origin_inactive] : buffer -> view<[%tokens]x[%topk]xi32>
+      %wt_inactive = buffer.view %wts[%origin_inactive] : buffer -> view<[%tokens]x[%topk]xf32>
       %zi_inactive = scalar.constant 0 : i32
       %zf_inactive = scalar.constant 0.0 : f32
-      view.store %zi_inactive, %id_inactive[%token, %tid_inactive] : i32, view<[%tokens]x8xi32>
-      view.store %zf_inactive, %wt_inactive[%token, %tid_inactive] : f32, view<[%tokens]x8xf32>
+      view.store %zi_inactive, %id_inactive[%token, %tid_inactive] : i32, view<[%tokens]x[%topk]xi32>
+      view.store %zf_inactive, %wt_inactive[%token, %tid_inactive] : f32, view<[%tokens]x[%topk]xf32>
     }
   }
   kernel.return

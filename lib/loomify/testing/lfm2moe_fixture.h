@@ -6,7 +6,10 @@
 #include <algorithm>
 #include <cstdlib>
 namespace hrx::loomify_gguf::testing {
-inline model::GgufCatalog Lfm2MoeCatalog(uint64_t leading_dense_layers = 2) {
+inline model::GgufCatalog Lfm2MoeCatalog(uint64_t leading_dense_layers = 2,
+                                         uint64_t experts = 64,
+                                         uint64_t fanout = 4,
+                                         uint64_t expert_width = 1536) {
   model::GgufCatalog c;
   c.architecture = "lfm2moe";
   c.name = "LFM2.5MoE constructed fixture";
@@ -18,9 +21,9 @@ inline model::GgufCatalog Lfm2MoeCatalog(uint64_t leading_dense_layers = 2) {
            {"attention.head_count", 32},
            {"vocab_size", 128000},
            {"shortconv.l_cache", 3},
-           {"expert_count", 64},
-           {"expert_used_count", 4},
-           {"expert_feed_forward_length", 1536},
+           {"expert_count", experts},
+           {"expert_used_count", fanout},
+           {"expert_feed_forward_length", expert_width},
            {"leading_dense_block_count", leading_dense_layers},
            {"expert_gating_func", 2}})
     c.metadata.push_back({std::string("lfm2moe.") + v.first, 4, v.second});
@@ -62,13 +65,13 @@ inline model::GgufCatalog Lfm2MoeCatalog(uint64_t leading_dense_layers = 2) {
     } else {
       const std::vector<int> q6 = {2,  3,  4,  7,  10, 13, 16, 19, 22,
                                    25, 28, 31, 34, 35, 36, 37, 38, 39};
-      tensor(p + "ffn_gate_inp.weight", 0, 2048, 64);
-      tensor(p + "exp_probs_b.bias", 0, 64);
-      tensor(p + "ffn_gate_exps.weight", 12, 2048, 1536, 64);
-      tensor(p + "ffn_up_exps.weight", 12, 2048, 1536, 64);
+      tensor(p + "ffn_gate_inp.weight", 0, 2048, experts);
+      tensor(p + "exp_probs_b.bias", 0, experts);
+      tensor(p + "ffn_gate_exps.weight", 12, 2048, expert_width, experts);
+      tensor(p + "ffn_up_exps.weight", 12, 2048, expert_width, experts);
       tensor(p + "ffn_down_exps.weight",
-             std::find(q6.begin(), q6.end(), i) != q6.end() ? 14 : 12, 1536,
-             2048, 64);
+             std::find(q6.begin(), q6.end(), i) != q6.end() ? 14 : 12,
+             expert_width, 2048, experts);
     }
     if (i % 4 == 2) {
       tensor(p + "attn_q.weight", 12, 2048, 2048);

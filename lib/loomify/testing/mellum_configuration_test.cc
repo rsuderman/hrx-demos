@@ -52,7 +52,7 @@ TEST(PlatformMaterialization, mellum) {
   // The actual generated family closure retains softmax routing, its fixed
   // three-wave mixed-codec gate/up schedule, and the separate residual add.
   for (const char *kernel :
-       {"llm.routing.softmax_top8", "llm.experts.pack_split_q8_small",
+       {"llm.routing.softmax_topk", "llm.experts.pack_split_q8_small",
         "llm.experts.indexed_swiglu_w3_small",
         "llm.experts.indexed_down_w1_small", "llm.routing.weighted_topk"})
     EXPECT_NE(materialized.find(std::string("kernel.launch @") + kernel + "["),
@@ -301,7 +301,7 @@ TEST(MellumConfiguration, RejectsUnsupportedOrMalformedFactsTransactionally) {
       m.routed_experts->expert_count = 128;
       break;
     case 4:
-      m.routed_experts->experts_per_token = 4;
+      m.routed_experts->experts_per_token = 5;
       break;
     case 5:
       m.routed_experts->shared_feed_forward_width = 896;

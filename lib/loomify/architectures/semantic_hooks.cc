@@ -395,8 +395,9 @@ bool EmitGatedDeltaFacts(Producer &p, const model::ModelDescriptor &m,
         !tensor(t, "post_norm", E, 1, {0}))
       return false;
     if (routed) {
-      if (!p.Tensor(t, "expert_router", E, 256, {0}, l.index, 2) ||
-          !BindExpertMatrices(p, l, E, F, 256, experts, {12, 14}, {12, 14, 8},
+      const auto X = m.routed_experts->expert_count;
+      if (!p.Tensor(t, "expert_router", E, X, {0}, l.index, 2) ||
+          !BindExpertMatrices(p, l, E, F, X, experts, {12, 14}, {12, 14, 8},
                               {12, 13, 14, 8}) ||
           !p.Tensor(t, "shared_router", E, 1, {0}, l.index,
                     Role(t, "shared_router") ? Role(t, "shared_router")->rank
@@ -575,6 +576,9 @@ bool EmitGatedDeltaFacts(Producer &p, const model::ModelDescriptor &m,
   p.Lookup("loomify.config.attention_projections", attention_projections);
   p.Lookup("loomify.config.gdn_projections", gdn_projections);
   if (routed) {
+    p.Index("loomify.model.expert_count", m.routed_experts->expert_count);
+    p.Index("loomify.model.experts_per_token",
+            m.routed_experts->experts_per_token);
     p.Lookup("loomify.config.layer_experts", experts);
     p.Lookup("loomify.config.layer_shared_ffn", shared);
   } else {

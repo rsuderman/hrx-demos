@@ -147,7 +147,7 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
         // These names are existing routed-operation launch contracts. Strict
         // normalization must consume the selected provider to reach them.
         for (const char *kernel :
-             {"llm.routing.softmax_top8", "llm.experts.pack_split_q8_small",
+             {"llm.routing.softmax_topk", "llm.experts.pack_split_q8_small",
               "llm.experts.indexed_swiglu_w2_small",
               "llm.experts.indexed_down_w1_small",
               "llm.routing.weighted_topk_residual"})

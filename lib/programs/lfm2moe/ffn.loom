@@ -1,5 +1,18 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+
+config.decl @loomify.model.leading_dense_layers : index
+
+config.decl @loomify.model.hidden_size : index
+
+config.decl @loomify.model.rms_epsilon : f32
+
+config.decl @loomify.model.expert_width : index
+
+config.decl @loomify.model.expert_count : index
+
+config.decl @loomify.model.experts_per_token : index
+
 // Exactly one FFN hook for the shared LFM2 backbone.
 func.decl pure @loomify.config.layer_experts(%layer: index) -> (index, index, index, index, index, index)
 
@@ -21,9 +34,9 @@ command.def @loomify.lfm2.ffn(%layer: index, %rows: index) launch(%parameters: b
   } else {
     %hidden = config.get @loomify.model.hidden_size : index
     %epsilon = config.get @loomify.model.rms_epsilon : f32
-    %F = index.constant 1536 : index
-    %X = index.constant 64 : index
-    %T = index.constant 4 : index
+    %F = config.get @loomify.model.expert_width : index
+    %X = config.get @loomify.model.expert_count : index
+    %T = config.get @loomify.model.experts_per_token : index
     %word = index.constant 4 : offset
     %zero = index.constant 0 : offset
     %elements = index.mul %rows, %hidden : index
@@ -36,17 +49,17 @@ command.def @loomify.lfm2.ffn(%layer: index, %rows: index) launch(%parameters: b
     %weights = buffer.alloca<global> align(256) %packet_bytes : buffer
     %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_experts(%layer) : (index) -> (index, index, index, index, index, index)
     %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
-    %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<64x2048xf32>
-    %bias = command.parameter %parameters, "blk.{}.exp_probs_b.bias"[%layer] : view<64xf32>
+    %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<[%X]x[%hidden]xf32>
+    %bias = command.parameter %parameters, "blk.{}.exp_probs_b.bias"[%layer] : view<[%X]xf32>
     %gate = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<[%gb]xi8>
     %up = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<[%ub]xi8>
     %down = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%db]xi8>
     kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
     %cv = buffer.view %count[%zero] : buffer -> view<3xi32>
     %nv = buffer.view %normal[%zero] : buffer -> view<[%rows]x[%hidden]xf32>
-    %iv = buffer.view %ids[%zero] : buffer -> view<[%rows]x4xi32>
-    %wv = buffer.view %weights[%zero] : buffer -> view<[%rows]x4xf32>
-    template.apply<@llm.routing.sigmoid_bias_top4>(%rows, %hidden, %X, %T, %cv, %nv, %router, %bias, %iv, %wv) : (index, index, index, index, view<3xi32>, view<[%rows]x[%hidden]xf32>, view<64x2048xf32>, view<64xf32>, view<[%rows]x4xi32>, view<[%rows]x4xf32>)
+    %iv = buffer.view %ids[%zero] : buffer -> view<[%rows]x[%T]xi32>
+    %wv = buffer.view %weights[%zero] : buffer -> view<[%rows]x[%T]xf32>
+    template.apply<@llm.routing.sigmoid_bias_top4>(%rows, %hidden, %X, %T, %cv, %nv, %router, %bias, %iv, %wv) : (index, index, index, index, view<3xi32>, view<[%rows]x[%hidden]xf32>, view<[%X]x[%hidden]xf32>, view<[%X]xf32>, view<[%rows]x[%T]xi32>, view<[%rows]x[%T]xf32>)
     template.apply<@llm.ffn.selected_experts>(%rows, %hidden, %F, %X, %T, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %ids, %weights, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
     kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %result, %residual) : [index, index](index, buffer, buffer, buffer)
   }

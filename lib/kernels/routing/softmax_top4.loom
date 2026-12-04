@@ -1,41 +1,44 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// Biased logits, lower-ID top4, then stable softmax over the selected four only.
+// Rank corrected logits with lower-ID ties and normalize only selected slots.
 func.decl @llm.routing.project_f32(%tokens: index, %token: index, %experts: index, %width: index, %input: buffer, %router: buffer, %logits: buffer)
 
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
 
 target.decl @llm.platform.experts.wave32
 
-func.def public inline @llm.routing.softmax_bias_select4(%tokens: index, %token: index, %logits: buffer, %bias: buffer, %ids: buffer, %weights: buffer) {
+func.def public inline @llm.routing.softmax_select(%tokens: index, %token: index, %experts: index, %topk: index, %biased: i1, %logits: buffer, %bias: buffer, %ids: buffer, %weights: buffer) {
   %origin = index.constant 0 : offset
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %four = index.constant 4 : index
-  %experts = index.constant 32 : index
   %thread0 = kernel.workitem.id<x> : index
   %thread = index.assume %thread0 [range(%thread0, 0, 255)] : index
   %valid = index.cmp ult, %thread, %experts : index
   %zero_f = scalar.constant 0.0 : f32
   %minimum = scalar.constant -3.4028234663852886e+38 : f32
   %score = scf.if %valid -> (f32) {
-    %expert = index.assume %thread [range(%thread, 0, 31)] : index
-    %lv = buffer.view %logits[%origin] : buffer -> view<32xf32>
-    %bv = buffer.view %bias[%origin] : buffer -> view<32xf32>
-    %l = view.load %lv[%expert] : view<32xf32> -> f32
-    %b = view.load %bv[%expert] : view<32xf32> -> f32
-    %s = scalar.addf %l, %b : f32
+    %expert = index.assume %thread [range(%thread, 0, 255), lt(%thread, %experts)] : index
+    %lv = buffer.view %logits[%origin] : buffer -> view<[%experts]xf32>
+    %l = view.load %lv[%expert] : view<[%experts]xf32> -> f32
+    %s = scf.if %biased -> (f32) {
+      %bv = buffer.view %bias[%origin] : buffer -> view<[%experts]xf32>
+      %b = view.load %bv[%expert] : view<[%experts]xf32> -> f32
+      %corrected = scalar.addf %l, %b : f32
+      scf.yield %corrected : f32
+    } else {
+      scf.yield %l : f32
+    }
     scf.yield %s : f32
   } else {
     scf.yield %minimum : f32
   }
   %maximum = kernel.workgroup.reduce<maxnumf> %score : f32
-  %iv = buffer.view %ids[%origin] : buffer -> view<[%tokens]x4xi32>
-  %wv = buffer.view %weights[%origin] : buffer -> view<[%tokens]x4xf32>
+  %iv = buffer.view %ids[%origin] : buffer -> view<[%tokens]x[%topk]xi32>
+  %wv = buffer.view %weights[%origin] : buffer -> view<[%tokens]x[%topk]xf32>
   %id = index.cast %thread : index to i32
   %big = scalar.constant 1000000 : i32
   %minus_one = scalar.constant -1 : i32
-  %remaining, %total, %my_weight, %my_slot = scf.for %round = [%zero to %four step %one](%eligible = %valid : i1, %sum = %zero_f : f32, %mine = %zero_f : f32, %slot = %minus_one : i32) -> (i1, f32, f32, i32) {
+  %remaining, %total, %my_weight, %my_slot = scf.for %round = [%zero to %topk step %one](%eligible = %valid : i1, %sum = %zero_f : f32, %mine = %zero_f : f32, %slot = %minus_one : i32) -> (i1, f32, f32, i32) {
     %masked = scf.select %eligible, %score, %minimum : f32
     %best = kernel.workgroup.reduce<maxnumf> %masked : f32
     %equal = scalar.cmpf oeq, %score, %best : f32
@@ -50,10 +53,10 @@ func.def public inline @llm.routing.softmax_bias_select4(%tokens: index, %token:
     %contribution = scf.select %won, %exponential, %zero_f : f32
     %selected = kernel.workgroup.reduce<addf> %contribution : f32
     %next_sum = scalar.addf %sum, %selected : f32
-    %bounded_round = index.assume %round [range(%round, 0, 3)] : index
+    %bounded_round = index.assume %round [range(%round, 0, 7), lt(%round, %topk)] : index
     %round32 = index.cast %bounded_round : index to i32
     scf.if %won {
-      view.store %id, %iv[%token, %bounded_round] : i32, view<[%tokens]x4xi32>
+      view.store %id, %iv[%token, %bounded_round] : i32, view<[%tokens]x[%topk]xi32>
     }
     %next_weight = scf.select %won, %exponential, %mine : f32
     %next_slot = scf.select %won, %round32, %slot : i32
@@ -62,44 +65,45 @@ func.def public inline @llm.routing.softmax_bias_select4(%tokens: index, %token:
   %zero32 = scalar.constant 0 : i32
   %writer = scalar.cmpi sge, %my_slot, %zero32 : i32
   scf.if %writer {
-    %bounded_slot = scalar.assume %my_slot [range(%my_slot, 0, 3)] : i32
+    %bounded_slot = scalar.assume %my_slot [range(%my_slot, 0, 7)] : i32
     %s = index.cast %bounded_slot : i32 to index
     %weight = scalar.divf %my_weight, %total : f32
-    view.store %weight, %wv[%token, %s] : f32, view<[%tokens]x4xf32>
+    view.store %weight, %wv[%token, %s] : f32, view<[%tokens]x[%topk]xf32>
   }
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_bias_top4_kernel(%tokens: index) {
+kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_selected_topk(%tokens: index, %experts: index, %width: index, %topk: index, %has_bias: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%tokens_arg: index, %x: buffer, %w: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer) {
+} launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %biased: i1, %x: buffer, %w: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer) {
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
   %row = kernel.workgroup.id<x> : index
   %token = index.assume %row [lt(%row, %tokens)] : index
   %one = index.constant 1 : index
   %active = func.call @llm.experts.active(%tokens, %one, %token, %count) : (index, index, index, buffer) -> (i1)
-  %experts = index.constant 32 : index
-  %topk = index.constant 4 : index
+  %experts = index.assume %experts_arg [range(%experts_arg, 32, 256), multiple_of(%experts_arg, 32)] : index
+  %topk = index.assume %topk_arg [range(%topk_arg, 4, 8), multiple_of(%topk_arg, 2)] : index
+  %width = index.assume %width_arg [range(%width_arg, 512, 8192), multiple_of(%width_arg, 32)] : index
   scf.if %active {
-    %bytes = index.constant 128 : offset
+    %word = index.constant 4 : offset
+    %bytes = index.scale %experts, %word : index, offset -> offset
     %lg = buffer.alloca<workgroup> align(16) %bytes : buffer
-    %width = index.constant 2880 : index
     func.call @llm.routing.project_f32(%tokens, %token, %experts, %width, %x, %w, %lg) : (index, index, index, index, buffer, buffer, buffer)
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-    func.call @llm.routing.softmax_bias_select4(%tokens, %token, %lg, %bias, %ids, %wts) : (index, index, buffer, buffer, buffer, buffer)
+    func.call @llm.routing.softmax_select(%tokens, %token, %experts, %topk, %biased, %lg, %bias, %ids, %wts) : (index, index, index, index, i1, buffer, buffer, buffer, buffer)
   } else {
     %thread = kernel.workitem.id<x> : index
     %writer = index.cmp ult, %thread, %topk : index
     scf.if %writer {
       %origin = index.constant 0 : offset
-      %id_view = buffer.view %ids[%origin] : buffer -> view<[%tokens]x4xi32>
-      %wt_view = buffer.view %wts[%origin] : buffer -> view<[%tokens]x4xf32>
+      %id_view = buffer.view %ids[%origin] : buffer -> view<[%tokens]x[%topk]xi32>
+      %wt_view = buffer.view %wts[%origin] : buffer -> view<[%tokens]x[%topk]xf32>
       %id_zero = scalar.constant 0 : i32
       %wt_zero = scalar.constant 0.0 : f32
-      view.store %id_zero, %id_view[%token, %thread] : i32, view<[%tokens]x4xi32>
-      view.store %wt_zero, %wt_view[%token, %thread] : f32, view<[%tokens]x4xf32>
+      view.store %id_zero, %id_view[%token, %thread] : i32, view<[%tokens]x[%topk]xi32>
+      view.store %wt_zero, %wt_view[%token, %thread] : f32, view<[%tokens]x[%topk]xf32>
     }
   }
   kernel.return

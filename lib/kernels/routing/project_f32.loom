@@ -3,7 +3,7 @@
 // Shared finite F32 router projection; public operations admit exact profiles.
 // Caller supplies invocation-local logits, active guard and following barrier.
 func.def public inline @llm.routing.project_f32(%tokens: index, %token: index, %experts_arg: index, %width_arg: index, %x: buffer, %w: buffer, %lg: buffer) {
-  %width = index.assume %width_arg [range(%width_arg, 2048, 3072), multiple_of(%width_arg, 32)] : index
+  %width = index.assume %width_arg [range(%width_arg, 512, 8192), multiple_of(%width_arg, 32)] : index
   %wave_id = kernel.subgroup.id : index
   %wave = index.assume %wave_id [range(%wave_id, 0, 7)] : index
   %lane_id = kernel.subgroup.lane.id : index
@@ -36,7 +36,7 @@ func.def public inline @llm.routing.project_f32(%tokens: index, %token: index, %
     %ex3_raw = index.add %e_raw, %c3 : index
     %ex3 = index.assume %ex3_raw [range(%ex3_raw, 0, 255)] : index
     %part0, %part1, %part2, %part3 = scf.for %g = [%lane to %cHG step %c32](%acc0 = %zero_f : f32, %acc1 = %zero_f : f32, %acc2 = %zero_f : f32, %acc3 = %zero_f : f32) -> (f32, f32, f32, f32) {
-      %bg = index.assume %g [range(%g, 0, 95), lt(%g, %cHG)] : index
+      %bg = index.assume %g [range(%g, 0, 255), lt(%g, %cHG)] : index
       %xv = vector.load %x_view[%token, %bg, %c0] : view<[%tokens]x[%cHG]x32xf32> -> vector<32xf32>
       %wv0 = vector.load %w_view[%ex0, %bg, %c0] : view<[%cE]x[%cHG]x32xf32> -> vector<32xf32>
       %wv1 = vector.load %w_view[%ex1, %bg, %c0] : view<[%cE]x[%cHG]x32xf32> -> vector<32xf32>

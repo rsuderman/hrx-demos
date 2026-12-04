@@ -608,11 +608,11 @@ def scenario(h, out, name, tensors, outputs, selected=None, exact=None):
 
 
 PACK = "kernel.decl @llm.experts.pack_split_q8(%R:index,%K:index,%M:index) launch(%R0:index,%K0:index,%M0:index,%count:buffer,%x:buffer,%packed:buffer)"
-ROUTE = "kernel.decl @routed.observe_route(%C:index,%X:index,%D:index) launch(%C0:index,%X0:index,%D0:index,%x:buffer,%router:buffer,%count:buffer,%ids:buffer,%weights:buffer,%logits:buffer,%probabilities:buffer)"
+ROUTE = "kernel.decl @routed.observe_route(%C:index,%X:index,%D:index, %T: index) launch(%C0:index,%X0:index,%D0:index,%T0: index, %x:buffer,%router:buffer,%count:buffer,%ids:buffer,%weights:buffer,%logits:buffer,%probabilities:buffer)"
 OBSERVE = "kernel.decl @routed.observe_gate_up(%N:index,%R:index,%K:index,%X:index,%T:index) launch(%N0:index,%R0:index,%K0:index,%X0:index,%T0:index,%count:buffer,%ids:buffer,%packed:buffer,%gate:buffer,%up:buffer,%hidden:buffer,%gate_values:buffer,%up_values:buffer)"
 DOWN = "template.decl @llm.experts.indexed_matmul(%R:index,%K:index,%N:index,%X:index,%T:index,%M:index,%tag:index,%bytes:index,%count:buffer,%ids:buffer,%packed:buffer,%weight:view<[%bytes]xi8>,%out:buffer)"
 COMBINE = "kernel.decl @llm.routing.weighted_topk(%C:index,%D:index,%T:index) launch(%C0:index,%D0:index,%T0:index,%count:buffer,%ys:buffer,%weights:buffer,%out:buffer)"
-RMS = "template.decl @llm.ffn.rms_routed(%C:index,%E:index,%eps:f32,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%residual:buffer,%count:buffer,%gamma:view<[%E]xf32>,%router:view<128x2048xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>)"
+RMS = "template.decl @llm.ffn.rms_routed(%C:index,%E:index,%F:index,%X:index,%T:index,%eps:f32,%GT:index,%UT:index,%DT:index,%GB:index,%UB:index,%DB:index,%residual:buffer,%count:buffer,%gamma:view<[%E]xf32>,%router:view<[%X]x[%E]xf32>,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%down:view<[%DB]xi8>)"
 HEAD = "template.decl @llm.projection.policy_rows(%profile:index,%rows:index,%E:index,%V:index,%tag:index,%bytes:index,%count:buffer,%x:buffer,%weight:view<[%bytes]xi8>,%out:buffer)"
 
 
@@ -662,7 +662,7 @@ def emit_router(a, o):
     out.command(
         name + ".actual",
         args,
-        "  %C = index.constant 1 : index\n  kernel.launch @routed.observe_route[%C,%profile_X,%profile_D](%C,%profile_X,%profile_D,%x,%router,%count,%ids,%weights,%logits,%probabilities) : [index,index,index](index,index,index,buffer,buffer,buffer,buffer,buffer,buffer,buffer)",
+        "  %C = index.constant 1 : index\n  kernel.launch @routed.observe_route[%C,%profile_X,%profile_D,%profile_T](%C,%profile_X,%profile_D,%profile_T,%x,%router,%count,%ids,%weights,%logits,%probabilities) : [index,index,index,index](index,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer,buffer)",
     )
     out.func(name + ".expected", args)
     for key in ("ids", "weights", "logits", "probabilities"):
@@ -878,7 +878,7 @@ def emit_composition(a, o, capacity=1):
   %gv = buffer.view %gate[%origin] : buffer -> view<[%GB]xi8>
   %uv = buffer.view %up[%origin] : buffer -> view<[%GB]xi8>
   %dv = buffer.view %down[%origin] : buffer -> view<[%DB]xi8>
-  template.apply<@llm.ffn.rms_routed>(%C,%E,%eps,%q4,%q4,%dt,%GB,%GB,%DB,%residual,%count,%nv,%rv,%gv,%uv,%dv) : (index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%E]xf32>,view<128x2048xf32>,view<[%GB]xi8>,view<[%GB]xi8>,view<[%DB]xi8>)""",
+  template.apply<@llm.ffn.rms_routed>(%C,%E,%profile_F,%profile_X,%profile_T,%eps,%q4,%q4,%dt,%GB,%GB,%DB,%residual,%count,%nv,%rv,%gv,%uv,%dv) : (index,index,index,index,index,f32,index,index,index,index,index,index,buffer,buffer,view<[%E]xf32>,view<128x2048xf32>,view<[%GB]xi8>,view<[%GB]xi8>,view<[%DB]xi8>)""",
     )
     out.func(name + ".expected", args)
     values(

@@ -205,7 +205,7 @@ def xrow(row, width=2048):
     return xs
 
 
-def route(row, mode, experts=128):
+def route(row, mode, experts=128, fanout=8):
     if mode == 0:
         logits = [0.0] * experts
     elif mode == 1:
@@ -224,14 +224,17 @@ def route(row, mode, experts=128):
         logits = [F((1, 1.125, 1.25)[row % 3])] * experts
     exps = [math.exp(v - max(logits)) for v in logits]
     probabilities = [F(v / math.fsum(exps)) for v in exps]
-    ids = sorted(range(experts), key=lambda e: (-probabilities[e], e))[:8]
+    ids = sorted(range(experts), key=lambda e: (-probabilities[e], e))[:fanout]
     den = max(sum(probabilities[e] for e in ids), 2**-14)
     weights = [F(probabilities[e] / den) for e in ids]
     if mode == 1:
         assert min(logits) >= -4 and max(logits) <= 4, logits
-        assert all(logits[ids[i]] - logits[ids[i + 1]] >= 0.25 for i in range(7))
         assert all(
-            probabilities[ids[i]] - probabilities[ids[i + 1]] >= 1e-4 for i in range(7)
+            logits[ids[i]] - logits[ids[i + 1]] >= 0.25 for i in range(fanout - 1)
+        )
+        assert all(
+            probabilities[ids[i]] - probabilities[ids[i + 1]] >= 1e-4
+            for i in range(fanout - 1)
         )
     return logits, probabilities, ids, weights
 
@@ -372,21 +375,26 @@ def count_init(out, active):
 
 
 def emit_router(out, experts=128, subject=False):
-    model_width = out.model_width
-    out.add(
-        "kernel.decl @routed.route_sums(%C: index, %X: index) launch(%C0: index, %X0: index, %probabilities: buffer, %weights: buffer, %sums: buffer, %flags: buffer)"
-    )
-    out.add(
-        "kernel.decl @routed.observe_route(%C: index, %X: index, %D: index) launch(%C0: index, %X0: index, %D0: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %weights: buffer, %logits: buffer, %probabilities: buffer)"
-    )
-    if subject:
+    model_width, fanout = out.model_width, out.fanout
+    if not subject:
         out.add(
-            "kernel.decl @llm.routing.softmax_top8(%C:index,%X:index,%D:index) launch(%C:index,%X:index,%D:index,%x:buffer,%router:buffer,%count:buffer,%ids:buffer,%weights:buffer)"
+            "kernel.decl @routed.route_sums(%C: index, %X: index) launch(%C0: index, %X0: index, %probabilities: buffer, %weights: buffer, %sums: buffer, %flags: buffer)"
+        )
+        out.add(
+            "kernel.decl @routed.observe_route(%C: index, %X: index, %D: index, %T: index) launch(%C0: index, %X0: index, %D0: index, %T0: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %weights: buffer, %logits: buffer, %probabilities: buffer)"
+        )
+    elif fanout == 8:
+        out.add(
+            "kernel.decl @llm.routing.softmax_topk(%C:index,%X:index,%D:index, %T: index) launch(%C:index,%X:index,%D:index,%T0: index, %x:buffer,%router:buffer,%count:buffer,%ids:buffer,%weights:buffer)"
         )
     for c in CAPACITIES:
-        for a in sorted(set((0, 1, c // 2, c, -1, c + 1))):
-            for mode in (0, 1, 2):
+        counts = sorted(set((0, 1, c // 2, c, -1, c + 1))) if fanout == 8 else (2,)
+        modes = (0, 1, 2) if fanout == 8 else (0, 1)
+        for a in counts:
+            for mode in modes:
                 name = f'route_c{c}_a{a if a >= 0 else "negative"}_m{mode}'
+                if fanout != 8:
+                    name += f"_x{experts}_t{fanout}"
                 args = [
                     "x",
                     "router",
@@ -432,10 +440,10 @@ def emit_router(out, experts=128, subject=False):
                     args,
                     (
                         f"""  %C = index.constant {c} : index
-  kernel.launch @llm.routing.softmax_top8[%C,%profile_X,%profile_D](%C,%profile_X,%profile_D,%x,%router,%count,%ids,%weights) : [index,index,index](index,index,index,buffer,buffer,buffer,buffer,buffer)"""
+  kernel.launch @llm.routing.softmax_topk[%C,%profile_X,%profile_D,%profile_T](%C,%profile_X,%profile_D,%profile_T,%x,%router,%count,%ids,%weights) : [index,index,index,index](index,index,index,index,buffer,buffer,buffer,buffer,buffer)"""
                         if subject
                         else f"""  %C = index.constant {c} : index
-  kernel.launch @routed.observe_route[%C, %profile_X, %profile_D](%C, %profile_X, %profile_D, %x, %router, %count, %ids, %weights, %logits, %probabilities) : [index, index, index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @routed.observe_route[%C, %profile_X, %profile_D,%profile_T](%C, %profile_X, %profile_D,%profile_T, %x, %router, %count, %ids, %weights, %logits, %probabilities) : [index,index,index,index](index,index,index,index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @routed.route_sums[%C, %profile_X](%C, %profile_X, %probabilities, %weights, %sums, %flags) : [index, index](index, index, buffer, buffer, buffer, buffer)"""
                     ),
                 )
@@ -450,18 +458,18 @@ def emit_router(out, experts=128, subject=False):
                                 "sums", t * 2 + k, 1 if 0 <= t < a <= c else 0, c * 2
                             )
                 for key, sz, typ in [
-                    ("ids", c * 8, "i32"),
-                    ("weights", c * 8, "f32"),
+                    ("ids", c * fanout, "i32"),
+                    ("weights", c * fanout, "f32"),
                     ("logits", c * experts, "f32"),
                     ("probabilities", c * experts, "f32"),
                 ]:
                     if key in args:
                         out.zero(key, sz, typ)
                 for t in range(max(0, a) if 0 <= a <= c else 0):
-                    logits, probs, ids, weights = route(t, mode, experts)
+                    logits, probs, ids, weights = route(t, mode, experts, fanout)
                     for k, (eid, weight) in enumerate(zip(ids, weights)):
-                        out.put("ids", t * 8 + k, eid, c * 8, "i32")
-                        out.put("weights", t * 8 + k, weight, c * 8)
+                        out.put("ids", t * fanout + k, eid, c * fanout, "i32")
+                        out.put("weights", t * fanout + k, weight, c * fanout)
                     if not subject:
                         for e in range(experts):
                             out.put("logits", t * experts + e, logits[e], c * experts)
@@ -475,8 +483,8 @@ def emit_router(out, experts=128, subject=False):
                         ("x", c * model_width, "f32", "0.0"),
                         ("router", experts * model_width, "f32", "0.0"),
                         ("count", 3, "i32", 99),
-                        ("ids", c * 8, "i32", 123),
-                        ("weights", c * 8, "f32", "99.0"),
+                        ("ids", c * fanout, "i32", 123),
+                        ("weights", c * fanout, "f32", "99.0"),
                         ("logits", c * experts, "f32", "99.0"),
                         ("probabilities", c * experts, "f32", "99.0"),
                         ("sums", c * 2, "f32", "99.0"),
@@ -501,7 +509,7 @@ def emit_router(out, experts=128, subject=False):
                     },
                     repeat=3 if c > 1 and a == c and mode == 1 else 1,
                 )
-                if subject and a == c and mode == 1:
+                if subject and fanout == 8 and a == c and mode == 1:
                     benchmark_aliases(
                         out, name, f"router_softmax8_c{c}_d{model_width}_x{experts}"
                     )
@@ -1388,7 +1396,7 @@ def emit_extreme_router(out):
     value = F(-15 * 2**124)
     args = ["x", "router", "count", "ids", "weights", "logits", "probabilities"]
     out.add(
-        "kernel.decl @routed.observe_route(%C: index, %X: index, %D: index) launch(%C0: index, %X0: index, %D0: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %weights: buffer, %logits: buffer, %probabilities: buffer)"
+        "kernel.decl @routed.observe_route(%C: index, %X: index, %D: index, %T: index) launch(%C0: index, %X0: index, %D0: index, %T0: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %weights: buffer, %logits: buffer, %probabilities: buffer)"
     )
     out.func(name + ".init", args)
     count_init(out, 1)
@@ -1401,7 +1409,7 @@ def emit_extreme_router(out):
     out.command(
         name + ".actual",
         args,
-        "  %C = index.constant 1 : index\n  kernel.launch @routed.observe_route[%C, %profile_X, %profile_D](%C, %profile_X, %profile_D, %x, %router, %count, %ids, %weights, %logits, %probabilities) : [index, index, index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)",
+        "  %C = index.constant 1 : index\n  kernel.launch @routed.observe_route[%C, %profile_X, %profile_D,%profile_T](%C, %profile_X, %profile_D,%profile_T, %x, %router, %count, %ids, %weights, %logits, %probabilities) : [index,index,index,index](index,index,index,index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)",
     )
     out.func(name + ".expected", args)
     for key, size, typ in [

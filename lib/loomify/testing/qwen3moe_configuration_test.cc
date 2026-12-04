@@ -103,6 +103,10 @@ TEST(Qwen3MoeConfiguration, RoutedVocabularyFollowsSelectedOrdinaryGather) {
     }
   }
 }
+TEST(PlatformMaterialization, qwen3moeAlternateExpertCountAndFanout) {
+  testing::CheckPlatformMaterialization(
+      testing::qwen3moe::Catalog(2, false, 5472, 64, 4, 512));
+}
 TEST(PlatformMaterialization, qwen3moe) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
       testing::qwen3moe::Catalog());
@@ -335,7 +339,7 @@ TEST(Qwen3MoeConfiguration,
       m.routed_experts->expert_count = 64;
       break;
     case 17:
-      m.routed_experts->experts_per_token = 4;
+      m.routed_experts->experts_per_token = 5;
       break;
     case 18:
       m.routed_experts->feed_forward_width = 1024;

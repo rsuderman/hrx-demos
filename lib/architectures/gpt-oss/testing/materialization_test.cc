@@ -121,7 +121,7 @@ TEST(GptOssMaterialization, FullRootConsumesBiasedAttentionAndExperts) {
            {"llm.decoder.prepare_qk_bias_yarn_h64",
             "llm.decoder.add_bias_active", "llm.decoder.publish_kv_h64",
             "llm.attention.attend_sink_h64",
-            "llm.routing.softmax_bias_top4_kernel",
+            "llm.routing.softmax_selected_topk",
             "llm.experts.mxfp4_gate_up_small", "llm.experts.mxfp4_down_small",
             "llm.routing.weighted_topk"})
         EXPECT_NE(text.find(std::string("kernel.launch @") + kernel + "["),

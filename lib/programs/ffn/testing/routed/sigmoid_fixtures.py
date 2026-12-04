@@ -374,7 +374,58 @@ def emit(h, raw, destination, policy, mode, capacity, actual=None, encoded_bf16=
             )
             if mode == "fixed" and C in (1, 17) and A == C and pattern == 1:
                 h.benchmark_aliases(out, name, f"sigmoid_observed_{policy}_c{C}")
+    if policy == "laguna" and mode == "fixed" and C == 17:
+        out.lines.extend(extreme_padded_router(h).lines[1:])
     Path(destination).write_text("".join(out.lines))
+
+
+def extreme_padded_router(h):
+    experts, topk, rows, active, width = 64, 6, 3, 2, 2048
+    out = h.Emit(experts=experts, model_width=width, fanout=topk)
+    name = "laguna_lowest_finite_correction_padding"
+    args = ["x", "router", "count", "bias", "ids", "weights"]
+    out.func(name + ".init", args)
+    h.count_init(out, active)
+    out.view("bias", experts)
+    for e in range(experts):
+        out.put("bias", e, -3.4028234663852886e38, experts)
+    out.end()
+    out.command(
+        name + ".actual",
+        args,
+        f"""  %C = index.constant {rows} : index
+  %origin = index.constant 0 : offset
+  %cv = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %xv = buffer.view %x[%origin] : buffer -> view<[%C]x[%profile_D]xf32>
+  %rv = buffer.view %router[%origin] : buffer -> view<[%profile_X]x[%profile_D]xf32>
+  %bv = buffer.view %bias[%origin] : buffer -> view<[%profile_X]xf32>
+  %iv = buffer.view %ids[%origin] : buffer -> view<[%C]x[%profile_T]xi32>
+  %wv = buffer.view %weights[%origin] : buffer -> view<[%C]x[%profile_T]xf32>
+  template.apply<@llm.routing.sigmoid_bias_top8>(%C,%profile_D,%profile_X,%profile_T,%cv,%xv,%rv,%bv,%iv,%wv) : (index,index,index,index,view<3xi32>,view<[%C]x[%profile_D]xf32>,view<[%profile_X]x[%profile_D]xf32>,view<[%profile_X]xf32>,view<[%C]x[%profile_T]xi32>,view<[%C]x[%profile_T]xf32>)""",
+    )
+    out.func(name + ".expected", args)
+    out.zero("ids", rows * topk, "i32")
+    out.zero("weights", rows * topk, "f32")
+    for row in range(active):
+        for slot in range(topk):
+            i = row * topk + slot
+            out.put("ids", i, slot, rows * topk, "i32")
+            out.put("weights", i, 2.5 / topk, rows * topk)
+    out.end()
+    out.scenario(
+        name,
+        [
+            ("x", rows * width, "f32", "0.0"),
+            ("router", experts * width, "f32", "0.0"),
+            ("count", 3, "i32", 99),
+            ("bias", experts, "f32", "0.0"),
+            ("ids", rows * topk, "i32", 123),
+            ("weights", rows * topk, "f32", "99.0"),
+        ],
+        ["ids", "weights"],
+        approx={"weights": (2e-5, 1e-4)},
+    )
+    return out
 
 
 def emit_clamp(h, destination):
