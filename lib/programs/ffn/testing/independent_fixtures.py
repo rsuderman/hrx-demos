@@ -59,7 +59,7 @@ def weight_body(tag, width, role, buffer, label, up_divisor=8187):
   %value_{label} = scalar.mulf %factor_{label},%scale_{label} : f32
   %half_{label} = scalar.fptrunc %value_{label} : f32 to f16
   %width_{label} = index.constant {width} : index
-  scf.for %k_{label} = [%zero to %width_{label} step %one] {{ view.store %half_{label},%w_{label}[%k_{label}] : f16,view<{width}xf16> }}
+  buffer.fill %half_{label}, %{buffer}[%row_{label}], %rowbytes_{label} : f16
 """
     if tag == 41:
         factor = "%inverse_channel" if role == "up" else "%channel_factor"
@@ -85,9 +85,10 @@ def weight_body(tag, width, role, buffer, label, up_divisor=8187):
     %scaleview_{label} = buffer.view %{buffer}[%at_{label}] : buffer -> view<1xf16>
     view.store %scale_{label},%scaleview_{label}[0] : f16,view<1xf16>
     %bytes_{label} = buffer.view %{buffer}[%at_{label}] : buffer -> view<18xi8>
-    scf.for %j_{label} = [%two_{label} to %eighteen_{label} step %one] {{
-      view.store %ones_{label},%bytes_{label}[%j_{label}] : i8,view<18xi8>
-    }}
+    %fill_begin_{label} = index.constant 2 : offset
+    %fill_count_{label} = index.constant 16 : offset
+    %fill_at_{label} = index.add %at_{label}, %fill_begin_{label} : offset
+    buffer.fill %ones_{label}, %{buffer}[%fill_at_{label}], %fill_count_{label} : i8
   }}
 """
     if tag in (12, 13, 14):
@@ -134,9 +135,10 @@ def weight_body(tag, width, role, buffer, label, up_divisor=8187):
         body += f"""    %lo_{label}{number} = index.constant {begin} : index
     %hi_{label}{number} = index.constant {end} : index
     %code_{label}{number} = scalar.constant {code} : i8
-    scf.for %j_{label}{number} = [%lo_{label}{number} to %hi_{label}{number} step %one] {{
-      view.store %code_{label}{number}, %bytes_{label}[%j_{label}{number}] : i8, view<{size}xi8>
-    }}
+    %fill_begin_{label}{number} = index.constant {begin} : offset
+    %fill_count_{label}{number} = index.constant {end-begin} : offset
+    %fill_at_{label}{number} = index.add %base_{label}, %fill_begin_{label}{number} : offset
+    buffer.fill %code_{label}{number}, %{buffer}[%fill_at_{label}{number}], %fill_count_{label}{number} : i8
 """
     return body + "  }\n"
 

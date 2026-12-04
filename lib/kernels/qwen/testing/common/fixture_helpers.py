@@ -118,9 +118,10 @@ def weight_body(tag, width, profile, buffer, label):
         text += f"""    %lo_{label}{n} = index.constant {begin} : index
     %hi_{label}{n} = index.constant {end} : index
     %byte_{label}{n} = scalar.constant {value} : i8
-    scf.for %i_{label}{n} = [%lo_{label}{n} to %hi_{label}{n} step %one] {{
-      view.store %byte_{label}{n}, %bytes_{label}[%i_{label}{n}] : i8, view<{block}xi8>
-    }}
+    %fill_begin_{label}{n} = index.constant {begin} : offset
+    %fill_count_{label}{n} = index.constant {end-begin} : offset
+    %fill_at_{label}{n} = index.add %o_{label}, %fill_begin_{label}{n} : offset
+    buffer.fill %byte_{label}{n}, %{buffer}[%fill_at_{label}{n}], %fill_count_{label}{n} : i8
 """
     text += f"""    %divisor_{label} = scalar.constant {divisor}.0 : f32
     %cf_i_{label} = index.cast {factor} : index to i32
