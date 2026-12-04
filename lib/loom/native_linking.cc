@@ -174,11 +174,11 @@ using Module = Owner<loomc_module_t, loomc_module_release>;
 
 bool ParseConfiguration(loomc_context_t *context, loomc_workspace_t *workspace,
                         const std::string &configuration, Module *out,
-                        std::string *error, bool *internal_error) {
+                        std::string *error, bool *internal_error,
+                        const char *source_name = "gguf-configuration.loom") {
   loomc_source_options_t source_options{};
   source_options.format = LOOMC_SOURCE_FORMAT_TEXT;
-  source_options.identifier =
-      loomc_make_cstring_view("gguf-configuration.loom");
+  source_options.identifier = loomc_make_cstring_view(source_name);
   source_options.contents =
       loomc_make_byte_span(configuration.data(), configuration.size());
   source_options.storage = LOOMC_SOURCE_STORAGE_COPY;
@@ -278,7 +278,8 @@ bool LinkConfiguredProducts(loomc_context_t *context,
                             const std::vector<const char *> &roots,
                             loomc_module_t **out, std::string *error,
                             bool *resources_unavailable, bool *internal_error,
-                            const LateConfiguration &late) {
+                            const LateConfiguration &late,
+                            loomc_module_t *first_product) {
   if (!context || !workspace || !out || roots.empty()) {
     if (error)
       *error = "native link requires context, workspace, roots and output";
@@ -294,11 +295,14 @@ bool LinkConfiguredProducts(loomc_context_t *context,
   providers.push_back({config.get(), loomc_make_cstring_view("configuration"),
                        LOOMC_LINK_PROVIDER_ROLE_INPUT});
   for (const auto &path : product_paths) {
-    loomc_module_t *product = nullptr;
-    if (!ReadLinkProduct(context, workspace, path, &product, error,
-                         resources_unavailable, internal_error))
-      return false;
-    products.emplace_back(product, loomc_module_release);
+    loomc_module_t *product = first_product;
+    first_product = nullptr;
+    if (!product) {
+      if (!ReadLinkProduct(context, workspace, path, &product, error,
+                           resources_unavailable, internal_error))
+        return false;
+      products.emplace_back(product, loomc_module_release);
+    }
     providers.push_back({product, loomc_make_cstring_view(path.c_str()),
                          LOOMC_LINK_PROVIDER_ROLE_INPUT});
   }
@@ -364,5 +368,31 @@ bool LinkPreparedProducts(
                    primary_helpers.end());
   return LinkProducts(context, linker, workspace, index, providers, roots, {},
                       out, error, internal_error, targets);
+}
+bool LinkAdditionalSource(loomc_context_t *context,
+                          loomc_workspace_t *workspace, loomc_module_t *module,
+                          const char *source_name, const std::string &source,
+                          const std::vector<const char *> &roots,
+                          const LateConfiguration &late, loomc_module_t **out,
+                          std::string *error, bool *internal_error) {
+  Module additional(nullptr, loomc_module_release);
+  if (!ParseConfiguration(context, workspace, source, &additional, error,
+                          internal_error, source_name))
+    return false;
+  loomc_linker_t *raw_linker = nullptr;
+  if (!Status(loomc_linker_create(context, nullptr, loomc_allocator_system(),
+                                  &raw_linker),
+              error, internal_error))
+    return false;
+  Owner<loomc_linker_t, loomc_linker_release> linker(raw_linker,
+                                                     loomc_linker_release);
+  const std::vector<loomc_link_module_provider_t> providers = {
+      {additional.get(), loomc_make_cstring_view(source_name),
+       LOOMC_LINK_PROVIDER_ROLE_INPUT},
+      {module, loomc_make_cstring_view("materialized"),
+       LOOMC_LINK_PROVIDER_ROLE_INPUT},
+  };
+  return LinkProducts(context, linker.get(), workspace, nullptr, providers,
+                      roots, late, out, error, internal_error);
 }
 } // namespace hrx::loom

@@ -68,7 +68,7 @@ def ordinary_assembly(family, resource_stem, publication, context_limit, unsuppo
         ordinary = True,
     )
 
-def custom_assembly(family, resource_stem, publication, context_limit, roots, products, runtime_pool_keys = [], decode_root = None):
+def custom_assembly(family, resource_stem, publication, context_limit, roots, products, runtime_pool_keys = [], decode_root = None, clamped_prefill_family = None):
     """Register real custom products without generating their host/numerical ABI."""
     return struct(
         family = family,
@@ -76,7 +76,8 @@ def custom_assembly(family, resource_stem, publication, context_limit, roots, pr
         resource_stem = resource_stem,
         publication = publication,
         context_limit = context_limit,
-        roots = roots,
+        roots = roots + (shape_roots(clamped_prefill_family) if clamped_prefill_family else []),
+        clamped_prefill_family = clamped_prefill_family,
         decode_root = decode_root,
         products = products,
         ordinary = False,
@@ -186,7 +187,9 @@ def native_registry(name, entries):
     source += "const ArchitectureFiles *SelectArchitecture(std::string_view family) {\n  static const ArchitectureFiles entries[] = {\n"
     for e in entries:
         resources = ["resources::k" + e.resource_stem + suffix for suffix in ["Implementation", "Preparation", "Execution"]]
-        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", ("internal::SpecPublicationLayout(" + json.encode(e.family) + ")") if _spec_policy(e) else "PublicationLayout::" + _PUBLICATIONS[e.publication], ("model::FindArchitectureSpec(" + json.encode(e.family) + ")->context_limit") if _spec_policy(e) else str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr", "{" + ", ".join([json.encode(key) for key in e.runtime_pool_keys]) + "}", json.encode(_model_command_family(e))]) + "},\n"
+        shape_family = getattr(e, "clamped_prefill_family", None)
+        buckets = ["{" + str(rows) + ", " + json.encode(_shape_root(shape_family, rows)) + "}" for rows in _SHAPE_ROWS] if shape_family else []
+        source += "    {" + ", ".join([json.encode(e.family)] + resources + ["resources::kWeights", json.encode("loomify-" + e.family), "{" + ", ".join([json.encode(root) for root in e.roots]) + "}", ("internal::SpecPublicationLayout(" + json.encode(e.family) + ")") if _spec_policy(e) else "PublicationLayout::" + _PUBLICATIONS[e.publication], ("model::FindArchitectureSpec(" + json.encode(e.family) + ")->context_limit") if _spec_policy(e) else str(e.context_limit), json.encode(e.decode_root) if e.decode_root else "nullptr", "internal::" + e.source_facts_symbol if getattr(e, "source_facts_symbol", None) else "nullptr", "{" + ", ".join([json.encode(key) for key in e.runtime_pool_keys]) + "}", json.encode(_model_command_family(e)), "{" + ", ".join(buckets) + "}"]) + "},\n"
     source += "  };\n  for (const auto &entry : entries)\n    if (family == entry.family) return &entry;\n  return nullptr;\n}\n}\n"
     _write_sources(name = name, header = "assembly_registry.h", source = "assembly_registry.cc", header_content = header, source_content = source)
 

@@ -20,7 +20,8 @@ bool LinkNumericalProducts(loomc_context_t *, loomc_workspace_t *,
                            bool retain_source_identity = false,
                            bool *resources_unavailable = nullptr,
                            bool *internal_error = nullptr,
-                           const hrx::loom::LateConfiguration &late = {});
+                           const hrx::loom::LateConfiguration &late = {},
+                           uint64_t prefill_capacity = 0);
 // Loomify composition policy over the shared strict LINK operation. Numerical
 // normalization, when requested, precedes concrete-root validation. Only the
 // selected products are read. Returns one owning result; failure preserves
@@ -33,7 +34,8 @@ bool LinkConfiguredProducts(loomc_context_t *, loomc_workspace_t *,
                             std::string *error,
                             bool *resources_unavailable = nullptr,
                             bool *internal_error = nullptr,
-                            const hrx::loom::LateConfiguration &late = {});
+                            const hrx::loom::LateConfiguration &late = {},
+                            loomc_module_t *first_product = nullptr);
 // Reuse immutable numerical inputs for a series of same-target materialization
 // cases. Prepare providers before linking so setup failures cannot satisfy a
 // caller's expected case rejection. Each case gets its own temporary workspace.

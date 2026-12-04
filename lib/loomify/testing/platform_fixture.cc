@@ -88,8 +88,9 @@ void CheckPlatformMaterialization(const model::ModelDescriptor &m,
                      std::getenv("TEST_WORKSPACE"))
                         .string();
   loomc_module_t *raw = nullptr;
-  ASSERT_TRUE(
-      LinkNumericalProducts(c, w, root, source, *arch, *platform, &raw, &error))
+  ASSERT_TRUE(LinkNumericalProducts(c, w, root, source, *arch, *platform, &raw,
+                                    &error, false, nullptr, nullptr, {},
+                                    prefill_capacity))
       << error;
   Owner<loomc_module_t, loomc_module_release> module(raw, loomc_module_release);
   PrefillAuditReport audit;

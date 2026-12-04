@@ -151,6 +151,20 @@ TEST_P(Qwen35MoePlatformMaterialization, MaterializesActualRows) {
   EXPECT_EQ(ir.find("kernel.launch @llm.platform.paired_projection[") !=
                 std::string::npos,
             rows > 16);
+  // All public buckets survive. Independent bodies are needed only below
+  // capacity, where the wrapper would otherwise change the execution row count.
+  for (uint64_t bucket : {2u, 4u, 8u, 16u, 32u, 64u, 128u, 256u}) {
+    const auto name = "@generated.qwen_t" + std::to_string(bucket) + "_epoch()";
+    const auto start = ir.find(name);
+    ASSERT_NE(start, std::string::npos) << name;
+    const auto end = ir.find("\n}", start);
+    ASSERT_NE(end, std::string::npos) << name;
+    const auto body = std::string_view(ir).substr(start, end - start);
+    EXPECT_EQ(body.find("command.launch @generated.qwen_epoch(") !=
+                  std::string_view::npos,
+              bucket >= rows)
+        << name;
+  }
 }
 INSTANTIATE_TEST_SUITE_P(Geometries, Qwen35MoePlatformMaterialization,
                          ::testing::Values(1u, 17u, 64u, 129u, 512u));

@@ -12,6 +12,10 @@ namespace hrx::loomify_gguf {
 // validation. The builder owns and closes the file on success and failure.
 using SourceFactsReader = bool (*)(FILE *, uint64_t, model::ModelDescriptor *,
                                    std::string *);
+struct ShapeBucket {
+  uint64_t rows;
+  const char *root;
+};
 // Private, finite BUILD-owned products and data-only architecture policy.
 struct ArchitectureFiles {
   const char *family;
@@ -29,6 +33,8 @@ struct ArchitectureFiles {
   SourceFactsReader source_facts_reader = nullptr;
   std::vector<const char *> runtime_pool_keys;
   const char *execution_backbone = nullptr;
+  // These generated roots use min(bucket rows, configured prefill capacity).
+  std::vector<ShapeBucket> clamped_prefill_buckets;
 };
 const ArchitectureFiles *SelectArchitecture(std::string_view family);
 } // namespace hrx::loomify_gguf

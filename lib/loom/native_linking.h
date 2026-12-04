@@ -28,7 +28,8 @@ bool LinkConfiguredProducts(loomc_context_t *, loomc_workspace_t *,
                             loomc_module_t **out, std::string *error,
                             bool *resources_unavailable = nullptr,
                             bool *internal_error = nullptr,
-                            const LateConfiguration &late = {});
+                            const LateConfiguration &late = {},
+                            loomc_module_t *first_product = nullptr);
 
 // Loads an explicit helper product. The caller owns the returned module.
 bool ReadLinkProduct(loomc_context_t *, loomc_workspace_t *,
@@ -51,6 +52,15 @@ bool LinkPreparedProducts(
     const std::string &configuration, const std::vector<const char *> &roots,
     loomc_module_t **out, std::string *error, bool *internal_error,
     const loomc_target_specialization_options_t *targets = nullptr);
+
+// Adds generated source to an existing linked module without materializing
+// either input again. The distinct source name preserves both source tables.
+bool LinkAdditionalSource(loomc_context_t *, loomc_workspace_t *,
+                          loomc_module_t *module, const char *source_name,
+                          const std::string &source,
+                          const std::vector<const char *> &roots,
+                          const LateConfiguration &, loomc_module_t **out,
+                          std::string *error, bool *internal_error);
 
 // Requires each requested global root to have a concrete definition rather
 // than only a declaration. Does not mutate or take ownership of the module.

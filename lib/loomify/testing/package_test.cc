@@ -126,7 +126,7 @@ protected:
     loomc_context_release(context_);
     loomc_target_environment_release(environment_);
   }
-  void Reload(const fs::path &path) {
+  void Reload(const fs::path &path, bool qwen_buckets = false) {
     loomc_module_t *module = nullptr;
     loomc_result_t *result = nullptr;
     ASSERT_TRUE(Ok(loomc_module_deserialize_from_path(
@@ -187,6 +187,26 @@ protected:
           std::string::npos)
           << path;
       loomc_source_release(source);
+      if (qwen_buckets) {
+        for (const char *symbol :
+             {"@generated.qwen_t64_epoch()", "@generated.qwen_t128_epoch()",
+              "@generated.qwen_t256_epoch()"}) {
+          const auto start = text.find(symbol);
+          ASSERT_NE(start, std::string::npos) << symbol;
+          const auto end = text.find("\n}", start);
+          ASSERT_NE(end, std::string::npos) << symbol;
+          const auto body = std::string_view(text).substr(start, end - start);
+          EXPECT_EQ(body.find("command.launch @generated.qwen_epoch(") !=
+                        std::string_view::npos,
+                    std::string_view(symbol) != "@generated.qwen_t64_epoch()")
+              << symbol;
+        }
+        std::string error;
+        EXPECT_TRUE(hrx::loom::ValidateLateConfiguration(
+            context_, workspace_, module,
+            {{"loomify.attention.pool_capacity", "576"}}, &error))
+            << error;
+      }
     }
     if (result)
       loomc_result_release(result);
@@ -1034,7 +1054,8 @@ TEST_F(GgufPackageTest, RealModelsPublishRelocatableSourceAndBytecode) {
            {"prepare.loom", "control.loom", "weights.loom"})
         Reload(relocated / companion);
       Reload(relocated / (format == LOOMC_SOURCE_FORMAT_TEXT ? "model.loom"
-                                                             : "model.loombc"));
+                                                             : "model.loombc"),
+             qwen);
       const auto before = Read(relocated / "model.json");
       package.output_directory = relocated.string();
       EXPECT_FALSE(Publish(*builder, build, package, &error));

@@ -9,6 +9,7 @@
 #include "lib/loomify/materialize_source.h"
 #include "loomc/context.h"
 #include "loomc/pass.h"
+#include "loomc/source.h"
 #include "loomc/workspace.h"
 #include <map>
 #include <memory>
@@ -121,16 +122,83 @@ Workspace CreateWorkspace(std::string *error, bool *internal_error = nullptr) {
     workspace.reset();
   return workspace;
 }
+std::string PrefillForwarders(const char *prefill,
+                              const std::vector<const char *> &buckets) {
+  constexpr std::string_view signature =
+      "() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, "
+      "%rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer)";
+  std::string source = "command.decl public @";
+  source.append(prefill).append(signature).append("\n");
+  for (const auto *bucket : buckets) {
+    source.append("command.def public @").append(bucket).append(signature);
+    source.append(" {\n  command.launch @").append(prefill);
+    source.append(
+        "(%parameters, %residual, %epoch, %rows, %state, %input_ids, %output_ids)"
+        " : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)"
+        "\n  command.return\n}\n");
+  }
+  return source;
+}
+
+bool HasGeneratedPrefillRoots(loomc_module_t *provider, const char *prefill,
+                              const std::vector<ShapeBucket> &buckets) {
+  // Caller-provided library roots may contain a modified product. Only elide
+  // the exact generated forwarding bodies, including their launch ABI.
+  loomc_module_serialize_options_t options{};
+  options.top_level_dialect = loomc_make_cstring_view("command");
+  loomc_source_t *raw = nullptr;
+  const auto status = loomc_module_print_text_to_source(
+      provider, &options, loomc_allocator_system(), &raw);
+  Owner<loomc_source_t, loomc_source_release> printed(raw,
+                                                      loomc_source_release);
+  if (!Status(status, nullptr) || !printed)
+    return false;
+  const auto bytes = loomc_source_contents(printed.get());
+  const std::string_view source(reinterpret_cast<const char *>(bytes.data),
+                                bytes.data_length);
+  constexpr std::string_view buffers =
+      " : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)"
+      "\n  command.return\n}";
+  constexpr std::string_view header =
+      "() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, ";
+  std::string full = std::string("command.def public @") + prefill;
+  full.append(header)
+      .append(
+          "%rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {\n"
+          "  %tokens = config.get @loomify.serving.token_capacity : index\n"
+          "  command.launch @loomify.qwen.epoch[%tokens](%parameters, %residual, "
+          "%epoch, %rows, %state, %input_ids, %output_ids)")
+      .append(buffers);
+  if (source.find(full) == std::string_view::npos)
+    return false;
+  for (const auto &bucket : buckets) {
+    std::string expected = std::string("command.def public @") + bucket.root;
+    expected.append(header)
+        .append(
+            "%map: buffer, %cache: buffer, %input_ids: buffer, %output_ids: buffer) {\n"
+            "  %capacity = config.get @loomify.serving.token_capacity : index\n"
+            "  %bucket = index.constant ")
+        .append(std::to_string(bucket.rows))
+        .append(
+            " : index\n  %bounded = index.cmp ult, %bucket, %capacity : index\n"
+            "  %rows = scf.select %bounded, %bucket, %capacity : index\n"
+            "  command.launch @loomify.qwen.epoch[%rows](%parameters, %residual, "
+            "%epoch, %map, %cache, %input_ids, %output_ids)")
+        .append(buffers);
+    if (source.find(expected) == std::string_view::npos)
+      return false;
+  }
+  return true;
+}
 } // namespace
-bool LinkNumericalProducts(loomc_context_t *context,
-                           loomc_workspace_t *workspace,
-                           const std::string &library_root,
-                           const std::string &configuration,
-                           const ArchitectureFiles &architecture,
-                           const PlatformFiles &platform, loomc_module_t **out,
-                           std::string *error, bool retain_source_identity,
-                           bool *resources_unavailable, bool *internal_error,
-                           const hrx::loom::LateConfiguration &late) {
+
+bool LinkNumericalProducts(
+    loomc_context_t *context, loomc_workspace_t *workspace,
+    const std::string &library_root, const std::string &configuration,
+    const ArchitectureFiles &architecture, const PlatformFiles &platform,
+    loomc_module_t **out, std::string *error, bool retain_source_identity,
+    bool *resources_unavailable, bool *internal_error,
+    const hrx::loom::LateConfiguration &late, uint64_t prefill_capacity) {
   const auto fail = [&](const char *reason) {
     if (error)
       *error = std::string("numerical composition for ") + architecture.family +
@@ -162,9 +230,60 @@ bool LinkNumericalProducts(loomc_context_t *context,
   auto roots = architecture.roots;
   if (retain_source_identity)
     roots.push_back("loomify.source_identity");
-  return LinkConfiguredProducts(context, workspace, configuration, paths, roots,
-                                true, out, error, resources_unavailable,
-                                internal_error, late);
+  std::vector<ShapeBucket> aliases;
+  if (prefill_capacity) {
+    for (const auto &bucket : architecture.clamped_prefill_buckets)
+      if (bucket.rows >= prefill_capacity)
+        aliases.push_back(bucket);
+  }
+  if (aliases.empty())
+    return LinkConfiguredProducts(context, workspace, configuration, paths,
+                                  roots, true, out, error,
+                                  resources_unavailable, internal_error, late);
+
+  loomc_module_t *raw_provider = nullptr;
+  if (!hrx::loom::ReadLinkProduct(context, workspace, paths.front(),
+                                  &raw_provider, error, resources_unavailable,
+                                  internal_error))
+    return false;
+  Module provider(raw_provider, loomc_module_release);
+  if (!HasGeneratedPrefillRoots(provider.get(), roots.front(), aliases))
+    return LinkConfiguredProducts(
+        context, workspace, configuration, paths, roots, true, out, error,
+        resources_unavailable, internal_error, late, provider.get());
+
+  // A clamped bucket executes exactly the full-prefill body. Attach its
+  // public wrapper after the mandatory command inlining and specialization.
+  auto materialized_roots = roots;
+  std::vector<const char *> alias_roots;
+  for (const auto &alias : aliases) {
+    alias_roots.push_back(alias.root);
+    materialized_roots.erase(std::remove_if(materialized_roots.begin(),
+                                            materialized_roots.end(),
+                                            [alias](std::string_view name) {
+                                              return name == alias.root;
+                                            }),
+                             materialized_roots.end());
+  }
+  loomc_module_t *raw_materialized = nullptr;
+  if (!LinkConfiguredProducts(context, workspace, configuration, paths,
+                              materialized_roots, true, &raw_materialized,
+                              error, resources_unavailable, internal_error,
+                              late, provider.get()))
+    return false;
+  Module materialized(raw_materialized, loomc_module_release);
+  loomc_module_t *raw_linked = nullptr;
+  if (!hrx::loom::LinkAdditionalSource(
+          context, workspace, materialized.get(), "loomify-prefill-roots.loom",
+          PrefillForwarders(roots.front(), alias_roots), roots, late,
+          &raw_linked, error, internal_error))
+    return false;
+  Module linked(raw_linked, loomc_module_release);
+  if (!hrx::loom::RequireRootDefinitions(context, linked.get(), roots, error,
+                                         internal_error))
+    return false;
+  *out = linked.release();
+  return true;
 }
 bool LinkConfiguredProducts(loomc_context_t *context,
                             loomc_workspace_t *workspace,
@@ -174,7 +293,8 @@ bool LinkConfiguredProducts(loomc_context_t *context,
                             bool normalize_numerical, loomc_module_t **out,
                             std::string *error, bool *resources_unavailable,
                             bool *internal_error,
-                            const hrx::loom::LateConfiguration &late) {
+                            const hrx::loom::LateConfiguration &late,
+                            loomc_module_t *first_product) {
   if (!context || !workspace || !out || roots.empty()) {
     if (error)
       *error = "native link requires context, workspace, roots and output";
@@ -183,7 +303,7 @@ bool LinkConfiguredProducts(loomc_context_t *context,
   loomc_module_t *raw_linked = nullptr;
   if (!hrx::loom::LinkConfiguredProducts(
           context, workspace, configuration, product_paths, roots, &raw_linked,
-          error, resources_unavailable, internal_error, late))
+          error, resources_unavailable, internal_error, late, first_product))
     return false;
   Owner<loomc_module_t, loomc_module_release> linked(raw_linked,
                                                      loomc_module_release);
