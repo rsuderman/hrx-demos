@@ -544,3 +544,24 @@ template.def<@llm.platform.projection.donor_q6_enabled> priority(10) @llm_platfo
   %enabled = index.cmp ne, %setting, %zero : index
   template.return %enabled : i1
 }
+
+template.decl @llm.platform.projection.llama_cache_projection(%tag: index, %B: index, %control_origin: offset, %map_origin: offset, %plane: offset, %control: buffer, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer, %map: buffer, %cache: buffer)
+
+template.decl @llm.projection.llama_cache_qkv(%capacity: index, %input_width: index, %query_width: index, %kv_width: index, %query_tag: index, %key_tag: index, %value_tag: index, %query_bytes: index, %key_bytes: index, %value_bytes: index, %count: buffer, %input: buffer, %query_weight: view<[%query_bytes]xi8>, %key_weight: view<[%key_bytes]xi8>, %value_weight: view<[%value_bytes]xi8>, %query: buffer, %key: buffer, %value: buffer, %value_plane: offset, %control_origin: offset, %map_origin: offset, %control: buffer, %map: buffer, %cache: buffer)
+
+template.def<@llm.projection.llama_cache_qkv> @llm_projection_llama_cache_qkv(%capacity: index, %input_width: index, %query_width: index, %kv_width: index, %query_tag: index, %key_tag: index, %value_tag: index, %query_bytes: index, %key_bytes: index, %value_bytes: index, %count: buffer, %input: buffer, %query_weight: view<[%query_bytes]xi8>, %key_weight: view<[%key_bytes]xi8>, %value_weight: view<[%value_bytes]xi8>, %query: buffer, %key: buffer, %value: buffer, %value_plane: offset, %control_origin: offset, %map_origin: offset, %control: buffer, %map: buffer, %cache: buffer) where [range(%capacity, 1, 512)] {
+  %P = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)
+  %half = index.constant 2 : offset
+  %pair = index.constant 8 : offset
+  %origin = index.constant 0 : offset
+  %elements = index.mul %P, %input_width : index
+  %HB = index.scale %elements, %half : index, offset -> offset
+  %SB = index.scale %P, %pair : index, offset -> offset
+  %prepared = buffer.alloca<global> align(256) %HB : buffer
+  %scales = buffer.alloca<global> align(256) %SB : buffer
+  kernel.launch @llm.projection.prepare_scaled_f16[%capacity, %P, %input_width](%capacity, %P, %input_width, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+  template.apply<@llm.projection.regular_store>(%capacity, %P, %input_width, %query_width, %query_tag, %query_bytes, %count, %prepared, %scales, %query_weight, %query) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%query_bytes]xi8>, buffer)
+  template.apply<@llm.projection.regular_store>(%capacity, %P, %input_width, %kv_width, %key_tag, %key_bytes, %count, %prepared, %scales, %key_weight, %key) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%key_bytes]xi8>, buffer)
+  template.apply<@llm.platform.projection.llama_cache_projection>(%value_tag, %value_bytes, %control_origin, %map_origin, %value_plane, %control, %count, %prepared, %scales, %value_weight, %value, %map, %cache) : (index, index, offset, offset, offset, buffer, buffer, buffer, buffer, view<[%value_bytes]xi8>, buffer, buffer, buffer)
+  template.return
+}

@@ -156,7 +156,7 @@ kernel.def target(@llm.platform.attention.llama_prepare.wave32) @llama32_rotary_
   %tokens = index.constant 512 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%one, %tokens, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%layer: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %control: buffer, %map: buffer, %factors: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %cache: buffer) {
+} launch(%direct_value: index, %layer: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %control: buffer, %map: buffer, %factors: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %cache: buffer) {
   %tokens = index.constant 512 : index
   %capacity = index.constant 4096 : index
   %zero = index.constant 0 : index
@@ -195,6 +195,14 @@ kernel.def target(@llm.platform.attention.llama_prepare.wave32) @llama32_rotary_
     %v_view = buffer.view %v[%origin] : buffer -> view<512x8x128xf32>
     %key_cache = buffer.view %cache[%ko] : buffer -> view<4096x8x128xf16>
     %value_cache = buffer.view %cache[%vo] : buffer -> view<4096x8x128xf16>
+    %complete_rows = scalar.constant 512 : i32
+    %complete = scalar.cmpi eq, %active, %complete_rows : i32
+    %starts_at_zero = index.cmp eq, %token, %position : index
+    %fresh = scalar.andi %complete, %starts_at_zero : i1
+    %value_direct = index.cmp ne, %direct_value, %zero : index
+    %value_ready = scalar.andi %fresh, %value_direct : i1
+    %false = scalar.constant false : i1
+    %publish_value = scalar.cmpi eq, %value_ready, %false : i1
     scf.for %head = [%wave to %heads step %eight] {
       %is_query = index.cmp ult, %head, %query_heads : index
       scf.if %is_query {
@@ -215,28 +223,30 @@ kernel.def target(@llm.platform.attention.llama_prepare.wave32) @llama32_rotary_
           %k_odd0 = view.load %k_view[%token, %kh, %odd0] : view<512x8x128xf32> -> f32
           %k_low0, %k_high0 = template.apply<@llm.rotary.adjacent_pair>(%k_even0, %k_odd0, %sin0, %cos0) : (f32, f32, f32, f32) -> (f32, f32)
           %key_even0 = scalar.fptrunc %k_low0 : f32 to f16
-          %raw_even0 = view.load %v_view[%token, %kh, %even0] : view<512x8x128xf32> -> f32
-          %value_even0 = scalar.fptrunc %raw_even0 : f32 to f16
           view.store %key_even0, %key_cache[%physical, %kh, %even0] : f16, view<4096x8x128xf16>
-          view.store %value_even0, %value_cache[%physical, %kh, %even0] : f16, view<4096x8x128xf16>
           %key_odd0 = scalar.fptrunc %k_high0 : f32 to f16
-          %raw_odd0 = view.load %v_view[%token, %kh, %odd0] : view<512x8x128xf32> -> f32
-          %value_odd0 = scalar.fptrunc %raw_odd0 : f32 to f16
           view.store %key_odd0, %key_cache[%physical, %kh, %odd0] : f16, view<4096x8x128xf16>
-          view.store %value_odd0, %value_cache[%physical, %kh, %odd0] : f16, view<4096x8x128xf16>
           %k_even1 = view.load %k_view[%token, %kh, %even1] : view<512x8x128xf32> -> f32
           %k_odd1 = view.load %k_view[%token, %kh, %odd1] : view<512x8x128xf32> -> f32
           %k_low1, %k_high1 = template.apply<@llm.rotary.adjacent_pair>(%k_even1, %k_odd1, %sin1, %cos1) : (f32, f32, f32, f32) -> (f32, f32)
           %key_even1 = scalar.fptrunc %k_low1 : f32 to f16
-          %raw_even1 = view.load %v_view[%token, %kh, %even1] : view<512x8x128xf32> -> f32
-          %value_even1 = scalar.fptrunc %raw_even1 : f32 to f16
           view.store %key_even1, %key_cache[%physical, %kh, %even1] : f16, view<4096x8x128xf16>
-          view.store %value_even1, %value_cache[%physical, %kh, %even1] : f16, view<4096x8x128xf16>
           %key_odd1 = scalar.fptrunc %k_high1 : f32 to f16
-          %raw_odd1 = view.load %v_view[%token, %kh, %odd1] : view<512x8x128xf32> -> f32
-          %value_odd1 = scalar.fptrunc %raw_odd1 : f32 to f16
           view.store %key_odd1, %key_cache[%physical, %kh, %odd1] : f16, view<4096x8x128xf16>
-          view.store %value_odd1, %value_cache[%physical, %kh, %odd1] : f16, view<4096x8x128xf16>
+          scf.if %publish_value {
+            %raw_even0 = view.load %v_view[%token, %kh, %even0] : view<512x8x128xf32> -> f32
+            %value_even0 = scalar.fptrunc %raw_even0 : f32 to f16
+            view.store %value_even0, %value_cache[%physical, %kh, %even0] : f16, view<4096x8x128xf16>
+            %raw_odd0 = view.load %v_view[%token, %kh, %odd0] : view<512x8x128xf32> -> f32
+            %value_odd0 = scalar.fptrunc %raw_odd0 : f32 to f16
+            view.store %value_odd0, %value_cache[%physical, %kh, %odd0] : f16, view<4096x8x128xf16>
+            %raw_even1 = view.load %v_view[%token, %kh, %even1] : view<512x8x128xf32> -> f32
+            %value_even1 = scalar.fptrunc %raw_even1 : f32 to f16
+            view.store %value_even1, %value_cache[%physical, %kh, %even1] : f16, view<4096x8x128xf16>
+            %raw_odd1 = view.load %v_view[%token, %kh, %odd1] : view<512x8x128xf32> -> f32
+            %value_odd1 = scalar.fptrunc %raw_odd1 : f32 to f16
+            view.store %value_odd1, %value_cache[%physical, %kh, %odd1] : f16, view<4096x8x128xf16>
+          }
         }
       }
     }

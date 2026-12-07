@@ -10,7 +10,9 @@ func.decl pure @loomify.config.layer_attention(%layer: index) -> (index, index, 
 
 config.def @llm.platform.attention.llama_fused_rope = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
-kernel.decl @llama32_rotary_publish_kv() launch(%layer: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %control: buffer, %map: buffer, %factors: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %cache: buffer)
+config.def @llm.platform.attention.llama_direct_value_cache = 0 : %enabled: index where [range(%enabled, 0, 1)]
+
+kernel.decl @llama32_rotary_publish_kv() launch(%direct_value: index, %layer: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %control: buffer, %map: buffer, %factors: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %cache: buffer)
 
 kernel.decl @llama32_rotary_query(%token_capacity0: index) launch(%control_kind: index, %control_origin: offset, %token_begin: index, %control: buffer, %factors: buffer, %projection: buffer, %query: buffer)
 
@@ -78,11 +80,6 @@ command.def @loomify.llama.attention(%layer: index, %phase: index, %rows: index,
   %query = buffer.alloca<global> align(256) %q_storage_bytes : buffer
   %attended = buffer.alloca<global> align(256) %q_storage_bytes : buffer
   %projected = buffer.alloca<global> align(256) %hidden_bytes : buffer
-  scf.if %promoted {
-    template.apply<@llm.projection.matrix_qkv>(%rows, %hidden, %q_size, %kv, %q_tag, %k_tag, %v_tag, %q_bytes, %k_bytes, %v_bytes, %count, %normalized, %q_weight, %k_weight, %v_weight, %q, %k, %v) : (index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%q_bytes]xi8>, view<[%k_bytes]xi8>, view<[%v_bytes]xi8>, buffer, buffer, buffer)
-  } else {
-    template.apply<@llm.projection.policy_qkv>(%zero, %rows, %hidden, %q_size, %kv, %q_tag, %k_tag, %v_tag, %q_bytes, %k_bytes, %v_bytes, %count, %normalized, %q_weight, %k_weight, %v_weight, %q, %k, %v) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%q_bytes]xi8>, view<[%k_bytes]xi8>, view<[%v_bytes]xi8>, buffer, buffer, buffer)
-  }
   %rope_setting = config.get @llm.platform.attention.llama_fused_rope : index
   %rope_enabled = index.cmp ne, %rope_setting, %zero : index
   %rows512 = index.constant 512 : index
@@ -105,8 +102,37 @@ command.def @loomify.llama.attention(%layer: index, %phase: index, %rows: index,
   %workload_fit = scalar.andi %span_fit, %layout_fit : i1
   %shape_fit = scalar.andi %model_fit, %workload_fit : i1
   %fused = scalar.andi %rope_enabled, %shape_fit : i1
+  %value_setting = config.get @llm.platform.attention.llama_direct_value_cache : index
+  %q4 = index.constant 12 : index
+  %q6 = index.constant 14 : index
+  %key_q4 = index.cmp eq, %k_tag, %q4 : index
+  %query_q4 = index.cmp eq, %q_tag, %q4 : index
+  %value_q4 = index.cmp eq, %v_tag, %q4 : index
+  %value_q6 = index.cmp eq, %v_tag, %q6 : index
+  %value_fit = scalar.ori %value_q4, %value_q6 : i1
+  %qk_fit = scalar.andi %key_q4, %query_q4 : i1
+  %codecs_fit = scalar.andi %qk_fit, %value_fit : i1
+  %hidden_fit = index.cmp eq, %hidden, %c4096 : index
+  %projection_fit = scalar.andi %codecs_fit, %hidden_fit : i1
+  %direct_fit = scalar.andi %projection_fit, %fused : i1
+  %direct_value = scf.select %direct_fit, %value_setting, %zero : index
+  %direct = index.cmp ne, %direct_value, %zero : index
+  scf.if %direct {
+    %plane_bytes = index.constant 8388608 : offset
+    %key_index = index.mul %layer, %two : index
+    %plane_offset = index.scale %key_index, %plane_bytes : index, offset -> offset
+    %key_plane = index.add %cache_base, %plane_offset : offset
+    %value_plane = index.add %key_plane, %plane_bytes : offset
+    template.apply<@llm.projection.llama_cache_qkv>(%rows, %hidden, %q_size, %kv, %q_tag, %k_tag, %v_tag, %q_bytes, %k_bytes, %v_bytes, %count, %normalized, %q_weight, %k_weight, %v_weight, %q, %k, %v, %value_plane, %control_origin, %map_origin, %control, %map, %cache) : (index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%q_bytes]xi8>, view<[%k_bytes]xi8>, view<[%v_bytes]xi8>, buffer, buffer, buffer, offset, offset, offset, buffer, buffer, buffer)
+  } else {
+    scf.if %promoted {
+      template.apply<@llm.projection.matrix_qkv>(%rows, %hidden, %q_size, %kv, %q_tag, %k_tag, %v_tag, %q_bytes, %k_bytes, %v_bytes, %count, %normalized, %q_weight, %k_weight, %v_weight, %q, %k, %v) : (index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%q_bytes]xi8>, view<[%k_bytes]xi8>, view<[%v_bytes]xi8>, buffer, buffer, buffer)
+    } else {
+      template.apply<@llm.projection.policy_qkv>(%zero, %rows, %hidden, %q_size, %kv, %q_tag, %k_tag, %v_tag, %q_bytes, %k_bytes, %v_bytes, %count, %normalized, %q_weight, %k_weight, %v_weight, %q, %k, %v) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%q_bytes]xi8>, view<[%k_bytes]xi8>, view<[%v_bytes]xi8>, buffer, buffer, buffer)
+    }
+  }
   scf.if %fused {
-    kernel.launch @llama32_rotary_publish_kv(%layer, %cache_base, %control_origin, %map_origin, %control, %map, %factors, %q, %k, %v, %query, %cache) : (index, offset, offset, offset, buffer, buffer, view<[%factor_count]xf32>, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @llama32_rotary_publish_kv(%direct_value, %layer, %cache_base, %control_origin, %map_origin, %control, %map, %factors, %q, %k, %v, %query, %cache) : (index, index, offset, offset, offset, buffer, buffer, view<[%factor_count]xf32>, buffer, buffer, buffer, buffer, buffer)
   } else {
     kernel.launch @llama32_rotary_query[%rows](%phase, %control_origin, %zero, %control, %factors, %q, %query) : [index](index, offset, index, buffer, view<[%factor_count]xf32>, buffer, buffer)
     kernel.launch @llama32_publish_kv[%rows](%layer, %cache_base, %phase, %control_origin, %zero, %map_origin, %control, %map, %factors, %k, %v, %cache) : [index](index, offset, index, offset, index, offset, buffer, buffer, view<[%factor_count]xf32>, buffer, buffer, buffer)
@@ -129,3 +155,5 @@ template.decl @llm.projection.matrix_attention_inputs(%parameters: buffer, %laye
 template.decl @llm.projection.matrix_qkv(%capacity: index, %input_width: index, %query_width: index, %kv_width: index, %query_tag: index, %key_tag: index, %value_tag: index, %query_bytes: index, %key_bytes: index, %value_bytes: index, %count: buffer, %input: buffer, %query_weight: view<[%query_bytes]xi8>, %key_weight: view<[%key_bytes]xi8>, %value_weight: view<[%value_bytes]xi8>, %query: buffer, %key: buffer, %value: buffer)
 
 template.decl @llm.projection.matrix(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.llama_cache_qkv(%capacity: index, %input_width: index, %query_width: index, %kv_width: index, %query_tag: index, %key_tag: index, %value_tag: index, %query_bytes: index, %key_bytes: index, %value_bytes: index, %count: buffer, %input: buffer, %query_weight: view<[%query_bytes]xi8>, %key_weight: view<[%key_bytes]xi8>, %value_weight: view<[%value_bytes]xi8>, %query: buffer, %key: buffer, %value: buffer, %value_plane: offset, %control_origin: offset, %map_origin: offset, %control: buffer, %map: buffer, %cache: buffer)

@@ -758,3 +758,26 @@ template.def<@llm.platform.regular_projection> priority(20) @llm_platform_regula
   kernel.launch @llm.platform.regular_projection.codec30[%fallback_rows, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
   template.return
 }
+
+kernel.decl @llm.platform.q4k_donor_m256_value_cache(%rows: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %cache: buffer, %map: buffer, %map_origin: offset, %plane: offset, %y: buffer, %control: buffer, %control_origin: offset)
+
+kernel.decl @llm.platform.q6k_donor_m256_value_cache(%rows: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %cache: buffer, %map: buffer, %map_origin: offset, %plane: offset, %y: buffer, %control: buffer, %control_origin: offset)
+
+template.decl @llm.platform.projection.llama_cache_projection(%tag: index, %B: index, %control_origin: offset, %map_origin: offset, %plane: offset, %control: buffer, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer, %map: buffer, %cache: buffer)
+
+template.def<@llm.platform.projection.llama_cache_projection> @llm_platform_llama_cache_projection(%tag: index, %B: index, %control_origin: offset, %map_origin: offset, %plane: offset, %control: buffer, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer, %map: buffer, %cache: buffer) {
+  %rows = index.constant 512 : index
+  %width = index.constant 4096 : index
+  %kv = index.constant 1024 : index
+  %q4 = index.constant 12 : index
+  %full_rows, %fallback_rows = func.call readonly @llm.platform.projection.full_count_rows(%rows, %count) : (index, buffer) -> (index, index)
+  %is_q4 = index.cmp eq, %tag, %q4 : index
+  scf.if %is_q4 {
+    kernel.launch @llm.platform.q4k_donor_m256_value_cache[%full_rows, %kv](%rows, %width, %kv, %input, %scales, %weight, %cache, %map, %map_origin, %plane, %output, %control, %control_origin) : [index, index](index, index, index, buffer, buffer, view<[%B]xi8>, buffer, buffer, offset, offset, buffer, buffer, offset)
+    kernel.launch @llm.platform.regular_projection.codec12[%fallback_rows, %kv](%rows, %rows, %width, %kv, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+  } else {
+    kernel.launch @llm.platform.q6k_donor_m256_value_cache[%full_rows, %kv](%rows, %width, %kv, %input, %scales, %weight, %cache, %map, %map_origin, %plane, %output, %control, %control_origin) : [index, index](index, index, index, buffer, buffer, view<[%B]xi8>, buffer, buffer, offset, offset, buffer, buffer, offset)
+    kernel.launch @llm.platform.regular_projection.codec14[%fallback_rows, %kv](%rows, %rows, %width, %kv, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+  }
+  template.return
+}

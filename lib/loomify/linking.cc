@@ -288,6 +288,10 @@ bool LinkNumericalProducts(loomc_context_t *context,
     }
     if (prefill_capacity == 512 && family == "llama") {
       bindings.push_back(
+          {loomc_make_cstring_view(
+               "llm.platform.attention.llama_direct_value_cache"),
+           loomc_make_cstring_view("1")});
+      bindings.push_back(
           {loomc_make_cstring_view("llm.platform.attention.llama_fused_rope"),
            loomc_make_cstring_view("1")});
       bindings.push_back({loomc_make_cstring_view(
