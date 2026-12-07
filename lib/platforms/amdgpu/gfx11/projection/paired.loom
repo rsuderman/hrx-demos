@@ -302,7 +302,7 @@ func.decl readonly @llm.platform.projection.full_count_rows(%rows: index, %count
 template.decl @llm.platform.paired_projection_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
 
 template.def<@llm.platform.paired_projection_store> @llm_platform_paired_projection_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer) {
-  %enabled = template.apply<@llm.platform.projection.donor_swiglu_enabled>() : () -> (i1)
+  %enabled = template.apply<@llm.platform.projection.donor_swiglu_enabled>(%K, %N) : (index, index) -> (i1)
   %zero = index.constant 0 : index
   %rows = index.constant 512 : index
   %q4k = index.constant 12 : index
@@ -405,9 +405,9 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.pair
 // The preparation and consumption already use the donor's scaled F16 inputs
 // and activated F32 outputs. This specialization keeps the donor's staging,
 // two weight streams, WMMA loop and SwiGLU epilogue together.
-template.decl @llm.platform.projection.donor_swiglu_enabled() -> (i1)
+template.decl @llm.platform.projection.donor_swiglu_enabled(%K: index, %N: index) -> (i1)
 
-template.def<@llm.platform.projection.donor_swiglu_enabled> @llm_platform_projection_donor_swiglu_disabled() -> (i1) {
+template.def<@llm.platform.projection.donor_swiglu_enabled> @llm_platform_projection_donor_swiglu_disabled(%K: index, %N: index) -> (i1) {
   %disabled = scalar.constant false : i1
   template.return %disabled : i1
 }

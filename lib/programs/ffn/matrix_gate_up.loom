@@ -284,11 +284,22 @@ template.def<@llm.projection.regular_pair> @llm_projection_regular_pair(%C: inde
 
 config.def @llm.platform.projection.donor_swiglu_m256 = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
-template.decl @llm.platform.projection.donor_swiglu_enabled() -> (i1)
+config.def @llm.platform.projection.donor_swiglu_m256_k4096_n12288 = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
-template.def<@llm.platform.projection.donor_swiglu_enabled> priority(10) @llm_platform_projection_donor_swiglu_configured() -> (i1) {
+template.decl @llm.platform.projection.donor_swiglu_enabled(%K: index, %N: index) -> (i1)
+
+template.def<@llm.platform.projection.donor_swiglu_enabled> priority(10) @llm_platform_projection_donor_swiglu_configured(%K: index, %N: index) -> (i1) {
   %setting = config.get @llm.platform.projection.donor_swiglu_m256 : index
   %zero = index.constant 0 : index
   %enabled = index.cmp ne, %setting, %zero : index
-  template.return %enabled : i1
+  %shape_setting = config.get @llm.platform.projection.donor_swiglu_m256_k4096_n12288 : index
+  %shape_enabled = index.cmp ne, %shape_setting, %zero : index
+  %width = index.constant 4096 : index
+  %intermediate = index.constant 12288 : index
+  %k_ok = index.cmp eq, %K, %width : index
+  %n_ok = index.cmp eq, %N, %intermediate : index
+  %shape = scalar.andi %k_ok, %n_ok : i1
+  %shape_route = scalar.andi %shape_enabled, %shape : i1
+  %donor = scalar.ori %enabled, %shape_route : i1
+  template.return %donor : i1
 }

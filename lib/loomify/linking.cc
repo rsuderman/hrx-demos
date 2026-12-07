@@ -297,6 +297,11 @@ bool LinkNumericalProducts(loomc_context_t *context,
                               "llm.platform.projection.donor_q4_plain_m256"),
                           loomc_make_cstring_view("1")});
     }
+    if (prefill_capacity == 512 && family == "qwen3")
+      bindings.push_back(
+          {loomc_make_cstring_view(
+               "llm.platform.projection.donor_swiglu_m256_k4096_n12288"),
+           loomc_make_cstring_view("1")});
     if (prefill_capacity == 512 && qwen3_full_flash2)
       bindings.push_back({loomc_make_cstring_view(
                               "llm.platform.attention.qwen3_full_flash2_gqa4"),
