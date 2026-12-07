@@ -115,7 +115,8 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
     %math_fit = scalar.andi %scale_fit, %four_ok : i1
     %contract_fit = scalar.andi %packet_fit, %math_fit : i1
     %donor_shape = scalar.andi %contract_fit, %enabled : i1
-    %scalar_rows, %bulk_heads, %donor_grid = func.call readonly @llm.attention.flash_prefill_donor_counts(%rows, %kh, %capacity, %minimum, %zero, %control_origin, %control, %donor_shape) : (index, index, index, index, index, offset, buffer, i1) -> (index, index, index)
+    %allow_continuation = scalar.constant true : i1
+    %scalar_rows, %bulk_heads, %donor_grid = func.call readonly @llm.attention.flash_prefill_donor_counts(%rows, %kh, %capacity, %minimum, %zero, %control_origin, %control, %donor_shape, %allow_continuation) : (index, index, index, index, index, offset, buffer, i1, i1) -> (index, index, index)
     %pooled = index.cmp ne, %pool, %zero : index
     %physical_rows = scf.select %pooled, %pool, %capacity : index
     %plane_stride = index.scale %physical_rows, %row_stride : index, offset -> offset
@@ -151,4 +152,4 @@ config.def @llm.platform.attention.llama_full_flash2 = 0 : %enabled: index where
 
 kernel.decl @llm.platform.attention.loomfun_flash2_h128_gqa4(%tokens: index, %heads: index) launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer)
 
-func.decl readonly @llm.attention.flash_prefill_donor_counts(%C: index, %KH: index, %capacity: index, %minimum_active: index, %minimum_position: index, %co: offset, %control: buffer, %direct_shape: i1) -> (index, index, index)
+func.decl readonly @llm.attention.flash_prefill_donor_counts(%C: index, %KH: index, %capacity: index, %minimum_active: index, %minimum_position: index, %co: offset, %control: buffer, %direct_shape: i1, %allow_continuation: i1) -> (index, index, index)

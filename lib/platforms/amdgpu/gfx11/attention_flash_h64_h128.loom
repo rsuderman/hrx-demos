@@ -1626,7 +1626,7 @@ kernel.def target(@llm.platform.attention.flash2.wave32) @llm.platform.attention
   kernel.return
 }
 
-func.def readonly inline @llm.attention.flash_prefill_donor_counts(%C: index, %KH: index, %capacity: index, %minimum_active: index, %minimum_position: index, %co: offset, %control: buffer, %direct_shape: i1) -> (index, index, index) {
+func.def readonly inline @llm.attention.flash_prefill_donor_counts(%C: index, %KH: index, %capacity: index, %minimum_active: index, %minimum_position: index, %co: offset, %control: buffer, %direct_shape: i1, %allow_continuation: i1) -> (index, index, index) {
   %zero = index.constant 0 : index
   %zero32 = scalar.constant 0 : i32
   %C32 = index.cast %C : index to i32
@@ -1660,8 +1660,9 @@ func.def readonly inline @llm.attention.flash_prefill_donor_counts(%C: index, %K
   %bulk_kh = scf.select %selected, %KH, %zero : index
   %full = index.cmp eq, %active, %C : index
   %fresh = scalar.cmpi eq, %base, %zero32 : i32
-  %fresh_full = scalar.andi %full, %fresh : i1
-  %donor_ok = scalar.andi %fresh_full, %direct_shape : i1
+  %position_allowed = scalar.ori %fresh, %allow_continuation : i1
+  %full_allowed = scalar.andi %full, %position_allowed : i1
+  %donor_ok = scalar.andi %full_allowed, %direct_shape : i1
   %use_donor = scalar.andi %selected, %donor_ok : i1
   %legacy_heads = scf.select %use_donor, %zero, %bulk_kh : index
   %donor_heads = scf.select %use_donor, %bulk_kh, %zero : index

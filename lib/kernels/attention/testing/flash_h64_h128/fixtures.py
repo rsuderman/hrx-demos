@@ -754,9 +754,84 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
             args,
         )
     text = "".join(out.lines)
+    if ordinary_full and not (ordinary_pair or ordinary_partial):
+        text += emit_donor_routes(helper)
     if destination is None:
         return text
     Path(destination).write_text(text)
+
+
+def emit_donor_routes(helper):
+    """Check the caller policy and complementary routes at the cache boundary."""
+    out = helper.Emit()
+    out.add("""
+func.decl readonly @llm.attention.flash_prefill_donor_counts(%C:index,%KH:index,%capacity:index,%minimum_active:index,%minimum_position:index,%co:offset,%control:buffer,%direct_shape:i1,%allow_continuation:i1) -> (index,index,index)
+
+kernel.def @flash.fixture.record_donor_routes(%groups:index) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one,%groups,%one) workgroup_size(%one,%one,%one) : index
+} launch(%slot0:index,%routes:buffer) {
+  %slot = index.assume %slot0 [range(%slot0,0,2)] : index
+  %zero = index.constant 0 : index
+  %gid = kernel.workgroup.id<y> : index
+  %first = index.cmp eq, %gid, %zero : index
+  scf.if %first {
+    %origin = index.constant 0 : offset
+    %v = buffer.view %routes[%origin] : buffer -> view<3xi32>
+    %groups = kernel.workgroup.count<y> : index
+    %extent = index.cast %groups : index to i32
+    view.store %extent,%v[%slot] : i32, view<3xi32>
+  }
+  kernel.return
+}
+""")
+    cases = [
+        (8, True, 512, 65, (0, 0, 8)),
+        (8, True, 512, 3584, (0, 0, 8)),
+        (8, True, 512, 3585, (0, 8, 0)),
+        (8, True, 512, 4080, (512, 0, 0)),
+        (8, True, 511, 65, (0, 8, 0)),
+        (8, False, 512, 0, (0, 0, 8)),
+        (8, False, 512, 65, (0, 8, 0)),
+        (2, False, 512, 0, (0, 0, 2)),
+        (2, False, 512, 65, (0, 2, 0)),
+    ]
+    for heads, allow, count, base, expected in cases:
+        name = f"donor_h{heads}_continue{int(allow)}_n{count}_b{base}"
+        args = ["control", "routes"]
+        out.func(name + ".init", args)
+        out.view("control", 5, "i32")
+        out.put("control", 3, count, 5, "i32")
+        out.put("control", 4, base, 5, "i32")
+        out.zero("routes", 3, "i32")
+        out.end()
+        out.func(name + ".expected", args)
+        out.view("routes", 3, "i32")
+        for index, value in enumerate(expected):
+            out.put("routes", index, value, 3, "i32")
+        out.end()
+        out.command(
+            name + ".actual",
+            args,
+            f"""  %rows = index.constant 512 : index
+  %heads = index.constant {heads} : index
+  %capacity = index.constant 4096 : index
+  %minimum = index.constant 17 : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 12 : offset
+  %enabled = scalar.constant true : i1
+  %allow = scalar.constant {str(allow).lower()} : i1
+  %scalar,%bulk,%donor = func.call readonly @llm.attention.flash_prefill_donor_counts(%rows,%heads,%capacity,%minimum,%zero,%origin,%control,%enabled,%allow) : (index,index,index,index,index,offset,buffer,i1,i1) -> (index,index,index)
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  kernel.launch @flash.fixture.record_donor_routes[%scalar](%zero,%routes) : [index](index,buffer)
+  kernel.launch @flash.fixture.record_donor_routes[%bulk](%one,%routes) : [index](index,buffer)
+  kernel.launch @flash.fixture.record_donor_routes[%donor](%two,%routes) : [index](index,buffer)""",
+        )
+        out.scenario(
+            name, [("control", 5, "i32", 99), ("routes", 3, "i32", 99)], ["routes"]
+        )
+    return "".join(out.lines)
 
 
 def emit_qk_finite_policy(helper, destination):
