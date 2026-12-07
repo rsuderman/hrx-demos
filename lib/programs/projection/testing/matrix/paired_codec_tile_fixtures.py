@@ -21,6 +21,7 @@ def emit(
     entrypoint="prepared",
     local_256=False,
     ordinary_tile=False,
+    group_trials=False,
 ):
     assert entrypoint in ("prepared", "matrix", "dense")
     assert not ordinary_tile or (
@@ -205,10 +206,13 @@ func.def @{name}.expected({args}) {{
                 actives = (0, rows)
             if local_256 and (gt, ut) == (12, 12):
                 actives += (-1, rows + 1)
+            if group_trials:
+                out.append(f"check.scenario @{name}_counts {{\n")
             for active in actives:
                 scenario = f"{name}_a{active}"
-                out.append(f"""check.scenario @{scenario} {{
-  check.trial[1](%trial:index,%entropy:check.entropy) {{
+                if not group_trials:
+                    out.append(f"check.scenario @{scenario} {{\n")
+                out.append(f"""  check.trial[1](%trial:index,%entropy:check.entropy) {{
     %input=check.generate.fill value(-777.0):tensor<{input_rows*K}xf32>
     %gate=check.generate.fill value(0):tensor<{len(gw)}xi8>
     %up=check.generate.fill value(0):tensor<{len(uw)}xi8>
@@ -231,20 +235,28 @@ func.def @{name}.expected({args}) {{
       check.expect.bitwise actual(%count) expected(%count):tensor<3xi32>
     }}
   }}
-  check.return
+""")
+                if not group_trials:
+                    out.append(f"""  check.return
 }}
 check.benchmark<@{scenario}> @bench_{scenario}
 """)
+            if group_trials:
+                out.append("  check.return\n}\n")
     Path(destination).write_text("".join(out))
 
 
 if __name__ == "__main__":
+    group_trials = "--group-trials" in sys.argv
+    if group_trials:
+        sys.argv.remove("--group-trials")
     if len(sys.argv) > 2 and sys.argv[2] in ("--local-256", "--ordinary-local-256"):
         emit(
             sys.argv[1],
             int(sys.argv[3]) if len(sys.argv) > 3 else 0,
             local_256=True,
             ordinary_tile=sys.argv[2] == "--ordinary-local-256",
+            group_trials=group_trials,
         )
     else:
         emit(
@@ -252,4 +264,5 @@ if __name__ == "__main__":
             int(sys.argv[2]) if len(sys.argv) > 2 else 0,
             len(sys.argv) > 3 and sys.argv[3] == "public",
             sys.argv[4] if len(sys.argv) > 4 else "prepared",
+            group_trials=group_trials,
         )

@@ -1472,7 +1472,35 @@ _PUBLIC_PAIR_CASES = [
     checks = [":" + name + "_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "public_pair_provider",
-) for name, capacity, entrypoint in _PUBLIC_PAIR_CASES]
+) for name, capacity, entrypoint in _PUBLIC_PAIR_CASES if name != "public_pair_c17"]
+
+# Reuse prepared products across count variants in this bytecode-only pilot.
+# The original fixtures keep individual diagnostic cases and benchmark aliases.
+genrule(
+    name = "public_pair_c17_grouped_fixtures",
+    testonly = True,
+    outs = ["public_pair_c17_grouped_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location paired_codec_tile_fixtures.py) $@ 17 public prepared --group-trials",
+    tools = [
+        "paired_codec_tile_fixtures.py",
+        ":codec_fixture_helpers",
+    ],
+)
+
+[loom_test(
+    name = "public_pair_c17_" + form + "_test",
+    size = "medium",
+    srcs = [
+        ":public_pair_c17_grouped_fixtures" if form == "bc" else ":public_pair_c17_fixtures",
+        ":public_pair_provider_" + form,
+    ],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if form == "text" else [],
+) for form in [
+    "text",
+    "bc",
+]]
 
 genrule(
     name = "pair_fixtures",
