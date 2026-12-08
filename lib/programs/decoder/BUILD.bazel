@@ -44,6 +44,7 @@ filegroup(
     srcs = [
         "padded_attention.loom",
         "padded_split.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_paged16.loom",
         "//lib/programs/attention:decode_wide.loom",
         "//lib/kernels/attention:padded_split.loom",
         "//lib/kernels/attention:padded_rows.loom",
@@ -70,6 +71,7 @@ filegroup(
     name = "scaled_attention_sources",
     srcs = [
         "scaled_attention.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_paged16.loom",
         "//lib/programs/attention:decode_wide.loom",
         "//lib/kernels/attention:scaled_rows.loom",
         "//lib/kernels/attention:padded_split.loom",

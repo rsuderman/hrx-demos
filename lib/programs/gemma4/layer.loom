@@ -34,7 +34,11 @@ command.decl @loomify.gemma4.ple_inject(%layer: index, %C: index) launch(%parame
 
 // The caller owns the checked count and control produced by validate_chunk
 // for this row capacity and descriptor origin.
-command.def @loomify.gemma4.layer_validated(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %ce: buffer, %map: buffer, %cache: buffer, %cc: buffer, %ple: buffer) where [range(%C, 1, 512)] {
+command.decl @loomify.gemma4.ple_project_layer(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ple: buffer, %projected: buffer)
+
+kernel.decl @llm.projection.singleton_post_add_scale_norm(%tokens: index) launch(%rows: index, %projected: buffer, %post: buffer, %residual: buffer, %next: buffer, %normalized: buffer, %scale: buffer, %count: buffer, %epsilon: f32)
+
+command.def @loomify.gemma4.layer_prepared(%layer: index, %C: index, %origin: offset, %use_prepared: i1, %publish_next: i1) launch(%parameters: buffer, %residual: buffer, %ce: buffer, %map: buffer, %cache: buffer, %cc: buffer, %ple: buffer, %prepared: buffer) where [range(%C, 1, 512)] {
   %E = config.get @loomify.model.hidden_size : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   %word = index.constant 4 : offset
@@ -48,8 +52,13 @@ command.def @loomify.gemma4.layer_validated(%layer: index, %C: index, %origin: o
   %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%E]xf32>
   %post_gamma = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%E]xf32>
   %scale = command.parameter %parameters, "blk.{}.layer_output_scale.weight"[%layer] : view<1xf32>
-  kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %cc, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
-  command.launch @loomify.gemma4.attention[%layer, %C, %origin](%parameters, %normal, %cc, %ce, %map, %cache, %mixed) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %attention_input = scf.if %use_prepared -> (buffer) {
+    scf.yield %prepared : buffer
+  } else {
+    kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %cc, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
+    scf.yield %normal : buffer
+  }
+  command.launch @loomify.gemma4.attention[%layer, %C, %origin](%parameters, %attention_input, %cc, %ce, %map, %cache, %mixed) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   %scaled = func.call pure @loomify.gemma4.ffn_scaled_pair(%layer, %C, %physical, %E) : (index, index, index, index) -> (i1)
   scf.if %scaled {
     %ffn_gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%E]xf32>
@@ -82,10 +91,26 @@ command.def @loomify.gemma4.layer_validated(%layer: index, %C: index, %origin: o
   %P = config.get @gemma4.model.layer_input_width : index
   %zero = index.constant 0 : index
   %has_inputs = index.cmp ne, %P, %zero : index
-  scf.if %has_inputs {
-    command.launch @loomify.gemma4.ple_inject[%layer, %C](%parameters, %residual, %cc, %ple) : [index, index](buffer, buffer, buffer, buffer)
+  scf.if %publish_next {
+    %one = index.constant 1 : index
+    %next = index.add %layer, %one : index
+    %projected = buffer.alloca<global> align(256) %mb : buffer
+    command.launch @loomify.gemma4.ple_project_layer[%layer, %C](%parameters, %residual, %cc, %ple, %projected) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    %ple_gamma = command.parameter %parameters, "blk.{}.post_norm.weight"[%layer] : view<[%E]xf32>
+    %next_gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%next] : view<[%E]xf32>
+    kernel.launch @llm.projection.singleton_post_add_scale_norm[%C](%C, %projected, %ple_gamma, %residual, %next_gamma, %prepared, %scale, %cc, %epsilon) : [index](index, buffer, view<[%E]xf32>, buffer, view<[%E]xf32>, buffer, view<1xf32>, buffer, f32)
+  } else {
+    scf.if %has_inputs {
+      command.launch @loomify.gemma4.ple_inject[%layer, %C](%parameters, %residual, %cc, %ple) : [index, index](buffer, buffer, buffer, buffer)
+    }
+    kernel.launch @gemma4_scale_rows[%C, %E](%C, %E, %cc, %scale, %residual) : [index, index](index, index, buffer, view<1xf32>, buffer)
   }
-  kernel.launch @gemma4_scale_rows[%C, %E](%C, %E, %cc, %scale, %residual) : [index, index](index, index, buffer, view<1xf32>, buffer)
+  command.return
+}
+
+command.def @loomify.gemma4.layer_validated(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %ce: buffer, %map: buffer, %cache: buffer, %cc: buffer, %ple: buffer) where [range(%C, 1, 512)] {
+  %ordinary = scalar.constant false : i1
+  command.launch @loomify.gemma4.layer_prepared[%layer, %C, %origin, %ordinary, %ordinary](%parameters, %residual, %ce, %map, %cache, %cc, %ple, %residual) : [index, index, offset, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 

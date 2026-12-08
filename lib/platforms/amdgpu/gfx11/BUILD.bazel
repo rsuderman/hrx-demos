@@ -11,6 +11,7 @@ exports_files([
     "attention_decode.loom",
     "attention_decode_native.loom",
     "attention_decode_wide.loom",
+    "attention_paged16.loom",
     "attention_decode_wide_shared.loom",
     "attention_h256_schedule.loom",
     "attention_h256_config.loom",

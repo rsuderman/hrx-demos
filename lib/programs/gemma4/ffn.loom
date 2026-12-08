@@ -24,6 +24,8 @@ config.decl @llm.platform.projection.gemma4_singleton_gemv : index
 
 kernel.decl @llm.projection.singleton_quant_q8(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %input: buffer, %packed: buffer, %count: buffer)
 
+kernel.decl @llm.projection.singleton_q4k_k12288(%columns: index, %rows: index) launch(%columns_arg: index, %rows_arg: index, %accumulate: i32, %input: buffer, %weight: buffer, %output: buffer, %count: buffer)
+
 kernel.decl @llm.projection.singleton_q6k_k12288(%columns: index, %rows: index) launch(%columns_arg: index, %rows_arg: index, %accumulate: i32, %input: buffer, %weight: buffer, %output: buffer, %count: buffer)
 
 func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
@@ -176,14 +178,26 @@ command.def @loomify.gemma4.ffn_prepared(%layer: index, %C: index, %scaled: i1) 
     %shape_matches = scalar.andi %width_matches, %columns_match : i1
     %format_matches = scalar.andi %is_q6, %extent_matches : i1
     %case_matches = scalar.andi %shape_matches, %format_matches : i1
-    %selected = scalar.andi %target_matches, %case_matches : i1
+    %q6_selected = scalar.andi %target_matches, %case_matches : i1
+    %q4 = index.constant 12 : index
+    %q4_weight_bytes = index.constant 10616832 : index
+    %is_q4 = index.cmp eq, %dt, %q4 : index
+    %q4_extent = index.cmp eq, %db, %q4_weight_bytes : index
+    %q4_format = scalar.andi %is_q4, %q4_extent : i1
+    %q4_case = scalar.andi %shape_matches, %q4_format : i1
+    %q4_selected = scalar.andi %target_matches, %q4_case : i1
+    %selected = scalar.ori %q6_selected, %q4_selected : i1
     scf.if %selected {
       // 12,288 packed bytes followed by 384 F32 pairs for scales and sums.
       %packet_bytes = index.constant 15360 : offset
       %packet = buffer.alloca<global> align(256) %packet_bytes : buffer
       %overwrite = scalar.constant 0 : i32
       kernel.launch @llm.projection.singleton_quant_q8[%one, %k](%one, %k, %active, %packet, %count) : [index, index](index, index, buffer, buffer, buffer)
-      kernel.launch @llm.projection.singleton_q6k_k12288[%n, %one](%n, %one, %overwrite, %packet, %dw, %down, %count) : [index, index](index, index, i32, buffer, view<[%db]xi8>, buffer, buffer)
+      scf.if %q4_selected {
+        kernel.launch @llm.projection.singleton_q4k_k12288[%n, %one](%n, %one, %overwrite, %packet, %dw, %down, %count) : [index, index](index, index, i32, buffer, view<[%db]xi8>, buffer, buffer)
+      } else {
+        kernel.launch @llm.projection.singleton_q6k_k12288[%n, %one](%n, %one, %overwrite, %packet, %dw, %down, %count) : [index, index](index, index, i32, buffer, view<[%db]xi8>, buffer, buffer)
+      }
     } else {
       template.apply<@llm.projection.matrix>(%C, %F, %E, %dt, %db, %count, %active, %dw, %down) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
     }

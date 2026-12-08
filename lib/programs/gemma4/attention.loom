@@ -6,6 +6,12 @@ func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
 template.decl @llm.projection.matrix_qkv(%capacity: index, %input_width: index, %query_width: index, %kv_width: index, %query_tag: index, %key_tag: index, %value_tag: index, %query_bytes: index, %key_bytes: index, %value_bytes: index, %count: buffer, %input: buffer, %query_weight: view<[%query_bytes]xi8>, %key_weight: view<[%key_bytes]xi8>, %value_weight: view<[%value_bytes]xi8>, %query: buffer, %key: buffer, %value: buffer)
 
+config.decl @llm.platform.projection.gemma4_singleton_gemv : index
+
+kernel.decl @llm.projection.singleton_quant_q8(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %input: buffer, %packed: buffer, %count: buffer)
+
+kernel.decl @llm.projection.singleton_qkv_k1536(%nq: index, %nk: index, %nv: index, %tokens: index) launch(%nq_arg: index, %nk_arg: index, %nv_arg: index, %tokens_arg: index, %accumulate: i32, %x: buffer, %wq: buffer, %wk: buffer, %wv: buffer, %yq: buffer, %yk: buffer, %yv: buffer, %value_q6: i1, %count: buffer)
+
 template.decl @llm.attention.padded_store(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %pairs: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %step: f32, %epsilon: f32, %control: view<5xi32>, %map: view<[%map_count]xi32>, %q: view<[%C]x[%QH]x[%H]xf32>, %k: view<[%C]x[%KH]x[%H]xf32>, %v: view<[%C]x[%KH]x[%H]xf32>, %q_gamma: view<[%H]xf32>, %k_gamma: view<[%H]xf32>, %query: view<[%C]x[%QH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>)
 
 template.decl @llm.attention.padded_read(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %pairs: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %step: f32, %epsilon: f32, %control: view<5xi32>, %map: view<[%map_count]xi32>, %q: view<[%C]x[%QH]x[%H]xf32>, %q_gamma: view<[%H]xf32>, %query: view<[%C]x[%QH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>)
@@ -86,7 +92,52 @@ command.def @loomify.gemma4.attention(%layer: index, %C: index, %control_origin:
     %vraw = scf.if %explicit_value -> (buffer) {
       %v = buffer.alloca<global> align(256) %kbytes : buffer
       %vw = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<[%vb]xi8>
-      template.apply<@llm.projection.matrix_qkv>(%C, %E, %Q, %KV, %qt, %kt, %vt, %qb, %kb, %vb, %count, %normal, %qw, %kw, %vw, %qraw, %kraw, %v) : (index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, buffer, buffer, buffer)
+      %singleton = config.get @llm.platform.projection.gemma4_singleton_gemv : index
+      %one = index.constant 1 : index
+      %k1536 = index.constant 1536 : index
+      %q4 = index.constant 12 : index
+      %q6 = index.constant 14 : index
+      %q4_bytes = index.constant 864 : index
+      %q6_bytes = index.constant 1260 : index
+      %target_ok = index.cmp eq, %singleton, %one : index
+      %single = index.cmp eq, %C, %one : index
+      %input_ok = index.cmp eq, %E, %k1536 : index
+      %q4_query = index.cmp eq, %qt, %q4 : index
+      %q4_key = index.cmp eq, %kt, %q4 : index
+      %q4_value = index.cmp eq, %vt, %q4 : index
+      %q6_value = index.cmp eq, %vt, %q6 : index
+      %query_extent = index.mul %Q, %q4_bytes : index
+      %key_extent = index.mul %KV, %q4_bytes : index
+      %value_row_bytes = scf.select %q6_value, %q6_bytes, %q4_bytes : index
+      %value_extent = index.mul %KV, %value_row_bytes : index
+      %query_ok = index.cmp eq, %qb, %query_extent : index
+      %key_ok = index.cmp eq, %kb, %key_extent : index
+      %value_ok = index.cmp eq, %vb, %value_extent : index
+      // At equal geometry the Q4_K and Q6_K V legs use different reductions.
+      %q4_max = index.constant 2048 : index
+      %q6_max = index.constant 4096 : index
+      %q4_width = index.cmp ule, %Q, %q4_max : index
+      %q6_width = index.cmp ule, %Q, %q6_max : index
+      %q4_admitted = scalar.andi %q4_value, %q4_width : i1
+      %q6_admitted = scalar.andi %q6_value, %q6_width : i1
+      %admitted_value = scalar.ori %q4_admitted, %q6_admitted : i1
+      %qk_type = scalar.andi %q4_query, %q4_key : i1
+      %types = scalar.andi %qk_type, %admitted_value : i1
+      %qk_size = scalar.andi %query_ok, %key_ok : i1
+      %sizes = scalar.andi %qk_size, %value_ok : i1
+      %storage = scalar.andi %types, %sizes : i1
+      %schedule = scalar.andi %target_ok, %single : i1
+      %geometry = scalar.andi %input_ok, %schedule : i1
+      %fused = scalar.andi %storage, %geometry : i1
+      scf.if %fused {
+        %packet_bytes = index.constant 1920 : offset
+        %packet = buffer.alloca<global> align(256) %packet_bytes : buffer
+        %overwrite = scalar.constant 0 : i32
+        kernel.launch @llm.projection.singleton_quant_q8[%one, %E](%one, %E, %normal, %packet, %count) : [index, index](index, index, buffer, buffer, buffer)
+        kernel.launch @llm.projection.singleton_qkv_k1536[%Q, %KV, %KV, %one](%Q, %KV, %KV, %one, %overwrite, %packet, %qw, %kw, %vw, %qraw, %kraw, %v, %q6_value, %count) : [index, index, index, index](index, index, index, index, i32, buffer, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, buffer, buffer, buffer, i1, buffer)
+      } else {
+        template.apply<@llm.projection.matrix_qkv>(%C, %E, %Q, %KV, %qt, %kt, %vt, %qb, %kb, %vb, %count, %normal, %qw, %kw, %vw, %qraw, %kraw, %v) : (index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, buffer, buffer, buffer)
+      }
       scf.yield %v : buffer
     } else {
       template.apply<@llm.projection.matrix>(%C, %E, %Q, %qt, %qb, %count, %normal, %qw, %qraw) : (index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, buffer)

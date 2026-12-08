@@ -424,6 +424,12 @@ template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
 template.decl @llm.platform.regular_projection(%tag: index, %C: index, %P: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer)
 
+config.def @llm.platform.projection.donor_q4_prefill_shapes = 0 : %option: index where [range(%option, 0, 1)]
+
+kernel.decl @llm.platform.q4k_donor_m256(%rows: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
+
+kernel.decl @llm.platform.regular_projection.codec12(%P: index, %N: index) launch(%C: index, %P_launch: index, %K_arg: index, %N_launch: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
+
 template.decl @llm.projection.regular_store(%C: index, %P: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer)
 
 template.def<@llm.projection.regular_store> @llm_projection_regular_store(%C: index, %P: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer) where [range(%C, 17, 512), range(%P, 64, 512), le(%C, %P), multiple_of(%P, 64), range(%K, 64, 32768), multiple_of(%K, 64), range(%N, 64, 32768), multiple_of(%N, 64)] {
@@ -434,7 +440,34 @@ template.def<@llm.projection.regular_store> @llm_projection_regular_store(%C: in
   %limit = index.constant 32768 : index
   %max_rows = index.constant 512 : index
   template.apply<@llm.projection.contract>(%B, %expected, %P, %max_rows, %N, %limit) : (index, index, index, index, index, index)
-  template.apply<@llm.platform.regular_projection>(%tag, %C, %P, %K, %N, %B, %count, %input, %scales, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+  %schedule = config.get @llm.platform.projection.donor_q4_prefill_shapes : index
+  %one = index.constant 1 : index
+  %q4 = index.constant 12 : index
+  %k1536 = index.constant 1536 : index
+  %k12288 = index.constant 12288 : index
+  %n2048 = index.constant 2048 : index
+  %configured = index.cmp eq, %schedule, %one : index
+  %format = index.cmp eq, %tag, %q4 : index
+  %full_capacity = index.cmp eq, %C, %max_rows : index
+  %no_padding = index.cmp eq, %P, %C : index
+  %q_input = index.cmp eq, %K, %k1536 : index
+  %q_output = index.cmp eq, %N, %n2048 : index
+  %down_input = index.cmp eq, %K, %k12288 : index
+  %down_output = index.cmp eq, %N, %k1536 : index
+  %q_shape = scalar.andi %q_input, %q_output : i1
+  %down_shape = scalar.andi %down_input, %down_output : i1
+  %shape = scalar.ori %q_shape, %down_shape : i1
+  %backend = scalar.andi %configured, %format : i1
+  %capacity = scalar.andi %full_capacity, %no_padding : i1
+  %layout = scalar.andi %capacity, %shape : i1
+  %use_m256 = scalar.andi %backend, %layout : i1
+  scf.if %use_m256 {
+    %full, %tail = func.call readonly @llm.projection.q4_donor_full_rows(%P, %count) : (index, buffer) -> (index, index)
+    kernel.launch @llm.platform.q4k_donor_m256[%full, %N](%P, %K, %N, %input, %scales, %weight, %output) : [index, index](index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+    kernel.launch @llm.platform.regular_projection.codec12[%tail, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+  } else {
+    template.apply<@llm.platform.regular_projection>(%tag, %C, %P, %K, %N, %B, %count, %input, %scales, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+  }
   template.return
 }
 

@@ -23,6 +23,7 @@ filegroup(
         "//lib/kernels/projection:singleton_gemv.loom",
         "//lib/programs/decoder:padded_attention_sources",
         "//lib/programs/projection:matrix_sources",
+        "//lib/programs/projection:raw_bulk.loom",
         "//lib/programs/projection:prepared_rows_sources",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/output:last_greedy.loom",

@@ -17,6 +17,7 @@ exports_files([
     "bulk.loom",
     "q8_matrix.loom",
     "q5k_matrix.loom",
+    "raw_bulk.loom",
 ])
 
 # One definition owner for selection and pure codec geometry. Physical products

@@ -1,0 +1,21 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+template.decl @llm.platform.projection.raw_bulk_m256_store(%rows: index, %width: index, %columns: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+kernel.decl @llm.projection.prepare_scaled_f16(%capacity: index, %padded: index, %width: index) launch(%capacity_arg: index, %padded_arg: index, %width_arg: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer)
+
+template.decl @llm.projection.raw_bulk_m256(%rows: index, %width: index, %columns: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.def<@llm.projection.raw_bulk_m256> @llm_projection_raw_bulk_m256(%rows: index, %width: index, %columns: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%rows, 512), range(%width, 256, 32768), multiple_of(%width, 256), range(%columns, 128, 32768), multiple_of(%columns, 128)] {
+  %origin = index.constant 0 : offset
+  %two = index.constant 2 : offset
+  %eight = index.constant 8 : offset
+  %elements = index.mul %rows, %width : index
+  %input_bytes = index.scale %elements, %two : index, offset -> offset
+  %scales_bytes = index.scale %rows, %eight : index, offset -> offset
+  %prepared = buffer.alloca<global> align(256) %input_bytes : buffer
+  %scales = buffer.alloca<global> align(256) %scales_bytes : buffer
+  kernel.launch @llm.projection.prepare_scaled_f16[%rows, %rows, %width](%rows, %rows, %width, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+  template.apply<@llm.platform.projection.raw_bulk_m256_store>(%rows, %width, %columns, %tag, %bytes, %count, %prepared, %scales, %weight, %output) : (index, index, index, index, index, buffer, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
