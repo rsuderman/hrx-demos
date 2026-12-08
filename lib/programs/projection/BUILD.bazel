@@ -96,6 +96,7 @@ filegroup(
     name = "matrix_sources",
     srcs = [
         "matrix.loom",
+        "//lib/kernels/projection:singleton_gemv.loom",
         "pair.loom",
         "//lib/kernels/projection:raw_f16_staging.loom",
         "dense.loom",

@@ -279,15 +279,18 @@ bool LinkNumericalProducts(loomc_context_t *context,
           {loomc_make_cstring_view(
                "llm.platform.projection.donor_q4_prefill_shapes"),
            loomc_make_cstring_view("1")});
+    bindings.push_back(
+        {loomc_make_cstring_view("llm.platform.attention.paged16.enabled"),
+         loomc_make_cstring_view("1")});
+    bindings.push_back(
+        {loomc_make_cstring_view("llm.platform.projection.singleton_qkv"),
+         loomc_make_cstring_view("1")});
     if (family == "gemma4") {
       bindings.push_back({loomc_make_cstring_view(
                               "llm.platform.projection.gemma4_singleton_gemv"),
                           loomc_make_cstring_view("1")});
       bindings.push_back(
           {loomc_make_cstring_view("llm.platform.projection.raw_bulk_prefill"),
-           loomc_make_cstring_view("1")});
-      bindings.push_back(
-          {loomc_make_cstring_view("llm.platform.attention.paged16.enabled"),
            loomc_make_cstring_view("1")});
     }
     if (qwen3_projection_schedule)
