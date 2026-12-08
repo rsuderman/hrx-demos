@@ -136,26 +136,39 @@ template.def<@llm.projection.raw_singleton_product> device @llm_projection_raw_s
   template.return %product : f32
 }
 
+// Narrow outputs need more workgroups to occupy the device.
+func.def pure inline @llm.projection.raw_singleton_tile(%columns: index) -> (index) {
+  %threshold = index.constant 1024 : index
+  %eight = index.constant 8 : index
+  %thirty_two = index.constant 32 : index
+  %narrow = index.cmp ult, %columns, %threshold : index
+  %tile = scf.select %narrow, %eight, %thirty_two : index
+  func.return %tile : index
+}
+
 // A workgroup owns one output tile. Each lane keeps the original K order.
 kernel.def target(@llm.platform.projection.raw_singleton.wave32) @llm.projection.raw_singleton(%columns: index) {
   %N = index.assume %columns [range(%columns, 256, 10752)] : index
   %one = index.constant 1 : index
-  %tile = index.constant 32 : index
-  %tail = index.constant 31 : index
+  %wave = index.constant 32 : index
+  %tile = func.call pure @llm.projection.raw_singleton_tile(%N) : (index) -> (index)
+  %tail = index.sub %tile, %one : index
   %rounded = index.add %N, %tail : index
   %groups = index.div %rounded, %tile : index
-  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%tile, %one, %one) : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%wave, %one, %one) : index
 } launch(%input_width: index, %output_width: index, %bf16: i1, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
   %K = index.assume %input_width [range(%input_width, 256, 2560), multiple_of(%input_width, 256)] : index
   %N = index.assume %output_width [range(%output_width, 256, 10752)] : index
-  %tile = index.constant 32 : index
+  %tile = func.call pure @llm.projection.raw_singleton_tile(%N) : (index) -> (index)
   %group0 = kernel.workgroup.id<x> : index
-  %group = index.assume %group0 [range(%group0, 0, 335)] : index
+  %group = index.assume %group0 [range(%group0, 0, 1346)] : index
   %lane0 = kernel.workitem.id<x> : index
   %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
   %first = index.mul %group, %tile : index
   %column0 = index.add %first, %lane : index
-  %inside = index.cmp ult, %column0, %N : index
+  %in_tile = index.cmp ult, %lane, %tile : index
+  %in_width = index.cmp ult, %column0, %N : index
+  %inside = scalar.andi %in_tile, %in_width : i1
   scf.if %inside {
     %column = index.assume %column0 [range(%column0, 0, 10751), lt(%column0, %N)] : index
     %zero = index.constant 0 : index
