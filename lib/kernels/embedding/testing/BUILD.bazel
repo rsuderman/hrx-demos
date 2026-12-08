@@ -19,6 +19,7 @@ loom_test(
     ],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"],
 )
 
 loom_merge(

@@ -49,20 +49,12 @@ def winner(values, begin=0):
 def copy_bank(name, role, kind, values):
     code = {"f32": "f", "f16": "e", "i32": "i"}[kind]
     data = b"".join(struct.pack("<" + code, v) for v in values)
-    n = len(values)
     return (
         f'global.rodata.def @{name} = bytes("{data.hex()}")\n',
         f"""  %o_{role}=index.constant 0:offset
-  %zero_{role}=index.constant 0:index
-  %one_{role}=index.constant 1:index
-  %n_{role}=index.constant {n}:index
+  %bytes_{role}=index.constant {len(data)}:offset
   %b_{role}=global.load @{name}:buffer
-  %s_{role}=buffer.view %b_{role}[%o_{role}]:buffer -> view<{n}x{kind}>
-  %d_{role}=buffer.view %{role}[%o_{role}]:buffer -> view<{n}x{kind}>
-  scf.for %i_{role}=[%zero_{role} to %n_{role} step %one_{role}] {{
-    %v_{role}=view.load %s_{role}[%i_{role}]:view<{n}x{kind}> -> {kind}
-    view.store %v_{role},%d_{role}[%i_{role}]:{kind},view<{n}x{kind}>
-  }}
+  buffer.copy %b_{role}[%o_{role}],%{role}[%o_{role}],%bytes_{role}
 """,
     )
 

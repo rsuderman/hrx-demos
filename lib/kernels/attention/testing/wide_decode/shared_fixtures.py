@@ -40,6 +40,7 @@ def main():
     assert H in (256, 512)
     assert owners or not caller or H == 256
     QH, KH = 16, 2
+    emitted_cache_tiles = set()
     lines = [f"""// Generated wide component checks; independent F64 oracle.
 func.decl readonly @llm.attention.decode_counts(%capacity:index,%window:index,%heads:index,%slots:index,%co:offset,%control:buffer) -> (index,index)
 kernel.decl @llm.platform.attention.decode_wide_h{H}_state(%QH:index,%KH:index,%parts:index) launch(%QH:index,%KH:index,%capacity:index,%window:index,%pool:index,%slots:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%co:offset,%mo:offset,%qo:offset,%so:offset,%oo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%state:buffer,%output:buffer)
@@ -272,6 +273,11 @@ template.decl @llm.attention.attend_h256(%C:index,%heads:index,%kh:index,%capaci
                 else ""
             ),
         ]
+        if length:
+            tile = ref.cache_tiles(lines, emitted_cache_tiles, KH, H)
+            lines.append(
+                ref.seed_cache(name, tile, KH, H, row_halves, physical, ko, vo)
+            )
         # Input construction uses direct formulas, not production address helpers.
         lines.append(f"""
 func.def @{name}.physical(%logical:index) -> (index) {{
@@ -294,7 +300,6 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer) {{
   %one=index.constant 1:index
   %co=index.constant 12:offset
   %mo=index.constant 20:offset
-  %qo=index.constant 12:offset
   %origin=index.constant 0:offset
   %packet=buffer.view %epoch[%co]:buffer -> view<5xi32>
   %count=scalar.constant {count}:i32
@@ -309,17 +314,19 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer) {{
     %v=index.cast %reverse:index to i32
     view.store %v,%pages[%p]:i32,view<{(capacity+63)//64}xi32>
   }}
-  %source=global.load @{name}.query:buffer
-  %input=buffer.view %source[%origin]:buffer -> view<{width}xf32>
-  %query=buffer.view %q[%qo]:buffer -> view<{C * width if owners else width}xf32>
-  %qend=index.constant {active * width if owners else width if valid else 0}:index
-  scf.for %i=[%zero to %qend step %one] {{
-    %query_width=index.constant {width}:index
-    %at=index.rem %i,%query_width:index
-    %v=view.load %input[%at]:view<{width}xf32> -> f32
-    view.store %v,%query[%i]:f32,view<{C * width if owners else width}xf32>
-  }}
-  %go=index.constant {4 * (3 + C * width)}:offset
+""")
+        query_rows = active if owners else int(valid)
+        if query_rows:
+            lines.append(f"""  %source=global.load @{name}.query:buffer
+  %qbytes=index.constant {width * 4}:offset
+""")
+            for row in range(query_rows):
+                lines.append(
+                    f"""  %query_at_{row}=index.constant {12 + row * width * 4}:offset
+  buffer.copy %source[%origin],%q[%query_at_{row}],%qbytes
+"""
+                )
+        lines.append(f"""  %go=index.constant {4 * (3 + C * width)}:offset
   %gates=buffer.view %q[%go]:buffer -> view<{C * QH if owners else QH}xf32>
   %gate_count=index.constant {QH if owners and gated and valid else 0}:index
   %gate_three=index.constant 3:index
@@ -331,72 +338,14 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer) {{
     %logit=scalar.subf %gf,%gate_one:f32
     view.store %logit,%gates[%g]:f32,view<{C * QH if owners else QH}xf32>
   }}
-  %ko=index.constant {ko}:offset
-  %vo=index.constant {vo}:offset
-  %keys=buffer.view %cache[%ko]:buffer -> view<{physical}x{row_halves}xf16>
-  %values=buffer.view %cache[%vo]:buffer -> view<{physical}x{row_halves}xf16>
-  %H=index.constant {H}:index
-  %KH=index.constant {KH}:index
-  %length=index.constant {length}:index
-  %three=index.constant 3:index
-  %five=index.constant 5:index
-  %seven=index.constant 7:index
-  %thirteen=index.constant 13:index
-  %seventeen=index.constant 17:index
-  %thirtytwo=index.constant 32:index
-  %eight=scalar.constant 8:i32
-  %six=scalar.constant 6:i32
-  %s64=scalar.constant 0.015625:f32
-  %s8=scalar.constant 0.125:f32
-  %s16=scalar.constant 0.0625:f32
-  %s32=scalar.constant 0.03125:f32
-  %zf=scalar.constant 0.0:f32
-  scf.for %t=[%zero to %length step %one] {{
-    %p=func.call @{name}.physical(%t):(index)->(index)
-    %segment=index.div %t,%thirtytwo:index
-    %segment_i=index.cast %segment:index to i32
-    %segment_f=scalar.uitofp %segment_i:i32 to f32
-    %bias=scalar.mulf %segment_f,%s64:f32
-    scf.for %h=[%zero to %KH step %one] {{
-      %h3=index.mul %h,%three:index
-      %lh=index.add %t,%h3:index
-      %hb=index.mul %h,%H:index
-      %hm=index.rem %h,%five:index
-      %hi=index.cast %hm:index to i32
-      %hf=scalar.uitofp %hi:i32 to f32
-      %hp=scalar.mulf %hf,%s16:f32
-      %tm=index.rem %t,%thirteen:index
-      %ti=index.cast %tm:index to i32
-      %ts=scalar.subi %ti,%six:i32
-      %tf=scalar.sitofp %ts:i32 to f32
-      %tp=scalar.mulf %tf,%s8:f32
-      %common=scalar.addf %tp,%hp:f32
-      scf.for %d=[%zero to %H step %one] {{
-        %code=index.add %lh,%d:index
-        %rem=index.rem %code,%seventeen:index
-        %ki=index.cast %rem:index to i32
-        %ks=scalar.subi %ki,%eight:i32
-        %kf=scalar.sitofp %ks:i32 to f32
-        %base_key=scalar.mulf %kf,%s64:f32
-        %first=index.cmp eq,%d,%zero:index
-        %extra=scf.select %first,%bias,%zf:f32
-        %key=scalar.addf %base_key,%extra:f32
-        %dm=index.rem %d,%seven:index
-        %di=index.cast %dm:index to i32
-        %df=scalar.uitofp %di:i32 to f32
-        %dp=scalar.mulf %df,%s32:f32
-        %value=scalar.addf %common,%dp:f32
-        %k16=scalar.fptrunc %key:f32 to f16
-        %v16=scalar.fptrunc %value:f32 to f16
-        %col=index.add %hb,%d:index
-        view.store %k16,%keys[%p,%col]:f16,view<{physical}x{row_halves}xf16>
-        view.store %v16,%values[%p,%col]:f16,view<{physical}x{row_halves}xf16>
-      }}
-    }}
-  }}
-  func.return
-}}
 """)
+        if length:
+            lines.append(f"""  %length=index.constant {length}:index
+  scf.for %t=[%zero to %length step %one] {{
+    func.call @{name}.seed_token(%t,%cache):(index,buffer)
+  }}
+""")
+        lines.append("  func.return\n}\n")
         for arm in (
             ("candidate",)
             if caller_checks
@@ -492,23 +441,16 @@ func.def @{name}.init(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer) {{
             lines.append(f"""  command.return
 }}
 func.def @{run_name}.expected(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%state:buffer,%out:buffer) {{
-  %zero=index.constant 0:index
-  %one=index.constant 1:index
   %origin=index.constant 0:offset
-    """)
+""")
             for target, key, size in (
                 (("out", "out", owords),)
                 if regions
                 else (("out", "out", owords), ("state", "parts", scratch))
             ):
                 lines.append(f"""  %{target}_bank=global.load @{name}.{key}:buffer
-  %{target}_src=buffer.view %{target}_bank[%origin]:buffer -> view<{size}xf32>
-  %{target}_dst=buffer.view %{target}[%origin]:buffer -> view<{size}xf32>
-  %{target}_end=index.constant {size}:index
-  scf.for %{target}_i=[%zero to %{target}_end step %one] {{
-    %{target}_v=view.load %{target}_src[%{target}_i]:view<{size}xf32> -> f32
-    view.store %{target}_v,%{target}_dst[%{target}_i]:f32,view<{size}xf32>
-  }}
+  %{target}_bytes=index.constant {size * 4}:offset
+  buffer.copy %{target}_bank[%origin],%{target}[%origin],%{target}_bytes
     """)
             lines.append(f"""  func.return
 }}

@@ -882,229 +882,45 @@ def emit_weight_initializer(
     out, name, tag, width, columns, up=False, middle=False, amplitude=1, experts=128
 ):
     block_values, block_bytes = BLOCKS[tag]
-    row_bytes = width // block_values * block_bytes
+    blocks = width // block_values
+    row_bytes = blocks * block_bytes
     expert_bytes = columns * row_bytes
-    out.func(name, ["weight"])
-    out.add(
-        f"""  %zero = index.constant 0 : index
-  %one = index.constant 1 : index
-  %two = index.constant 2 : index
-  %three = index.constant 3 : index
-  %four = index.constant 4 : index
-  %five = index.constant 5 : index
-  %eight = index.constant 8 : index
-  %sixteen = index.constant {1 if experts == 1 else 18 if middle else 16} : index
-  %last_column = index.constant {columns - 1} : index
-  %blocks = index.constant {width // block_values} : index
-  %last_expert_delta = index.constant {max(0, experts - 16)} : index
-  %row_stride = index.constant {row_bytes} : offset
-  %expert_stride = index.constant {expert_bytes} : offset
-  %block_stride = index.constant {block_bytes} : offset
-  scf.for %e0 = [%zero to %sixteen step %one] {{
-    %low = index.cmp ult, %e0, %eight : index
-    %high = index.add %e0, %last_expert_delta : index
-    %e_base = scf.select %low, %e0, %high : index
-{f'''    %ten = index.constant 10 : index
-    %is_middle = index.cmp ult, %e0, %ten : index
-    %middle_delta = index.constant {experts // 2 - 9} : index
-    %middle = index.add %e0, %middle_delta : index
-    %upper_delta = index.constant {experts - 18} : index
-    %upper = index.add %e0, %upper_delta : index
-    %not_low = scf.select %is_middle, %middle, %upper : index
-    %e = scf.select %low, %e0, %not_low : index''' if middle else '    %e = index.add %e_base, %zero : index'}
-    %eo = index.scale %e, %expert_stride : index, offset -> offset
-    %parity = index.rem %e, %two : index
-    %odd = index.cmp eq, %parity, %one : index
-    scf.for %c = [%zero to %three step %one] {{
-      %last = index.cmp eq, %c, %two : index
-      %ch = scf.select %last, %last_column, %c : index
-      %co = index.scale %ch, %row_stride : index, offset -> offset
-      %row_origin = index.add %eo, %co : offset
-      scf.for %b = [%zero to %blocks step %one] {{
-        %bo = index.scale %b, %block_stride : index, offset -> offset
-        %block_origin = index.add %row_origin, %bo : offset
-        %bytes = buffer.view %weight[%block_origin] : buffer -> view<{block_bytes}xi8>"""
+    # Row patterns depend only on expert parity and the five-code phase.
+    # Q6_K instead varies with channel parity. All other weight bytes retain
+    # their scenario fill, including unselected experts and columns.
+    phases = 2 if tag == 14 else 5
+    patterns = b"".join(
+        packet(
+            tag,
+            parity,
+            phase if tag == 14 else (phase - parity) % phases,
+            block,
+            up=up,
+            down=width != out.model_width,
+            amplitude=amplitude,
+        )
+        for parity in range(2)
+        for phase in range(phases)
+        for block in range(blocks)
     )
-    if tag == 12:
-        d = 1 / 32 if width != out.model_width else 1 / 16 if up else 1 / 8
-        out.add(
-            f"""        %header = buffer.view %weight[%block_origin] : buffer -> view<2xf16>
-        %d_even = scalar.constant {d} : f16
-        %d_odd = scalar.constant {d * 1.5} : f16
-        %m_even = scalar.constant {d / 4} : f16
-        %m_odd = scalar.constant {d * 1.5 / 4} : f16
-        %d = scf.select %odd, %d_odd, %d_even : f16
-        %m = scf.select %odd, %m_odd, %m_even : f16
-        view.store %d, %header[0] : f16, view<2xf16>
-        view.store %m, %header[1] : f16, view<2xf16>
-        %base = index.add %e, %ch : index
-        %plus_block = index.add %base, %b : index
-        %up_delta = index.constant {2 if up else 0} : index
-        %selector = index.add %plus_block, %up_delta : index
-        %modulo = index.rem %selector, %five : index
-        %nibble = index.add %modulo, %five : index
-        %ni = index.cast %nibble : index to i32
-        %seventeen = scalar.constant 17 : i32
-        %code32 = scalar.muli %ni, %seventeen : i32
-        %code8 = scalar.trunci %code32 : i32 to i8
-        %payload_start = index.constant 16 : index
-        %end = index.constant 144 : index
-        scf.for %i = [%payload_start to %end step %one] {{
-          view.store %code8, %bytes[%i] : i8, view<144xi8>
-        }}
-        %scale_start = index.constant 4 : index
-        %scale_end = index.constant 12 : index
-        %s1 = scalar.constant 1 : i8
-        scf.for %i = [%scale_start to %scale_end step %one] {{
-          view.store %s1, %bytes[%i] : i8, view<144xi8>
-        }}
-        %s17 = scalar.constant 17 : i8
-        scf.for %i = [%scale_end to %payload_start step %one] {{
-          view.store %s17, %bytes[%i] : i8, view<144xi8>
-        }}"""
-        )
-    elif tag == 14:
-        out.add(
-            """        %lo_end = index.constant 128 : index
-        %hi_end = index.constant 192 : index
-        %scale_end = index.constant 208 : index
-        %ch_parity = index.rem %ch, %two : index
-        %ch32 = index.cast %ch_parity : index to i32
-        %base_lo = scalar.constant 166 : i32
-        %lo32 = scalar.addi %base_lo, %ch32 : i32
-        %lo8 = scalar.trunci %lo32 : i32 to i8
-        %hi8 = scalar.constant 89 : i8
-        scf.for %i = [%zero to %lo_end step %one] {
-          view.store %lo8, %bytes[%i] : i8, view<210xi8>
-        }
-        scf.for %i = [%lo_end to %hi_end step %one] {
-          view.store %hi8, %bytes[%i] : i8, view<210xi8>
-        }
-        %p1 = scalar.constant 1 : i8
-        %p2 = scalar.constant 2 : i8
-        %n1 = scalar.constant -1 : i8
-        %n2 = scalar.constant -2 : i8
-        %positive = scf.select %odd, %p2, %p1 : i8
-        %negative = scf.select %odd, %n2, %n1 : i8
-        scf.for %i = [%hi_end to %scale_end step %one] {
-          %par = index.rem %i, %two : index
-          %is_odd = index.cmp eq, %par, %one : index
-          %scale = scf.select %is_odd, %negative, %positive : i8
-          view.store %scale, %bytes[%i] : i8, view<210xi8>
-        }
-        %d_add = index.constant 208 : offset
-        %d_origin = index.add %block_origin, %d_add : offset
-        %d_view = buffer.view %weight[%d_origin] : buffer -> view<1xf16>
-        %d = scalar.constant AMPLITUDE : f16
-        view.store %d, %d_view[0] : f16, view<1xf16>""".replace(
-                "AMPLITUDE", str(amplitude / 32)
-            )
-        )
-    elif tag == 13:
-        d = 1 / 64 if width != out.model_width or up else 1 / 32
-        out.add(
-            f"""        %header = buffer.view %weight[%block_origin] : buffer -> view<2xf16>
-        %d_even = scalar.constant {d} : f16
-        %d_odd = scalar.constant {d * 1.5} : f16
-        %m_even = scalar.constant {d / 4} : f16
-        %m_odd = scalar.constant {d * 1.5 / 4} : f16
-        %d = scf.select %odd, %d_odd, %d_even : f16
-        %m = scf.select %odd, %m_odd, %m_even : f16
-        view.store %d, %header[0] : f16, view<2xf16>
-        view.store %m, %header[1] : f16, view<2xf16>
-        %base = index.add %e, %ch : index
-        %plus_block = index.add %base, %b : index
-        %up_delta = index.constant {2 if up else 0} : index
-        %selector = index.add %plus_block, %up_delta : index
-        %modulo = index.rem %selector, %five : index
-        %nibble = index.add %modulo, %five : index
-        %ni = index.cast %nibble : index to i32
-        %seventeen = scalar.constant 17 : i32
-        %code32 = scalar.muli %ni, %seventeen : i32
-        %code8 = scalar.trunci %code32 : i32 to i8
-        %scale_start = index.constant 4 : index
-        %scale_mid = index.constant 12 : index
-        %high_start = index.constant 16 : index
-        %payload_start = index.constant 48 : index
-        %end = index.constant 176 : index
-        %s1 = scalar.constant 1 : i8
-        %s17 = scalar.constant 17 : i8
-        %s85 = scalar.constant 85 : i8
-        scf.for %i = [%scale_start to %scale_mid step %one] {{
-          view.store %s1, %bytes[%i] : i8, view<176xi8>
-        }}
-        scf.for %i = [%scale_mid to %high_start step %one] {{
-          view.store %s17, %bytes[%i] : i8, view<176xi8>
-        }}
-        scf.for %i = [%high_start to %payload_start step %one] {{
-          view.store %s85, %bytes[%i] : i8, view<176xi8>
-        }}
-        scf.for %i = [%payload_start to %end step %one] {{
-          view.store %code8, %bytes[%i] : i8, view<176xi8>
-        }}"""
-        )
-    elif tag in (8, 6):
-        d = 1 / 64 if width != out.model_width or up else 1 / 32
-        out.add(
-            f"""        %header = buffer.view %weight[%block_origin] : buffer -> view<1xf16>
-        %d_even = scalar.constant {d} : f16
-        %d_odd = scalar.constant {d * 1.5} : f16
-        %d = scf.select %odd, %d_odd, %d_even : f16
-        view.store %d, %header[0] : f16, view<1xf16>
-        %base = index.add %e, %ch : index
-        %plus_block = index.add %base, %b : index
-        %up_delta = index.constant {2 if up else 0} : index
-        %selector = index.add %plus_block, %up_delta : index
-        %modulo = index.rem %selector, %five : index
-        %code = index.add %modulo, %five : index
-        %code32 = index.cast %code : index to i32
-        %zero32 = scalar.constant 0 : i32
-        %neg32 = scalar.subi %zero32, %code32 : i32
-        %one32 = scalar.constant 1 : i32
-        %last32 = scalar.subi %code32, %one32 : i32"""
-        )
-        if tag == 8:
-            out.add("""        %payload_start = index.constant 2 : index
-        %end = index.constant 32 : index
-        %format_last_lane = index.constant 31 : index
-        scf.for %i = [%zero to %end step %one] {
-          %negative = index.cmp eq, %i, %one : index
-          %tail = index.cmp eq, %i, %format_last_lane : index
-          %base_code = scf.select %negative, %neg32, %code32 : i32
-          %value32 = scf.select %tail, %last32, %base_code : i32
-          %value = scalar.trunci %value32 : i32 to i8
-          %at = index.add %i, %payload_start : index
-          view.store %value, %bytes[%at] : i8, view<34xi8>
-        }""")
-        else:
-            out.add("""        %mask_start = index.constant 2 : index
-        %mask = buffer.view %weight[%block_origin] : buffer -> view<22xi8>
-        %byte_fd = scalar.constant -3 : i8
-        %byte_ff = scalar.constant -1 : i8
-        view.store %byte_fd, %mask[2] : i8, view<22xi8>
-        view.store %byte_ff, %mask[3] : i8, view<22xi8>
-        view.store %byte_ff, %mask[4] : i8, view<22xi8>
-        view.store %byte_ff, %mask[5] : i8, view<22xi8>
-        %six32 = scalar.constant 16 : i32
-        %negative_nibble = scalar.subi %six32, %code32 : i32
-        %shift = scalar.constant 4 : i32
-        %end = index.constant 16 : index
-        %format_last_lane = index.constant 15 : index
-        %payload_start = index.constant 6 : index
-        scf.for %i = [%zero to %end step %one] {
-          %negative = index.cmp eq, %i, %one : index
-          %tail = index.cmp eq, %i, %format_last_lane : index
-          %low = scf.select %negative, %negative_nibble, %code32 : i32
-          %high = scf.select %tail, %last32, %code32 : i32
-          %shifted = scalar.shli %high, %shift : i32
-          %value32 = scalar.ori %low, %shifted : i32
-          %value = scalar.trunci %value32 : i32 to i8
-          %at = index.add %i, %payload_start : index
-          view.store %value, %bytes[%at] : i8, view<22xi8>
-        }""")
-    else:
-        raise ValueError(tag)
-    out.add("      }\n    }\n  }")
+    out.add(f'global.rodata.def @{name}.rows = bytes("{patterns.hex()}")')
+    out.func(name, ["weight"])
+    experts_to_init = [0] if experts == 1 else list(range(8))
+    if experts != 1:
+        if middle:
+            experts_to_init.extend((experts // 2 - 1, experts // 2))
+        experts_to_init.extend(range(experts - 8, experts))
+    out.add(f"""  %rows = global.load @{name}.rows : buffer
+  %row_bytes = index.constant {row_bytes} : offset""")
+    for expert in dict.fromkeys(experts_to_init):
+        for column in dict.fromkeys((0, 1, columns - 1)):
+            phase = column % 2 if tag == 14 else (expert + column) % phases
+            pattern_at = ((expert % 2) * phases + phase) * row_bytes
+            target_at = expert * expert_bytes + column * row_bytes
+            suffix = f"{expert}_{column}"
+            out.add(f"""  %src_{suffix} = index.constant {pattern_at} : offset
+  %dst_{suffix} = index.constant {target_at} : offset
+  buffer.copy %rows[%src_{suffix}], %weight[%dst_{suffix}], %row_bytes""")
     out.end()
 
 

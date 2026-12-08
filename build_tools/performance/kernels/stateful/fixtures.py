@@ -17,6 +17,7 @@ import sys
 ROWS = 8
 ORIGIN = 256
 POISON = -37.0
+SIZES = {"f32": 4, "i32": 4, "i64": 8}
 DECLARATIONS = """kernel.decl @stateful.copy_f32(%n:index) launch(%n:index,%seed:buffer,%state:buffer)
 kernel.decl @stateful.gdn.conv(%publish:i1) launch(%publish:i1,%control:buffer,%input:buffer,%weight:buffer,%history:buffer,%output:buffer,%inverse:buffer,%co:offset,%begin:index,%source:offset,%writer:offset)
 kernel.decl @stateful.gdn.recurrent(%publish:i1) launch(%publish:i1,%control:buffer,%qkv:buffer,%inverse:buffer,%alpha:buffer,%beta:buffer,%a:buffer,%bias:buffer,%state:buffer,%output:buffer,%co:offset,%begin:index,%source:offset,%writer:offset)
@@ -63,16 +64,9 @@ def bank(name, values, kind="f32"):
 
 def copy(source, target, count, kind="f32"):
     return f"""  %o_{target}=index.constant 0:offset
-  %z_{target}=index.constant 0:index
-  %one_{target}=index.constant 1:index
-  %n_{target}=index.constant {count}:index
+  %bytes_{target}=index.constant {count * SIZES[kind]}:offset
   %b_{target}=global.load @{source}:buffer
-  %s_{target}=buffer.view %b_{target}[%o_{target}]:buffer -> view<{count}x{kind}>
-  %d_{target}=buffer.view %{target}[%o_{target}]:buffer -> view<{count}x{kind}>
-  scf.for %i_{target}=[%z_{target} to %n_{target} step %one_{target}] {{
-    %v_{target}=view.load %s_{target}[%i_{target}]:view<{count}x{kind}> -> {kind}
-    view.store %v_{target},%d_{target}[%i_{target}]:{kind},view<{count}x{kind}>
-  }}
+  buffer.copy %b_{target}[%o_{target}],%{target}[%o_{target}],%bytes_{target}
 """
 
 
@@ -112,7 +106,7 @@ def scenario(
         f"check.scenario @{name} {{\n  check.trial[1](%trial:index,%entropy:check.entropy) {{\n"
     )
     for role, kind, n in buffers:
-        size = {"f32": 4, "i32": 4, "i64": 8}[kind]
+        size = SIZES[kind]
         guard = 16 // size
         text.append(
             f"    %{role}_owner=check.generate.fill value({POISON if kind == 'f32' else -7}):tensor<{n+2*guard}x{kind}>\n"

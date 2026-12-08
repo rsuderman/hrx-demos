@@ -77,12 +77,11 @@ kernel.decl @llama32_publish_kv(%rows: index) launch(%layer: index, %base: offse
                 ("expected_k", expected_k),
                 ("expected_v", expected_v),
             ]:
-                lines.append(rodata(f"{name}.{key}", values))
+                kind = "e" if key in ("expected_k", "expected_v") else "f"
+                lines.append(rodata(f"{name}.{key}", values, kind))
             lines.append(
                 f"""func.def @{name}.init(%control: buffer, %map: buffer, %factors: buffer, %q: buffer, %k: buffer, %v: buffer) {{
   %origin = index.constant 0 : offset
-  %zero = index.constant 0 : index
-  %one = index.constant 1 : index
   %control_origin = index.constant 4 : offset
   %map_origin = index.constant 8 : offset
   %ctl = buffer.view %control[%control_origin] : buffer -> view<3xi32>
@@ -105,13 +104,8 @@ kernel.decl @llama32_publish_kv(%rows: index) launch(%layer: index, %base: offse
             ]:
                 bank = "h64.factors" if key == "factors" else f"{name}.{key}"
                 lines.append(f"""  %{key}_bank = global.load @{bank} : buffer
-  %{key}_src = buffer.view %{key}_bank[%origin] : buffer -> view<{count}xf32>
-  %{key}_dst = buffer.view %{key}[%origin] : buffer -> view<{count}xf32>
-  %{key}_count = index.constant {count} : index
-  scf.for %i = [%zero to %{key}_count step %one] {{
-    %value = view.load %{key}_src[%i] : view<{count}xf32> -> f32
-    view.store %value, %{key}_dst[%i] : f32, view<{count}xf32>
-  }}""")
+  %{key}_bytes = index.constant {count * 4} : offset
+  buffer.copy %{key}_bank[%origin], %{key}[%origin], %{key}_bytes""")
             lines.append(f"""  func.return
 }}
 command.def @{name}.actual() launch(%control: buffer, %map: buffer, %factors: buffer, %q: buffer, %k: buffer, %v: buffer, %output: buffer, %cache: buffer) {{
@@ -126,32 +120,22 @@ command.def @{name}.actual() launch(%control: buffer, %map: buffer, %factors: bu
 }}
 func.def @{name}.expected(%control: buffer, %map: buffer, %factors: buffer, %q: buffer, %k: buffer, %v: buffer, %output: buffer, %cache: buffer) {{
   %origin = index.constant 0 : offset
-  %base = index.constant 32 : offset
-  %zero = index.constant 0 : index
-  %one = index.constant 1 : index
-  %qcount = index.constant {rows * 2048} : index
+  %query_bytes = index.constant {rows * 2048 * 4} : offset
+  %row_bytes = index.constant {512 * 2} : offset
   %qbank = global.load @{name}.expected_q : buffer
-  %qsrc = buffer.view %qbank[%origin] : buffer -> view<{rows * 2048}xf32>
-  %qdst = buffer.view %output[%origin] : buffer -> view<{rows * 2048}xf32>
-  scf.for %i = [%zero to %qcount step %one] {{
-    %value = view.load %qsrc[%i] : view<{rows * 2048}xf32> -> f32
-    view.store %value, %qdst[%i] : f32, view<{rows * 2048}xf32>
-  }}
-  %cache_view = buffer.view %cache[%base] : buffer -> view<2x128x512xf16>
+  buffer.copy %qbank[%origin], %output[%origin], %query_bytes
 """)
             for plane, key in [(0, "expected_k"), (1, "expected_v")]:
-                lines.append(f"""  %{key}_bank = global.load @{name}.{key} : buffer
-  %{key}_src = buffer.view %{key}_bank[%origin] : buffer -> view<{active}x512xf32>
-""")
+                lines.append(f"  %{key}_bank = global.load @{name}.{key} : buffer")
                 for row in range(active):
                     logical = position + row
                     physical = (1 - logical // 64) * 64 + logical % 64
-                    lines.append(f"""  %{key}_width_{row} = index.constant 512 : index
-  scf.for %i = [%zero to %{key}_width_{row} step %one] {{
-    %value = view.load %{key}_src[{row}, %i] : view<{active}x512xf32> -> f32
-    %half = scalar.fptrunc %value : f32 to f16
-    view.store %half, %cache_view[{plane}, {physical}, %i] : f16, view<2x128x512xf16>
-  }}""")
+                    cache_at = 32 + (plane * 128 + physical) * 512 * 2
+                    lines.append(
+                        f"""  %{key}_src_{row} = index.constant {row * 512 * 2} : offset
+  %{key}_dst_{row} = index.constant {cache_at} : offset
+  buffer.copy %{key}_bank[%{key}_src_{row}], %cache[%{key}_dst_{row}], %row_bytes"""
+                    )
             lines.append(f"""  func.return
 }}
 check.scenario @{name} {{

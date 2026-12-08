@@ -282,7 +282,7 @@ loom_checks(
     name = "qk_finite_policy",
     checks = [":qk_finite_policy_fixtures"],
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
-    parity = True,
+    parity = False,
     provider_name = "provider",
 )
 

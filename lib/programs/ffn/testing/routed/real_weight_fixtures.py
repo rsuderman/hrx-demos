@@ -527,8 +527,7 @@ def oracle(actual):
 
 
 def blob_initializer(out, symbol, chunks):
-    # Bounded rodata chunks, vector16 copies and a byte tail, never a constant
-    # per weight byte. Offsets retain the full original expert/row strides.
+    # Bounded rodata chunks retain the full original expert/row strides.
     names = []
     for target, data in chunks:
         for start in range(0, len(data), 65536):
@@ -540,22 +539,8 @@ def blob_initializer(out, symbol, chunks):
     for index, (name, target, size) in enumerate(names):
         out.add(f"""  %source{index} = global.load @{name} : buffer
   %offset{index} = index.constant {target} : offset
-  %src{index} = buffer.view %source{index}[%origin] : buffer -> view<{size}xi8>
-  %dst{index} = buffer.view %destination[%offset{index}] : buffer -> view<{size}xi8>
-  %zero{index} = index.constant 0 : index
-  %step{index} = index.constant 16 : index
-  %limit{index} = index.constant {size // 16 * 16} : index
-  scf.for %i{index} = [%zero{index} to %limit{index} step %step{index}] {{
-    %packet{index} = vector.load %src{index}[%i{index}] : view<{size}xi8> -> vector<16xi8>
-    vector.store %packet{index}, %dst{index}[%i{index}] : vector<16xi8>, view<{size}xi8>
-  }}""")
-        if size % 16:
-            out.add(f"""  %end{index} = index.constant {size} : index
-  %one{index} = index.constant 1 : index
-  scf.for %tail{index} = [%limit{index} to %end{index} step %one{index}] {{
-    %byte{index} = view.load %src{index}[%tail{index}] : view<{size}xi8> -> i8
-    view.store %byte{index}, %dst{index}[%tail{index}] : i8, view<{size}xi8>
-  }}""")
+  %size{index} = index.constant {size} : offset
+  buffer.copy %source{index}[%origin], %destination[%offset{index}], %size{index}""")
     out.end()
 
 

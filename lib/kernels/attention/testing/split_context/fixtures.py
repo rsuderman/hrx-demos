@@ -1090,18 +1090,14 @@ func.def @{n}.init(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer) {{
   scf.for %token = [%zero to %length step %one] {{
     func.call @{n}.{init_token}(%token,%cache) : (index,buffer)
   }}
-  %qs = index.constant {width if count==1 and 0<=position<C else 0} : index
-  %bank = global.load @{n}.query : buffer
-  %source = buffer.view %bank[%origin] : buffer -> view<{width}xf32>
-  %query_origin = index.constant {12 if decode_state and not region else 0} : offset
-  %output = buffer.view %q[%query_origin] : buffer -> view<{width}xf32>
-  scf.for %i = [%zero to %qs step %one] {{
-    %v = view.load %source[%i] : view<{width}xf32> -> f32
-    view.store %v,%output[%i] : f32,view<{width}xf32>
-  }}
-  func.return
-}}
 """)
+        if count == 1 and 0 <= position < C:
+            lines.append(f"""  %query_bytes = index.constant {width * 4} : offset
+  %query_origin = index.constant {12 if decode_state and not region else 0} : offset
+  %bank = global.load @{n}.query : buffer
+  buffer.copy %bank[%origin],%q[%query_origin],%query_bytes
+""")
+        lines.append("  func.return\n}\n")
         if dirty:
             lines.append(f"""
 func.def @{n}.step(%base:index,%count:i32,%append:i1,%epoch:buffer,%cache:buffer) {{
@@ -1144,18 +1140,11 @@ kernel.def @{n}.snapshot() {{
 """)
         if generalized:
             lines.append(f"""func.def @{n}.sink_init(%sink:buffer) {{
-  %zero = index.constant 0 : index
-  %one = index.constant 1 : index
-  %heads = index.constant {gate_elements} : index
+  %bytes = index.constant {gate_elements * 4} : offset
   %origin = index.constant 0 : offset
   %at = index.constant {0 if gate_callers else 12} : offset
   %bank = global.load @{n}.sinks : buffer
-  %src = buffer.view %bank[%origin] : buffer -> view<{gate_elements}xf32>
-  %dst = buffer.view %sink[%at] : buffer -> view<{gate_elements}xf32>
-  scf.for %i = [%zero to %heads step %one] {{
-    %v = view.load %src[%i] : view<{gate_elements}xf32> -> f32
-    view.store %v,%dst[%i] : f32,view<{gate_elements}xf32>
-  }}
+  buffer.copy %bank[%origin],%sink[%at],%bytes
   func.return
 }}
 """)
@@ -1481,27 +1470,26 @@ kernel.def @{n}.snapshot() {{
                     )
             lines.append("  command.return\n}\n")
             lines.append(f"""func.def @{n}.expected_{arm}({args}) {{
-  %zero = index.constant 0 : index
-  %one = index.constant 1 : index
   %origin = index.constant 0 : offset
-  %O = index.constant {outsize} : index
-  %obank = global.load @{n}.output : buffer
-  %expected = buffer.view %obank[%origin] : buffer -> view<{outsize}xf32>
-  %output = buffer.view %out[%origin] : buffer -> view<{outsize}xf32>
-  scf.for %i = [%zero to %O step %one] {{
-    {"%v = scalar.constant -991.0 : f32" if arm == "producer" and (native_windows or (count == 1 and 0 <= position < C)) else f"%v = view.load %expected[%i] : view<{outsize}xf32> -> f32"}
-    view.store %v,%output[%i] : f32,view<{outsize}xf32>
-  }}
+  %output_bytes = index.constant {outsize * 4} : offset
+""")
+            if arm == "producer" and (
+                native_windows or (count == 1 and 0 <= position < C)
+            ):
+                poison = int.from_bytes(
+                    struct.pack("<f", -991.0), "little", signed=True
+                )
+                lines.append(f"""  %sentinel = scalar.constant {poison} : i32
+  buffer.fill %sentinel,%out[%origin],%output_bytes : i32
+""")
+            else:
+                lines.append(f"""  %obank = global.load @{n}.output : buffer
+  buffer.copy %obank[%origin],%out[%origin],%output_bytes
 """)
             if arm in ("split", "state", "producer"):
-                lines.append(f"""  %W = index.constant {worksize} : index
+                lines.append(f"""  %work_bytes = index.constant {worksize * 4} : offset
   %wbank = global.load @{n}.partial : buffer
-  %wexpected = buffer.view %wbank[%origin] : buffer -> view<{worksize}xf32>
-  %work = buffer.view %workspace[%origin] : buffer -> view<{worksize}xf32>
-  scf.for %i = [%zero to %W step %one] {{
-    %v = view.load %wexpected[%i] : view<{worksize}xf32> -> f32
-    view.store %v,%work[%i] : f32,view<{worksize}xf32>
-  }}
+  buffer.copy %wbank[%origin],%workspace[%origin],%work_bytes
 """)
             if dirty:
                 for stage, (base, active) in enumerate(stages[1:], 1):
@@ -1998,16 +1986,9 @@ def gate_epilogue_fixtures():
                 for suffix in ("initial", "expected"):
                     lines.append(f"""func.def @{n}.{suffix}({args}) {{
   %origin = index.constant 0 : offset
-  %zero = index.constant 0 : index
-  %one = index.constant 1 : index
-  %size = index.constant {width+10} : index
+  %bytes = index.constant {(width + 10) * 4} : offset
   %bank = global.load @{n}.{suffix}_values : buffer
-  %src = buffer.view %bank[%origin] : buffer -> view<{width+10}xf32>
-  %dst = buffer.view %out[%origin] : buffer -> view<{width+10}xf32>
-  scf.for %i = [%zero to %size step %one] {{
-    %value = view.load %src[%i] : view<{width+10}xf32> -> f32
-    view.store %value,%dst[%i] : f32,view<{width+10}xf32>
-  }}
+  buffer.copy %bank[%origin],%out[%origin],%bytes
 """)
                     if suffix == "initial":
                         lines.append(f"""  %co = index.constant 4 : offset
@@ -2018,15 +1999,12 @@ def gate_epilogue_fixtures():
   view.store %base,%packet[1] : i32,view<2xi32>
 """)
                         if valid:
-                            lines.append(f"""  %gsize = index.constant {gs} : index
+                            lines.append(
+                                f"""  %gate_bytes = index.constant {gs * 4} : offset
   %gbank = global.load @{n}.gates : buffer
-  %gsrc = buffer.view %gbank[%origin] : buffer -> view<{gs}xf32>
-  %gdst = buffer.view %gate[%origin] : buffer -> view<{gs}xf32>
-  scf.for %i = [%zero to %gsize step %one] {{
-    %value = view.load %gsrc[%i] : view<{gs}xf32> -> f32
-    view.store %value,%gdst[%i] : f32,view<{gs}xf32>
-  }}
-""")
+  buffer.copy %gbank[%origin],%gate[%origin],%gate_bytes
+"""
+                            )
                     lines.append("  func.return\n}\n")
                 lines.append(f"""command.def @{n}.actual() launch({args}) {{
   %qh = index.constant {qh} : index

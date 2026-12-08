@@ -92,6 +92,7 @@ _DIRECT = {
     srcs = [":" + name + "_module"],
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if name == "embedding" else [],
 ) for name, sources in _DIRECT.items()]
 
 loom_test(

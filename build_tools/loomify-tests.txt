@@ -3,6 +3,16 @@
 //build_tools/...
 //loom-pipeline/...
 
+# Retain the Q4_K source formatter checks when its duplicate GPU test is manual.
+//lib/kernels/embedding/testing:q4k_rows_test_format_0_test
+//lib/kernels/embedding/testing:q4k_rows_test_format_1_test
+//lib/kernels/embedding/testing:q4k_rows_test_format_2_test
+//lib/kernels/embedding/testing:q4k_rows_test_format_3_test
+//lib/kernels/embedding/testing:q4k_rows_test_format_4_test
+//lib/kernels/embedding/testing:q4k_rows_test_format_5_test
+//lib/kernels/embedding/testing:q4k_rows_test_format_6_test
+//lib/kernels/embedding/testing:q4k_rows_test_format_7_test
+
 # Bounded generated FFN wiring is outside the //lib/... source tree.
 //benchmarks/experts:gptoss_model_bc_test
 //benchmarks/experts:gemma4_q8_model_bc_test
