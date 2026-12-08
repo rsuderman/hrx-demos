@@ -87,6 +87,7 @@ _PLE_COMMON = [
     "ple_composition_roots.loom",
     "layer_roots.loom",
     "//lib/programs/gemma4:ple.loom",
+    "//lib/kernels/projection:singleton_gemv.loom",
     "//lib/programs/gemma4:elementwise.loom",
     "//lib/kernels/elementwise:geglu_row.loom",
     "//lib/kernels/decoder:implementation_sources",

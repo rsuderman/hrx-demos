@@ -20,6 +20,12 @@ kernel.decl @llm.decoder.residual(%C: index, %E: index) launch(%E0: index, %coun
 
 template.decl @llm.projection.matrix(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
+config.decl @llm.platform.projection.gemma4_singleton_gemv : index
+
+kernel.decl @llm.projection.singleton_quant_q8(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %input: buffer, %packed: buffer, %count: buffer)
+
+kernel.decl @llm.projection.singleton_q6k_k12288(%columns: index, %rows: index) launch(%columns_arg: index, %rows_arg: index, %accumulate: i32, %input: buffer, %weight: buffer, %output: buffer, %count: buffer)
+
 func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
 kernel.decl @gemma4_geglu(%C: index, %F: index) launch(%C0: index, %F0: index, %count: buffer, %gate: buffer, %up: buffer, %output: buffer)
@@ -154,7 +160,33 @@ command.def @loomify.gemma4.ffn_prepared(%layer: index, %C: index, %scaled: i1) 
     kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %dense_norm, %post_gamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
     kernel.launch @llm.decoder.residual[%C, %E](%E, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
   } else {
-    template.apply<@llm.projection.matrix>(%C, %F, %E, %dt, %db, %count, %active, %dw, %down) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
+    %singleton_schedule = config.get @llm.platform.projection.gemma4_singleton_gemv : index
+    %one = index.constant 1 : index
+    %singleton_target = index.cmp eq, %singleton_schedule, %one : index
+    %k = index.constant 12288 : index
+    %n = index.constant 1536 : index
+    %q6 = index.constant 14 : index
+    %weight_bytes = index.constant 15482880 : index
+    %one_row = index.cmp eq, %C, %one : index
+    %width_matches = index.cmp eq, %F, %k : index
+    %columns_match = index.cmp eq, %E, %n : index
+    %is_q6 = index.cmp eq, %dt, %q6 : index
+    %extent_matches = index.cmp eq, %db, %weight_bytes : index
+    %target_matches = scalar.andi %one_row, %singleton_target : i1
+    %shape_matches = scalar.andi %width_matches, %columns_match : i1
+    %format_matches = scalar.andi %is_q6, %extent_matches : i1
+    %case_matches = scalar.andi %shape_matches, %format_matches : i1
+    %selected = scalar.andi %target_matches, %case_matches : i1
+    scf.if %selected {
+      // 12,288 packed bytes followed by 384 F32 pairs for scales and sums.
+      %packet_bytes = index.constant 15360 : offset
+      %packet = buffer.alloca<global> align(256) %packet_bytes : buffer
+      %overwrite = scalar.constant 0 : i32
+      kernel.launch @llm.projection.singleton_quant_q8[%one, %k](%one, %k, %active, %packet, %count) : [index, index](index, index, buffer, buffer, buffer)
+      kernel.launch @llm.projection.singleton_q6k_k12288[%n, %one](%n, %one, %overwrite, %packet, %dw, %down, %count) : [index, index](index, index, i32, buffer, view<[%db]xi8>, buffer, buffer)
+    } else {
+      template.apply<@llm.projection.matrix>(%C, %F, %E, %dt, %db, %count, %active, %dw, %down) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
+    }
     kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %down, %post_gamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
     kernel.launch @llm.decoder.residual[%C, %E](%E, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
   }

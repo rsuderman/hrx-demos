@@ -1,0 +1,82 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Vectorized reduction from Loom-fun Gemma 4 E2B program/llm.loom,
+// g_post_add_norm at 1504485a07eaf6a85ac8fc5f9603026ae287ccc9.
+func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+// The two F32 gamma rows are stored weights. Inactive packets preserve the
+// residual and publish a zero FFN input without reading activation or weights.
+kernel.def @llm.rmsnorm.post_add_f32_singleton() {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epsilon: f32, %validated_count: buffer, %y: buffer, %w_post: buffer, %x: buffer, %w_next: buffer, %h: buffer) {
+  %tokens = index.constant 1 : index
+  %token = index.constant 0 : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %groups = index.constant 48 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %zero32 = vector.splatf 0.0 : vector<32xf32>
+  %count = scalar.constant 1536.0 : f32
+  %active = index.cmp ult, %lane, %groups : index
+  %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x48x32xf32>
+  %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x48x32xf32>
+  %count_ok = func.call @llm.decoder.active_row(%token, %tokens, %validated_count) : (index, index, buffer) -> (i1)
+  scf.if %count_ok {
+    %yv, %xv = scf.if %active -> (vector<32xf32>, vector<32xf32>) {
+      %bl = index.assume %lane [range(%lane, 0, 47)] : index
+      %a = vector.load %y_view[%token, %bl, %c0] : view<[%tokens]x48x32xf32> -> vector<32xf32>
+      %b = vector.load %x_view[%token, %bl, %c0] : view<[%tokens]x48x32xf32> -> vector<32xf32>
+      scf.yield %a, %b : vector<32xf32>, vector<32xf32>
+    } else {
+      scf.yield %zero32, %zero32 : vector<32xf32>, vector<32xf32>
+    }
+    %ysq = vector.mulf %yv, %yv : vector<32xf32>
+    %ylocal = vector.reduce<addf> %ysq, %zero_f : vector<32xf32>, f32
+    %ysum = kernel.workgroup.reduce<addf> %ylocal : f32
+    %ymean = scalar.divf %ysum, %count : f32
+    %ystable = scalar.addf %ymean, %epsilon : f32
+    %yinv = scalar.rsqrtf %ystable : f32
+    %yinvs = vector.splat %yinv : vector<32xf32>
+    %w_post_view = buffer.view %w_post[%zero] : buffer -> view<48x32xf32>
+    %w_next_view = buffer.view %w_next[%zero] : buffer -> view<48x32xf32>
+    %xn = scf.if %active -> (vector<32xf32>) {
+      %bl = index.assume %lane [range(%lane, 0, 47)] : index
+      %wp = vector.load %w_post_view[%bl, %c0] : view<48x32xf32> -> vector<32xf32>
+      %yn = vector.mulf %yv, %yinvs : vector<32xf32>
+      %r = vector.mulf %yn, %wp : vector<32xf32>
+      %sum = vector.addf %xv, %r : vector<32xf32>
+      vector.store %sum, %x_view[%token, %bl, %c0] : vector<32xf32>, view<[%tokens]x48x32xf32>
+      scf.yield %sum : vector<32xf32>
+    } else {
+      scf.yield %zero32 : vector<32xf32>
+    }
+    %xsq = vector.mulf %xn, %xn : vector<32xf32>
+    %xlocal = vector.reduce<addf> %xsq, %zero_f : vector<32xf32>, f32
+    %xsum = kernel.workgroup.reduce<addf> %xlocal : f32
+    %xmean = scalar.divf %xsum, %count : f32
+    %xstable = scalar.addf %xmean, %epsilon : f32
+    %xinv = scalar.rsqrtf %xstable : f32
+    %xinvs = vector.splat %xinv : vector<32xf32>
+    scf.if %active {
+      %bl = index.assume %lane [range(%lane, 0, 47)] : index
+      %wn = vector.load %w_next_view[%bl, %c0] : view<48x32xf32> -> vector<32xf32>
+      %xnn = vector.mulf %xn, %xinvs : vector<32xf32>
+      %hv = vector.mulf %xnn, %wn : vector<32xf32>
+      %h_view = buffer.view %h[%zero] : buffer -> view<[%tokens]x48x32xf32>
+      vector.store %hv, %h_view[%token, %bl, %c0] : vector<32xf32>, view<[%tokens]x48x32xf32>
+    }
+  } else {
+    %width = index.constant 1536 : index
+    %step = index.constant 256 : index
+    %out_dead = buffer.view %h[%zero] : buffer -> view<[%tokens]x1536xf32>
+    scf.for %col = [%lane to %width step %step] {
+      %bounded = index.assume %col [lt(%col, %width)] : index
+      view.store %zero_f, %out_dead[%token, %bounded] : f32, view<[%tokens]x1536xf32>
+    }
+  }
+  kernel.return
+}

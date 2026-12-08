@@ -8,6 +8,10 @@ func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
 template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
+config.decl @llm.platform.projection.gemma4_singleton_gemv : index
+
+kernel.decl @llm.projection.singleton_bf16_k1536(%columns: index, %rows: index) launch(%columns_arg: index, %rows_arg: index, %accumulate: i32, %input: buffer, %weight: buffer, %output: buffer, %count: buffer)
+
 template.decl @llm.embedding.ordinary_f32(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
 
 kernel.decl @llm.decoder.rmsnorm_active(%C: index, %E: index) launch(%C0: index, %E0: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
@@ -47,8 +51,6 @@ kernel.decl @gemma4_ple_combine(%C: index, %L: index) launch(%C0: index, %L0: in
 kernel.decl @gemma4_ple_slice(%C: index, %L: index) launch(%C0: index, %L0: index, %layer: index, %count: buffer, %ple: buffer, %output: buffer)
 
 command.def @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %count: buffer, %ids: buffer, %ple: buffer) {
-  // PLE retains raw F32 activation arithmetic and logical-row publication.
-  %arithmetic = index.constant 0 : index
   %E = config.get @loomify.model.hidden_size : index
   %V = config.get @loomify.model.vocabulary_size : index
   %L = config.get @loomify.model.layer_count : index
@@ -74,7 +76,30 @@ command.def @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%para
   %pw = command.parameter %parameters, "per_layer_model_proj.weight" : view<[%pb]xi8>
   %ew = command.parameter %parameters, "per_layer_token_embd.weight" : view<[%eb]xi8>
   %gamma = command.parameter %parameters, "per_layer_proj_norm.weight" : view<[%P]xf32>
-  template.apply<@llm.projection.dense>(%arithmetic, %C, %E, %D, %pt, %pb, %count, %residual, %pw, %projected) : (index, index, index, index, index, index, buffer, buffer, view<[%pb]xi8>, buffer)
+  %singleton_schedule = config.get @llm.platform.projection.gemma4_singleton_gemv : index
+  %one = index.constant 1 : index
+  %singleton_target = index.cmp eq, %singleton_schedule, %one : index
+  %hidden = index.constant 1536 : index
+  %columns = index.constant 8960 : index
+  %bf16 = index.constant 30 : index
+  %weight_bytes = index.constant 27525120 : index
+  %one_row = index.cmp eq, %C, %one : index
+  %width_matches = index.cmp eq, %E, %hidden : index
+  %columns_match = index.cmp eq, %D, %columns : index
+  %is_bf16 = index.cmp eq, %pt, %bf16 : index
+  %extent_matches = index.cmp eq, %pb, %weight_bytes : index
+  %target_matches = scalar.andi %one_row, %singleton_target : i1
+  %shape_matches = scalar.andi %width_matches, %columns_match : i1
+  %format_matches = scalar.andi %is_bf16, %extent_matches : i1
+  %case_matches = scalar.andi %shape_matches, %format_matches : i1
+  %selected = scalar.andi %target_matches, %case_matches : i1
+  scf.if %selected {
+    %overwrite = scalar.constant 0 : i32
+    kernel.launch @llm.projection.singleton_bf16_k1536[%columns, %one](%columns, %one, %overwrite, %residual, %pw, %projected, %count) : [index, index](index, index, i32, buffer, view<[%pb]xi8>, buffer, buffer)
+  } else {
+    %raw_f32 = index.constant 0 : index
+    template.apply<@llm.projection.dense>(%raw_f32, %C, %E, %D, %pt, %pb, %count, %residual, %pw, %projected) : (index, index, index, index, index, index, buffer, buffer, view<[%pb]xi8>, buffer)
+  }
   %ev = buffer.view %embedded[%zero] : buffer -> view<[%C]x[%D]xf32>
   template.apply<@llm.embedding.ordinary_f32>(%C, %D, %V, %et, %eb, %origin, %epoch, %count, %ids, %ew, %ev) : (index, index, index, index, index, offset, buffer, buffer, buffer, view<[%eb]xi8>, view<[%C]x[%D]xf32>)
   kernel.launch @gemma4_ple_combine[%C, %L](%C, %L, %eps, %ps, %es, %cs, %count, %projected, %embedded, %gamma, %ple) : [index, index](index, index, f32, f32, f32, f32, buffer, buffer, buffer, view<[%P]xf32>, buffer)

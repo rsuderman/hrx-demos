@@ -6,7 +6,10 @@ exports_files(glob(["*.loom"]))
 
 filegroup(
     name = "all_sources",
-    srcs = glob(["*.loom"]),
+    srcs = glob(
+        ["*.loom"],
+        exclude = ["singleton_gemv.loom"],
+    ),
 )
 
 filegroup(

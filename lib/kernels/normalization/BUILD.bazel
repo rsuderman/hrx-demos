@@ -6,5 +6,5 @@ exports_files(glob(["*.loom"]))
 
 filegroup(
     name = "all_sources",
-    srcs = glob(["*.loom"]),
+    srcs = ["rmsnorm_row.loom"],
 )
