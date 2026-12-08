@@ -97,6 +97,32 @@ constexpr OperationRoles kProjectionRoles[] = {
     {"shared_ffn", {"shared_gate", "shared_up", "shared_down"}},
 };
 
+bool HasIndexedExpertsR8(const model::ModelDescriptor &model,
+                         std::string_view platform) {
+  if ((platform != "amdgpu:gfx11-generic" && platform != "amdgpu:gfx1151") ||
+      !model.routed_experts || model.routed_experts->experts_per_token != 8)
+    return false;
+  const auto matches = [](const model::LayerDescriptor &layer,
+                          std::string_view role, int64_t k, int64_t n,
+                          uint32_t codec) {
+    const auto it = std::find_if(
+        layer.tensors.begin(), layer.tensors.end(),
+        [role](const auto &binding) { return binding.role == role; });
+    if (it == layer.tensors.end())
+      return false;
+    const auto &tensor = it->tensor;
+    return tensor.rank == 3 && tensor.normalized_extents[0] == k &&
+           tensor.normalized_extents[1] == n &&
+           tensor.normalized_extents[2] == 256 && tensor.storage_type == codec;
+  };
+  return std::any_of(model.layers.begin(), model.layers.end(),
+                     [&](const auto &layer) {
+                       return matches(layer, "expert_gate", 2048, 512, 12) &&
+                              matches(layer, "expert_up", 2048, 512, 12) &&
+                              matches(layer, "expert_down", 512, 2048, 14);
+                     });
+}
+
 std::string ProjectionSignature(const model::LayerDescriptor &layer,
                                 const OperationRoles &roles) {
   std::string signature(roles.name);
@@ -150,6 +176,8 @@ SchedulePlan PlanSchedules(const model::ModelDescriptor &model,
                        }),
         plan.products.end());
   }
+  if (HasIndexedExpertsR8(model, facts.platform))
+    plan.products.push_back(resources::kGfx11IndexedExpertsR8);
   const auto add = [&](std::string_view operation, uint32_t layer,
                        uint64_t rows, std::string_view phase) {
     std::string key(phase);

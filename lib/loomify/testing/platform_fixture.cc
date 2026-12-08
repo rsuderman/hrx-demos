@@ -6,6 +6,7 @@
 #include "lib/loomify/architectures.h"
 #include "lib/loomify/platforms.h"
 #include "lib/loomify/linking.h"
+#include "lib/loomify/schedule_router.h"
 #include "loomc/source.h"
 #include "loomc/target/amdgpu.h"
 #include "gtest/gtest.h"
@@ -88,9 +89,12 @@ void CheckPlatformMaterialization(const model::ModelDescriptor &m,
                      std::getenv("TEST_WORKSPACE"))
                         .string();
   loomc_module_t *raw = nullptr;
+  const auto schedule =
+      PlanSchedules(m, {platform->selector, arch->family, prefill_capacity},
+                    512, platform->products, false);
   ASSERT_TRUE(LinkNumericalProducts(c, w, root, source, *arch, *platform, &raw,
                                     &error, false, nullptr, nullptr, {},
-                                    prefill_capacity))
+                                    prefill_capacity, &schedule))
       << error;
   Owner<loomc_module_t, loomc_module_release> module(raw, loomc_module_release);
   PrefillAuditReport audit;

@@ -808,6 +808,7 @@ iree_cc_library(
         "//lib/loomify:native_linking",
         "//lib/loomify:prefill_audit",
         "//lib/loomify:gguf_numerical_builder",
+        "//lib/loomify:schedule_router",
         "//tools/model:model_descriptor",
         "@hrx_system//loom/binding/c:loomc",
         "@hrx_system//loom/binding/c/target/amdgpu",

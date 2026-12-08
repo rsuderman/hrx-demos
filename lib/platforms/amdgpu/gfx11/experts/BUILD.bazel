@@ -62,3 +62,10 @@ loom_merge(
     inline_callables = True,
     output_format = "text",
 )
+
+exports_files(["indexed_r8.loom"])
+
+loom_merge(
+    name = "indexed_r8_implementation",
+    srcs = ["indexed_r8.loom"],
+)

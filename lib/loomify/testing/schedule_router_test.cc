@@ -80,6 +80,47 @@ TEST(ScheduleRouter, EachBindingKeyHasOneWinner) {
   }
 }
 
+TEST(ScheduleRouter, AddsIndexedExpertsOnlyForMatchingOrderedOperands) {
+  model::ModelDescriptor model;
+  model.routed_experts.emplace();
+  model.routed_experts->experts_per_token = 8;
+  const auto weight = [](const char *role, uint32_t codec, int64_t k,
+                         int64_t n) {
+    model::TensorBinding binding;
+    binding.role = role;
+    binding.tensor.storage_type = codec;
+    binding.tensor.rank = 3;
+    binding.tensor.normalized_extents = {k, n, 256, 1};
+    return binding;
+  };
+  auto &layer = model.layers.emplace_back();
+  layer.tensors = {weight("expert_gate", 12, 2048, 512),
+                   weight("expert_up", 12, 2048, 512),
+                   weight("expert_down", 14, 512, 2048)};
+  const auto products = [&](std::string_view platform) {
+    return PlanSchedules(model, {platform, "unrelated_family", 512}, 4096, {},
+                         true, {64, 512})
+        .products;
+  };
+  const std::vector<const char *> expected{resources::kGfx11IndexedExpertsR8};
+  EXPECT_EQ(products("amdgpu:gfx11-generic"), expected);
+  EXPECT_EQ(products("amdgpu:gfx1151"), expected);
+  EXPECT_TRUE(products("vm").empty());
+  layer.tensors[2].tensor.storage_type = 12;
+  EXPECT_TRUE(products("amdgpu:gfx11-generic").empty());
+  layer.tensors[2].tensor.storage_type = 13;
+  EXPECT_TRUE(products("amdgpu:gfx11-generic").empty());
+  layer.tensors[2].tensor.storage_type = 14;
+  layer.tensors[0].tensor.storage_type = 14;
+  EXPECT_TRUE(products("amdgpu:gfx11-generic").empty());
+  layer.tensors[0].tensor.storage_type = 12;
+  layer.tensors[1].tensor.normalized_extents[1] = 768;
+  EXPECT_TRUE(products("amdgpu:gfx11-generic").empty());
+  layer.tensors[1].tensor.normalized_extents[1] = 512;
+  model.routed_experts->experts_per_token = 6;
+  EXPECT_TRUE(products("amdgpu:gfx11-generic").empty());
+}
+
 TEST(ScheduleRouter, DistinguishesLayerTuplesAndKeepsUnknownProducts) {
   const std::vector<const char *> products = {
       resources::kGfx11AttentionDecode, resources::kGfx11AttentionH256Schedule,

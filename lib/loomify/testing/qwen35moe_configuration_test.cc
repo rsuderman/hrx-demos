@@ -69,7 +69,7 @@ model::GgufCatalog Catalog(uint64_t E = 2048, uint64_t F = 0, uint64_t L = 0,
     t.storage_type = tag;
     t.byte_size = tag == 0   ? k * n * x * 4
                   : tag == 8 ? k / 32 * n * x * 34
-                             : k / 256 * n * x * 144;
+                             : k / 256 * n * x * (tag == 14 ? 210 : 144);
     t.absolute_offset = next;
     next += (t.byte_size + 31) / 32 * 32;
     c.tensors.push_back(t);
@@ -172,12 +172,30 @@ INSTANTIATE_TEST_SUITE_P(Geometries, Qwen35MoePlatformMaterialization,
 TEST(PlatformMaterialization, qwen35moeGroupedPrefillPreservesSmallDecode) {
   {
     std::string ir;
-    testing::CheckPlatformMaterialization(Catalog(2048, 512, 4), &ir, 256);
+    testing::CheckPlatformMaterialization(Catalog(2048, 512, 4, 14), &ir, 129);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.indexed_r8_swiglu["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.indexed_r8_down["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.indexed_down_w1_small["),
+              std::string::npos);
+  }
+  {
+    std::string ir;
+    testing::CheckPlatformMaterialization(Catalog(2048, 512, 4, 14), &ir, 256);
     EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_counts_large["),
               std::string::npos);
     EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_scatter_large["),
               std::string::npos);
-    EXPECT_NE(ir.find("kernel.launch @llm.experts.pack_split_q8_small["),
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.indexed_down_w1_small["),
+              std::string::npos);
+  }
+  {
+    std::string ir;
+    testing::CheckPlatformMaterialization(Catalog(2048, 512, 4), &ir, 256);
+    EXPECT_EQ(ir.find("kernel.launch @llm.experts.indexed_r8_down["),
+              std::string::npos);
+    EXPECT_NE(ir.find("kernel.launch @llm.experts.indexed_down_w1_small["),
               std::string::npos);
   }
   {
@@ -188,6 +206,8 @@ TEST(PlatformMaterialization, qwen35moeGroupedPrefillPreservesSmallDecode) {
     EXPECT_NE(ir.find("kernel.launch @llm.experts.group64_scatter_large["),
               std::string::npos);
     EXPECT_NE(ir.find("kernel.launch @llm.experts.pack_split_q8_small["),
+              std::string::npos);
+    EXPECT_EQ(ir.find("kernel.launch @llm.experts.indexed_r8_swiglu["),
               std::string::npos);
   }
 }

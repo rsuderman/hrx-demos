@@ -454,6 +454,7 @@ iree_cc_library(
     srcs = ["schedule_router.cc"],
     hdrs = ["schedule_router.h"],
     cxxopts = _CXXOPTS,
+    visibility = ["//lib/loomify/testing:__pkg__"],
     deps = [
         "//lib/serving:library_resources",
         "//tools/model:model_descriptor",
