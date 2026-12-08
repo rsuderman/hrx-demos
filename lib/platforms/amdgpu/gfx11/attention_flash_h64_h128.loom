@@ -1662,45 +1662,61 @@ template.def<@llm.platform.attention.flash2_body> @llm_platform_attention_flash2
   template.return
 }
 
-template.decl @llm.platform.attention.flash2_h128_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %query_tiles: index, %masked_staging: i1)
+// Each wave handles one query head in one 16-row tile. Round the number of
+// complete tiles up to a workgroup so paired launches retain the odd final tile.
+func.def pure inline @llm.platform.attention.flash2_h128_launch(%tokens: index, %group: index, %query_tiles: index) -> (index, index) {
+  %one = index.constant 1 : index
+  %tile_rows = index.constant 16 : index
+  %wave_size = index.constant 32 : index
+  %tiles = index.div %tokens, %tile_rows : index
+  %extra = index.sub %query_tiles, %one : index
+  %rounded = index.add %tiles, %extra : index
+  %workgroups = index.div %rounded, %query_tiles : index
+  %waves = index.mul %group, %query_tiles : index
+  %lanes = index.mul %waves, %wave_size : index
+  func.return %workgroups, %lanes : index, index
+}
 
-template.def<@llm.platform.attention.flash2_h128_body> @llm_platform_attention_flash2_h128_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %query_tiles: index, %masked_staging: i1) {
+template.decl @llm.platform.attention.flash2_h128_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %query_tiles: index)
+
+template.def<@llm.platform.attention.flash2_h128_body> @llm_platform_attention_flash2_h128_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %query_tiles: index) {
   %head_width = index.constant 128 : index
+  // A 32-key tile needs four waves of loaders. Wider groups share the
+  // same staging tile, with the extra waves participating only in attention.
+  %staging_waves = index.constant 4 : index
+  %workgroup_waves = index.mul %group, %query_tiles : index
+  %masked_staging = index.cmp ugt, %workgroup_waves, %staging_waves : index
   template.apply<@llm.platform.attention.flash2_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging, %head_width) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, index)
   template.return
 }
 
 kernel.def target(@llm.platform.attention.flash2.wave32) @llm.platform.attention.loomfun_flash2_h128_gqa4(%tokens: index, %heads: index) {
-  %c1 = index.constant 1 : index
-  %ckv = index.constant 8 : index
-  %c16 = index.constant 16 : index
-  %clanes = index.constant 128 : index
-  %tiles = index.div %tokens, %c16 : index
-  %bounded_heads = index.min %heads, %ckv : index
-  kernel.launch.config workgroups(%tiles, %bounded_heads, %c1) workgroup_size(%clanes, %c1, %c1) : index
+  %one = index.constant 1 : index
+  %kv_heads = index.constant 8 : index
+  %group = index.constant 4 : index
+  %groups, %lanes = func.call pure @llm.platform.attention.flash2_h128_launch(%tokens, %group, %one) : (index, index, index) -> (index, index)
+  %bounded_heads = index.min %heads, %kv_heads : index
+  kernel.launch.config workgroups(%groups, %bounded_heads, %one) workgroup_size(%lanes, %one, %one) : index
 } launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer) {
   %kv_heads = index.constant 8 : index
   %group = index.constant 4 : index
   %query_tiles = index.constant 1 : index
-  %masked_staging = scalar.constant false : i1
-  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1)
+  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index)
   kernel.return
 }
 
 kernel.def target(@llm.platform.attention.flash2.wave32) @llm.platform.attention.loomfun_flash2_h128_gqa6(%tokens: index, %heads: index) {
-  %c1 = index.constant 1 : index
-  %ckv = index.constant 2 : index
-  %c16 = index.constant 16 : index
-  %clanes = index.constant 192 : index
-  %tiles = index.div %tokens, %c16 : index
-  %bounded_heads = index.min %heads, %ckv : index
-  kernel.launch.config workgroups(%tiles, %bounded_heads, %c1) workgroup_size(%clanes, %c1, %c1) : index
+  %one = index.constant 1 : index
+  %kv_heads = index.constant 2 : index
+  %group = index.constant 6 : index
+  %groups, %lanes = func.call pure @llm.platform.attention.flash2_h128_launch(%tokens, %group, %one) : (index, index, index) -> (index, index)
+  %bounded_heads = index.min %heads, %kv_heads : index
+  kernel.launch.config workgroups(%groups, %bounded_heads, %one) workgroup_size(%lanes, %one, %one) : index
 } launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer) {
   %kv_heads = index.constant 2 : index
   %group = index.constant 6 : index
   %query_tiles = index.constant 1 : index
-  %masked_staging = scalar.constant true : i1
-  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1)
+  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index)
   kernel.return
 }
 
@@ -1708,19 +1724,15 @@ kernel.def target(@llm.platform.attention.flash2.wave32) @llm.platform.attention
 // staging tile across four waves. Head count and cache origins remain operands.
 kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.loomfun_flash2_h128_gqa2(%tokens: index, %heads: index) {
   %one = index.constant 1 : index
-  %two = index.constant 2 : index
-  %tile = index.constant 16 : index
-  %threads = index.constant 128 : index
-  %tiles = index.div %tokens, %tile : index
-  %rounded = index.add %tiles, %one : index
-  %groups = index.div %rounded, %two : index
-  kernel.launch.config workgroups(%groups, %heads, %one) workgroup_size(%threads, %one, %one) : index
+  %group = index.constant 2 : index
+  %query_tiles = index.constant 2 : index
+  %groups, %lanes = func.call pure @llm.platform.attention.flash2_h128_launch(%tokens, %group, %query_tiles) : (index, index, index) -> (index, index)
+  kernel.launch.config workgroups(%groups, %heads, %one) workgroup_size(%lanes, %one, %one) : index
 } launch(%tokens_arg: index, %KH: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer) {
   %kv_heads = index.assume %KH [range(%KH, 1, 64)] : index
   %group = index.constant 2 : index
   %query_tiles = index.constant 2 : index
-  %masked_staging = scalar.constant false : i1
-  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1)
+  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index)
   kernel.return
 }
 
