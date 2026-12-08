@@ -20,36 +20,28 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
       "llm.platform.projection.cooperative_raw_singleton",
       "llm.platform.attention.paged16.enabled",
       "llm.platform.projection.singleton_qkv",
+      "llm.platform.projection.gemma4_singleton_gemv",
+      "llm.platform.projection.raw_bulk_prefill",
   };
   const struct {
     uint64_t capacity;
-    std::string_view qwen3_binding;
-  } qwen3[] = {
+    std::string_view binding;
+  } cases[] = {
       {0, {}},
       {4, "llm.platform.projection.split_q8_t4"},
       {8, "llm.platform.projection.split_q8_t8"},
       {32, {}},
       {128, "llm.platform.projection.q4_0_attention_residual"},
   };
-  for (const auto &[capacity, binding] : qwen3) {
+  for (const auto &[capacity, binding] : cases) {
     auto expected = shared;
     if (!binding.empty())
       expected.push_back(binding);
-    EXPECT_EQ(Keys({"amdgpu:gfx1151", "qwen3", capacity}), expected);
-    EXPECT_TRUE(Keys({"amdgpu:gfx11-generic", "qwen3", capacity}).empty());
+    expected.push_back("llm.platform.attention.llama_short_split");
+    EXPECT_EQ(Keys({"amdgpu:gfx1151", capacity}), expected);
+    EXPECT_TRUE(Keys({"amdgpu:gfx11-generic", capacity}).empty());
   }
-  const auto large = Keys({"amdgpu:gfx1151", "qwen3", 512});
-  EXPECT_EQ(large, (std::vector<std::string_view>{
-                       shared[0],
-                       shared[1],
-                       "llm.platform.projection.checked_gated_prefill",
-                       "llm.platform.projection.donor_q4_prefill_shapes",
-                       "llm.platform.projection.m256",
-                       shared[2],
-                       shared[3],
-                       "llm.platform.attention.direct_flash2",
-                   }));
-  EXPECT_EQ(Keys({"amdgpu:gfx1151", "llama", 512}),
+  EXPECT_EQ(Keys({"amdgpu:gfx1151", 512}),
             (std::vector<std::string_view>{
                 shared[0],
                 shared[1],
@@ -58,6 +50,8 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
                 "llm.platform.projection.m256",
                 shared[2],
                 shared[3],
+                shared[4],
+                shared[5],
                 "llm.platform.attention.direct_flash2",
                 "llm.platform.attention.llama_short_split",
                 "llm.platform.attention.llama_direct_value_cache",
@@ -66,14 +60,11 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
 }
 
 TEST(ScheduleRouter, EachBindingKeyHasOneWinner) {
-  for (auto family : {"llama", "qwen2", "qwen3", "gemma4", "lfm2"}) {
-    for (uint64_t rows : {0, 4, 8, 32, 128, 512}) {
-      SCOPED_TRACE(family);
-      SCOPED_TRACE(rows);
-      const auto keys = Keys({"amdgpu:gfx1151", family, rows});
-      EXPECT_EQ(std::set<std::string_view>(keys.begin(), keys.end()).size(),
-                keys.size());
-    }
+  for (uint64_t rows : {0, 4, 8, 32, 128, 512}) {
+    SCOPED_TRACE(rows);
+    const auto keys = Keys({"amdgpu:gfx1151", rows});
+    EXPECT_EQ(std::set<std::string_view>(keys.begin(), keys.end()).size(),
+              keys.size());
   }
 }
 
@@ -81,28 +72,40 @@ TEST(ScheduleRouter, AddsIndexedExpertsOnlyForMatchingOrderedOperands) {
   model::ModelDescriptor model;
   model.routed_experts.emplace();
   model.routed_experts->experts_per_token = 8;
-  const auto weight = [](const char *role, uint32_t codec, int64_t k,
-                         int64_t n) {
+  const auto weight = [](const char *role, uint32_t codec, int64_t k, int64_t n,
+                         int64_t experts) {
     model::TensorBinding binding;
     binding.role = role;
     binding.tensor.storage_type = codec;
     binding.tensor.rank = 3;
-    binding.tensor.normalized_extents = {k, n, 256, 1};
+    binding.tensor.normalized_extents = {k, n, experts, 1};
     return binding;
   };
   auto &layer = model.layers.emplace_back();
-  layer.tensors = {weight("expert_gate", 12, 2048, 512),
-                   weight("expert_up", 12, 2048, 512),
-                   weight("expert_down", 14, 512, 2048)};
+  const auto set_shape = [&](int64_t hidden, int64_t ffn, int64_t experts) {
+    layer.tensors = {weight("expert_gate", 12, hidden, ffn, experts),
+                     weight("expert_up", 12, hidden, ffn, experts),
+                     weight("expert_down", 14, ffn, hidden, experts)};
+  };
   const auto products = [&](std::string_view platform) {
-    return PlanSchedules(model, {platform, "unrelated_family", 512}, 4096, {},
-                         true, {64, 512})
+    return PlanSchedules(model, {platform, 512}, 4096, {}, true, {64, 512})
         .products;
   };
   const std::vector<const char *> expected{resources::kGfx11IndexedExpertsR8};
+  set_shape(2048, 512, 256);
   EXPECT_EQ(products("amdgpu:gfx11-generic"), expected);
+  set_shape(2048, 768, 128);
   EXPECT_EQ(products("amdgpu:gfx1151"), expected);
   EXPECT_TRUE(products("vm").empty());
+  set_shape(2048, 1024, 64);
+  EXPECT_EQ(products("amdgpu:gfx11-generic"), expected);
+  set_shape(2304, 768, 128);
+  EXPECT_TRUE(products("amdgpu:gfx11-generic").empty());
+  set_shape(2048, 640, 128);
+  EXPECT_TRUE(products("amdgpu:gfx11-generic").empty());
+  set_shape(2048, 768, 96);
+  EXPECT_TRUE(products("amdgpu:gfx11-generic").empty());
+  set_shape(2048, 512, 256);
   layer.tensors[2].tensor.storage_type = 12;
   EXPECT_TRUE(products("amdgpu:gfx11-generic").empty());
   layer.tensors[2].tensor.storage_type = 13;
@@ -113,7 +116,10 @@ TEST(ScheduleRouter, AddsIndexedExpertsOnlyForMatchingOrderedOperands) {
   layer.tensors[0].tensor.storage_type = 12;
   layer.tensors[1].tensor.normalized_extents[1] = 768;
   EXPECT_TRUE(products("amdgpu:gfx11-generic").empty());
-  layer.tensors[1].tensor.normalized_extents[1] = 512;
+  set_shape(2048, 512, 256);
+  layer.tensors[2].tensor.normalized_extents[2] = 128;
+  EXPECT_TRUE(products("amdgpu:gfx11-generic").empty());
+  set_shape(2048, 512, 256);
   model.routed_experts->experts_per_token = 6;
   EXPECT_TRUE(products("amdgpu:gfx11-generic").empty());
 }
@@ -148,7 +154,7 @@ TEST(ScheduleRouter, DistinguishesLayerTuplesAndKeepsUnknownProducts) {
   layer.tensors[3].tensor.storage_type = 14;
   layer.tensors[4].tensor.storage_type = 12;
   model.layers.push_back(layer);
-  ScheduleFacts facts{"amdgpu:gfx1151", "llama", 512};
+  ScheduleFacts facts{"amdgpu:gfx1151", 512};
   const auto plan =
       PlanSchedules(model, facts, 4096, products, true, {128, 512});
   EXPECT_EQ(plan.products, (std::vector<const char *>{
@@ -186,24 +192,18 @@ TEST(ScheduleRouter, DistinguishesLayerTuplesAndKeepsUnknownProducts) {
     attention.key_head_width = attention.value_head_width = 64;
   for (auto family : {"lfm2", "qwen2", "qwen3"}) {
     model.family = family;
-    EXPECT_EQ(PlanSchedules(model, {facts.platform, family, 512}, 4096,
-                            products, true)
-                  .products,
+    EXPECT_EQ(PlanSchedules(model, facts, 4096, products, true).products,
               plan.products);
   }
   model.family = "gemma4";
   model.layers[0].key_head_width = model.layers[0].value_head_width = 256;
   model.layers[1].key_head_width = model.layers[1].value_head_width = 512;
   EXPECT_EQ(
-      PlanSchedules(model, {facts.platform, "gemma4", 512}, 4096, products,
-                    true)
-          .products,
+      PlanSchedules(model, facts, 4096, products, true).products,
       (std::vector<const char *>{resources::kGfx11AttentionDecode,
                                  resources::kGfx11AttentionH512Schedule}));
   model.layers[0].key_head_width = model.layers[0].value_head_width = 128;
-  EXPECT_EQ(PlanSchedules(model, {facts.platform, "gemma4", 512}, 4096,
-                          products, true)
-                .products,
+  EXPECT_EQ(PlanSchedules(model, facts, 4096, products, true).products,
             (std::vector<const char *>{resources::kGfx11AttentionDecode,
                                        resources::kGfx11AttentionH512Schedule,
                                        resources::kGfx11AttentionH128Gqa2}));

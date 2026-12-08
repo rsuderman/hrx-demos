@@ -113,7 +113,7 @@ template.def<@llm.ffn.indexed_matmul_small_tile> @llm_ffn_indexed_matmul_small_r
 
 template.decl @llm.ffn.indexed_expert_tile(%C: index, %D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index) -> (index)
 
-template.def<@llm.ffn.indexed_expert_tile> priority(20) @llm_ffn_indexed_expert_tile_r8(%C: index, %D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index) -> (index) where [range(%C, 64, 255), eq(%D, 2048), eq(%F, 512), eq(%X, 256), eq(%T, 8), eq(%gt, 12), eq(%ut, 12), eq(%dt, 14)] {
+template.def<@llm.ffn.indexed_expert_tile> priority(20) @llm_ffn_indexed_expert_tile_r8(%C: index, %D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index) -> (index) where [range(%C, 64, 255), eq(%D, 2048), range(%F, 512, 1024), multiple_of(%F, 256), range(%X, 64, 256), multiple_of(%X, 64), eq(%T, 8), eq(%gt, 12), eq(%ut, 12), eq(%dt, 14)] {
   %tile = index.constant 8 : index
   template.return %tile : index
 }

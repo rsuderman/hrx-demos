@@ -226,6 +226,33 @@ loom_provider_checks(
     ],
 )
 
+# Exercise the R8 route at active 64 and its R2 fallback with the same weights.
+genrule(
+    name = "indexed_r8_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "geometry_fixtures.py",
+    ],
+    outs = ["indexed_r8_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location geometry_fixtures.py) $(location fixtures.py) $@ composition 64 12 12 14 --shape=2048,768,128,8",
+)
+
+loom_provider_checks(
+    name = "indexed_r8",
+    args = ["--sanitizer=access"],
+    checks = [":indexed_r8_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    parity = True,
+    provider_name = "indexed_r8_provider",
+    provider_srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11/experts:indexed_r8.loom",
+        "//lib/programs/ffn:direct_routed_sources",
+        "//lib/programs/ffn:grouped_generic_physical_sources",
+    ],
+)
+
 cc_test(
     name = "materialization_test",
     size = "small",

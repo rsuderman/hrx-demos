@@ -212,6 +212,15 @@ TEST(PlatformMaterialization, qwen35moeGroupedPrefillPreservesSmallDecode) {
   }
 }
 
+TEST(PlatformMaterialization, IndexedR8AcceptsAlignedExpertWidth) {
+  std::string ir;
+  testing::CheckPlatformMaterialization(Catalog(2048, 768, 4, 14), &ir, 129);
+  EXPECT_NE(ir.find("kernel.launch @llm.experts.indexed_r8_swiglu["),
+            std::string::npos);
+  EXPECT_NE(ir.find("kernel.launch @llm.experts.indexed_r8_down["),
+            std::string::npos);
+}
+
 TEST(Qwen35Moe, WiderRoutedGeometryUsesExistingConfigurationFacts) {
   auto c = Catalog(3072);
   model::ModelDescriptor m;

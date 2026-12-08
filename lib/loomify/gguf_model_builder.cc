@@ -232,10 +232,10 @@ bool GgufModelBuilder::ConfigureNumericalImpl(
   std::vector<uint64_t> prefill_buckets;
   for (const auto &bucket : architecture->clamped_prefill_buckets)
     prefill_buckets.push_back(bucket.rows);
-  prepared->schedule = PlanSchedules(
-      m, {platform->selector, architecture->family, options.prefill_capacity},
-      options.context_capacity, platform->products,
-      options.selective_platform_products, prefill_buckets);
+  prepared->schedule =
+      PlanSchedules(m, {platform->selector, options.prefill_capacity},
+                    options.context_capacity, platform->products,
+                    options.selective_platform_products, prefill_buckets);
   auto configured = std::unique_ptr<GgufConfiguration>(
       new GgufConfiguration(std::move(prepared)));
   *out = std::move(configured);

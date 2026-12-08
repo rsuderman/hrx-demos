@@ -17,7 +17,6 @@ namespace hrx::loomify_gguf {
 
 struct ScheduleFacts {
   std::string_view platform;
-  std::string_view family;
   uint64_t prefill_capacity = 0;
 };
 

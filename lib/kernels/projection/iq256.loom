@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // IQ2_S and IQ3_S share the original IQ3 per-lane decoded-32 contraction.
-// Kernel-owned reduction/store remain in the launch region as required by Loom.
+// A device template shares the launch body and keeps subgroup ops in the kernel.
 func.decl @ggml_iq4_q8_values32(%input: buffer, %row: offset, %block: index) -> (vector<32xf32>)
 
 template.decl @ggml.iq256.values(%tag: index, %weight: buffer, %origin: offset, %group: index) -> (vector<32xf32>)
@@ -35,4 +35,52 @@ func.def inline @ggml_iq256_q8_1_x4_row_lane(%tag: index, %block_bytes: offset, 
     scf.yield %next : f32
   }
   func.return %sum : f32
+}
+
+template.decl @ggml.iq256.project(%tag: index, %block_bytes: offset, %token_capacity: index, %output_capacity: index, %token_count: index, %input_size: index, %output_size: index, %input_noalias: buffer, %weight_noalias: buffer, %output_noalias: buffer)
+
+template.def<@ggml.iq256.project> device @ggml_iq256_project(%tag: index, %block_bytes: offset, %token_capacity: index, %output_capacity: index, %token_count: index, %input_size: index, %output_size: index, %input_noalias: buffer, %weight_noalias: buffer, %output_noalias: buffer) {
+  %tokens = index.assume %token_count [range(%token_count, 1, 2048), le(%token_count, %token_capacity)] : index
+  %width = index.assume %input_size [range(%input_size, 256, 32768), multiple_of(%input_size, 256)] : index
+  %columns = index.assume %output_size [range(%output_size, 1, 262144), le(%output_size, %output_capacity)] : index
+  %token0 = kernel.workgroup.id<y> : index
+  %token = index.assume %token0 [lt(%token0, %tokens)] : index
+  %tile = kernel.workgroup.id<x> : index
+  %wave = kernel.subgroup.id : index
+  %lane0 = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 63)] : index
+  %zero = index.constant 0 : index
+  %c128 = index.constant 128 : index
+  %c256 = index.constant 256 : index
+  %threads = index.constant 256 : index
+  %subgroup = target.subgroup.size : index
+  %channels_per_group = index.div %threads, %subgroup : index
+  %tile_base = index.mul %tile, %channels_per_group : index
+  %channel = index.add %tile_base, %wave : index
+  %valid = index.cmp ult, %channel, %columns : index
+  %packed_bytes = index.constant 144 : offset
+  %superblocks = index.div %width, %c256 : index
+  %weight_row_bytes = index.scale %superblocks, %block_bytes : index, offset -> offset
+  %weight_row = index.scale %channel, %weight_row_bytes : index, offset -> offset
+  %packets = index.div %width, %c128 : index
+  %input_row_bytes = index.scale %packets, %packed_bytes : index, offset -> offset
+  %input_row = index.scale %token, %input_row_bytes : index, offset -> offset
+  %zero_f32 = scalar.constant 0.0 : f32
+  %partial = scf.if %valid -> (f32) {
+    %sum = func.call @ggml_iq256_q8_1_x4_row_lane(%tag, %block_bytes, %width, %weight_noalias, %weight_row, %input_noalias, %input_row, %lane) : (index, offset, index, buffer, offset, buffer, offset, index) -> (f32)
+    scf.yield %sum : f32
+  } else {
+    scf.yield %zero_f32 : f32
+  }
+  %value = kernel.subgroup.reduce<addf> %partial : f32
+  %first = index.cmp eq, %lane, %zero : index
+  scf.if %valid {
+    scf.if %first {
+      %bounded_channel = index.assume %channel [lt(%channel, %columns)] : index
+      %origin = index.constant 0 : offset
+      %view = buffer.view %output_noalias[%origin] : buffer -> view<[%tokens]x[%columns]xf32>
+      view.store %value, %view[%token, %bounded_channel] : f32, view<[%tokens]x[%columns]xf32>
+    }
+  }
+  template.return
 }

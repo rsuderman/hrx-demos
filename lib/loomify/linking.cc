@@ -268,11 +268,9 @@ bool LinkNumericalProducts(
   Module provider(raw_provider, loomc_module_release);
   if (exact_gfx1151) {
     // Apply the model-wide schedule before native LINK consumes the defaults.
-    const auto keys =
-        schedule
-            ? schedule->early_bindings
-            : SelectEarlyScheduleBindings(
-                  {platform.selector, architecture.family, prefill_capacity});
+    const auto keys = schedule ? schedule->early_bindings
+                               : SelectEarlyScheduleBindings(
+                                     {platform.selector, prefill_capacity});
     std::vector<loomc_config_binding_t> bindings;
     bindings.reserve(keys.size());
     for (const auto *key : keys) {

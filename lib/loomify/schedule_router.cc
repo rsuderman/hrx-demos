@@ -12,32 +12,30 @@ namespace {
 
 struct EarlyBindingRule {
   const char *key;
-  std::string_view family = {};
   uint64_t capacity = 0;
-
-  constexpr bool Matches(ScheduleFacts facts) const {
-    return (family.empty() || family == facts.family) &&
-           (capacity == 0 || capacity == facts.prefill_capacity);
-  }
 };
 
 constexpr EarlyBindingRule kGfx1151Bindings[] = {
     {"llm.platform.normalization.flat_scaled_f16_prefill"},
     {"llm.platform.projection.cooperative_raw_singleton"},
-    {"llm.platform.projection.checked_gated_prefill", {}, 512},
-    {"llm.platform.projection.donor_q4_prefill_shapes", {}, 512},
-    {"llm.platform.projection.m256", {}, 512},
+    {"llm.platform.projection.checked_gated_prefill", 512},
+    {"llm.platform.projection.donor_q4_prefill_shapes", 512},
+    {"llm.platform.projection.m256", 512},
     {"llm.platform.attention.paged16.enabled"},
     {"llm.platform.projection.singleton_qkv"},
-    {"llm.platform.projection.gemma4_singleton_gemv", "gemma4"},
-    {"llm.platform.projection.raw_bulk_prefill", "gemma4"},
-    {"llm.platform.projection.split_q8_t4", "qwen3", 4},
-    {"llm.platform.projection.split_q8_t8", "qwen3", 8},
-    {"llm.platform.projection.q4_0_attention_residual", "qwen3", 128},
-    {"llm.platform.attention.direct_flash2", {}, 512},
-    {"llm.platform.attention.llama_short_split", "llama"},
-    {"llm.platform.attention.llama_direct_value_cache", "llama", 512},
-    {"llm.platform.attention.llama_fused_rope", "llama", 512},
+    // Gemma4 owns the PLE callers and checks their row, layout and codec
+    // policy.
+    {"llm.platform.projection.gemma4_singleton_gemv"},
+    {"llm.platform.projection.raw_bulk_prefill"},
+    // The projection consumers check the operand geometry and execution policy.
+    {"llm.platform.projection.split_q8_t4", 4},
+    {"llm.platform.projection.split_q8_t8", 8},
+    {"llm.platform.projection.q4_0_attention_residual", 128},
+    {"llm.platform.attention.direct_flash2", 512},
+    // These Llama attention callers check head geometry and cache layout.
+    {"llm.platform.attention.llama_short_split"},
+    {"llm.platform.attention.llama_direct_value_cache", 512},
+    {"llm.platform.attention.llama_fused_rope", 512},
 };
 
 // The shared wide product provides H256 and H512 decode. The separate H256
@@ -96,25 +94,35 @@ bool HasIndexedExpertsR8(const model::ModelDescriptor &model,
   if ((platform != "amdgpu:gfx11-generic" && platform != "amdgpu:gfx1151") ||
       !model.routed_experts || model.routed_experts->experts_per_token != 8)
     return false;
-  const auto matches = [](const model::LayerDescriptor &layer,
-                          std::string_view role, int64_t k, int64_t n,
-                          uint32_t codec) {
+  constexpr uint32_t q4_k = 12;
+  constexpr uint32_t q6_k = 14;
+  const auto weight = [](const model::LayerDescriptor &layer,
+                         std::string_view role, uint32_t codec) {
     const auto it = std::find_if(
         layer.tensors.begin(), layer.tensors.end(),
         [role](const auto &binding) { return binding.role == role; });
-    if (it == layer.tensors.end())
-      return false;
-    const auto &tensor = it->tensor;
-    return tensor.rank == 3 && tensor.normalized_extents[0] == k &&
-           tensor.normalized_extents[1] == n &&
-           tensor.normalized_extents[2] == 256 && tensor.storage_type == codec;
+    return it != layer.tensors.end() && it->tensor.rank == 3 &&
+                   it->tensor.storage_type == codec
+               ? &it->tensor
+               : nullptr;
   };
-  return std::any_of(model.layers.begin(), model.layers.end(),
-                     [&](const auto &layer) {
-                       return matches(layer, "expert_gate", 2048, 512, 12) &&
-                              matches(layer, "expert_up", 2048, 512, 12) &&
-                              matches(layer, "expert_down", 512, 2048, 14);
-                     });
+  return std::any_of(
+      model.layers.begin(), model.layers.end(), [&](const auto &layer) {
+        const auto *gate = weight(layer, "expert_gate", q4_k);
+        const auto *up = weight(layer, "expert_up", q4_k);
+        const auto *down = weight(layer, "expert_down", q6_k);
+        if (!gate || !up || !down)
+          return false;
+        const auto &[hidden, ffn, experts, unused] = gate->normalized_extents;
+        const auto &down_shape = down->normalized_extents;
+        // Match indexed_r8.loom: two gate/up waves and one down
+        // wave, with complete Q4_K and Q6_K blocks.
+        return hidden == 2048 && ffn >= 512 && ffn <= 1024 && ffn % 256 == 0 &&
+               experts >= 64 && experts <= 256 && experts % 64 == 0 &&
+               up->normalized_extents == gate->normalized_extents &&
+               down_shape[0] == ffn && down_shape[1] == hidden &&
+               down_shape[2] == experts;
+      });
 }
 
 std::string ProjectionSignature(const model::LayerDescriptor &layer,
@@ -145,7 +153,7 @@ std::vector<const char *> SelectEarlyScheduleBindings(ScheduleFacts facts) {
   if (facts.platform != "amdgpu:gfx1151")
     return bindings;
   for (const auto &rule : kGfx1151Bindings) {
-    if (rule.Matches(facts))
+    if (rule.capacity == 0 || rule.capacity == facts.prefill_capacity)
       bindings.push_back(rule.key);
   }
   return bindings;
