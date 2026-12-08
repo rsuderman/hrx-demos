@@ -26,6 +26,8 @@ constexpr EarlyBindingRule kGfx1151Bindings[] = {
     {"llm.platform.projection.cooperative_raw_singleton"},
     {"llm.platform.projection.checked_gated_prefill", {}, 512},
     {"llm.platform.projection.donor_q4_prefill_shapes", {}, 512},
+    {"llm.platform.projection.donor_q4_plain_m256_p256_k2048", {}, 512},
+    {"llm.platform.projection.donor_swiglu_m256_p256_k2048", {}, 512},
     {"llm.platform.attention.paged16.enabled"},
     {"llm.platform.projection.singleton_qkv"},
     {"llm.platform.projection.gemma4_singleton_gemv", "gemma4"},

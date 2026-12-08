@@ -286,6 +286,8 @@ config.def @llm.platform.projection.donor_swiglu_m256 = 0 : %enabled: index wher
 
 config.def @llm.platform.projection.donor_swiglu_m256_k4096_n12288 = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
+config.def @llm.platform.projection.donor_swiglu_m256_p256_k2048 = 0 : %enabled: index where [range(%enabled, 0, 1)]
+
 template.decl @llm.platform.projection.donor_swiglu_enabled(%K: index, %N: index) -> (i1)
 
 template.def<@llm.platform.projection.donor_swiglu_enabled> priority(10) @llm_platform_projection_donor_swiglu_configured(%K: index, %N: index) -> (i1) {
@@ -301,5 +303,23 @@ template.def<@llm.platform.projection.donor_swiglu_enabled> priority(10) @llm_pl
   %shape = scalar.andi %k_ok, %n_ok : i1
   %shape_route = scalar.andi %shape_enabled, %shape : i1
   %donor = scalar.ori %enabled, %shape_route : i1
+  template.return %donor : i1
+}
+
+template.decl @llm.platform.projection.donor_swiglu_p256_enabled(%K: index, %N: index) -> (i1)
+
+template.def<@llm.platform.projection.donor_swiglu_p256_enabled> priority(10) @llm_platform_projection_donor_swiglu_p256_configured(%K: index, %N: index) -> (i1) {
+  %setting = config.get @llm.platform.projection.donor_swiglu_m256_p256_k2048 : index
+  %zero = index.constant 0 : index
+  %enabled = index.cmp ne, %setting, %zero : index
+  %width = index.constant 2048 : index
+  %n2048 = index.constant 2048 : index
+  %n4096 = index.constant 4096 : index
+  %k_ok = index.cmp eq, %K, %width : index
+  %n2048_ok = index.cmp eq, %N, %n2048 : index
+  %n4096_ok = index.cmp eq, %N, %n4096 : index
+  %n_ok = scalar.ori %n2048_ok, %n4096_ok : i1
+  %shape = scalar.andi %k_ok, %n_ok : i1
+  %donor = scalar.andi %enabled, %shape : i1
   template.return %donor : i1
 }
