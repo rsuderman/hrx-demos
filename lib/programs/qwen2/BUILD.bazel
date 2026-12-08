@@ -5,7 +5,6 @@ package(default_visibility = ["//visibility:public"])
 filegroup(
     name = "implementation_sources",
     srcs = [
-        "prefill_policy.loom",
         "prefill_rope.loom",
         "//lib/programs/decoder:layer.loom",
         "//lib/programs/decoder:ffn.loom",

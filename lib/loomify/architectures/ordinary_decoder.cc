@@ -163,19 +163,6 @@ bool EmitDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
                           const ConfigRows &attention, uint64_t na, uint64_t nc,
                           bool decision) {
   EmitDecoderModelFacts(p, m, s, spec, Q, KV, embedding);
-  // Match the complete Qwen3 model geometry and QKV storage profile that
-  // qualified with the donor arithmetic. Keep mixed storage on one schedule.
-  constexpr uint32_t q4_0 = 2;
-  p.facts.qwen3_full_flash2 =
-      m.family == "qwen3" && m.embedding_width == 2560 &&
-      m.layers.size() == 36 && m.rope.width == 128 && m.rope.base == 1000000 &&
-      std::all_of(m.layers.begin(), m.layers.end(), [](const auto &layer) {
-        const auto *q = Role(layer.tensors, "query");
-        const auto *k = Role(layer.tensors, "key");
-        const auto *v = Role(layer.tensors, "value");
-        return q && k && v && q->storage_type == q4_0 &&
-               k->storage_type == q4_0 && v->storage_type == q4_0;
-      });
   const auto E = m.embedding_width;
   const auto taps = spec.mixer.shortconv_taps;
   if (taps)

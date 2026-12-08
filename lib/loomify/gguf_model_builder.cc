@@ -233,9 +233,7 @@ bool GgufModelBuilder::ConfigureNumericalImpl(
   for (const auto &bucket : architecture->clamped_prefill_buckets)
     prefill_buckets.push_back(bucket.rows);
   prepared->schedule = PlanSchedules(
-      m,
-      {platform->selector, architecture->family, options.prefill_capacity,
-       prepared->numerical.qwen3_full_flash2},
+      m, {platform->selector, architecture->family, options.prefill_capacity},
       options.context_capacity, platform->products,
       options.selective_platform_products, prefill_buckets);
   auto configured = std::unique_ptr<GgufConfiguration>(
@@ -265,8 +263,7 @@ bool GgufConfiguration::BuildModule(loomc_context_t *context,
           impl_->numerical.source, architecture, *impl_->platform, &module,
           error, !impl_->members.empty(), resources_unavailable, internal_error,
           impl_->numerical.runtime_pool_defaults,
-          impl_->options.prefill_capacity, impl_->numerical.qwen3_full_flash2,
-          &impl_->schedule))
+          impl_->options.prefill_capacity, &impl_->schedule))
     return false;
   auto built_impl = std::make_unique<BuiltGgufModule::Impl>();
   built_impl->module.reset(module);

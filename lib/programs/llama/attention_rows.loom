@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Llama packet/precision adapter around shared singleton split attention.
+template.decl @llm.platform.attention.direct_flash2_enabled() -> (i1)
+
 config.def @llm.platform.attention.llama_short_split = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
 kernel.decl @llama32_attention_rows(%token_capacity0: index) launch(%layer0: index, %cache_base: offset, %control_kind: index, %control_origin: offset, %token_begin: index, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
@@ -129,8 +131,7 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
     %donor_rows = index.constant 512 : index
     %donor_heads = index.constant 8 : index
     %donor_layout = index.constant 4096 : index
-    %setting = config.get @llm.platform.attention.llama_full_flash2 : index
-    %enabled = index.cmp ne, %setting, %zero : index
+    %enabled = template.apply<@llm.platform.attention.direct_flash2_enabled>() : () -> (i1)
     %rows_fit = index.cmp eq, %rows, %donor_rows : index
     %heads_fit = index.cmp eq, %kh, %donor_heads : index
     %capacity_fit = index.cmp eq, %capacity, %donor_layout : index
@@ -190,8 +191,6 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
   }
   template.return
 }
-
-config.def @llm.platform.attention.llama_full_flash2 = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
 kernel.decl @llm.platform.attention.loomfun_flash2_h128_gqa4(%tokens: index, %heads: index) launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer)
 

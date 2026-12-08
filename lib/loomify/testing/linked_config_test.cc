@@ -3276,6 +3276,67 @@ TEST_P(LinkedConfigTest,
        "llm.decoder.attend_h128");
 }
 
+TEST_P(LinkedConfigTest, DirectFlash2UsesTargetAndExistingGeometry) {
+  auto qwen3 =
+      hrx::loomify_gguf::testing::Qwen3ModelFacts(4096, 1, true, 32, 8, 4096);
+  auto qwen2 = hrx::loomify_gguf::testing::qwen2::ModelFacts(1536, 1, 8960);
+  auto vision = qwen2;
+  vision.family = "qwen2vl";
+  vision.vision_language.emplace();
+  vision.vision_language->rope_sections = {16, 16, 16, 16};
+  vision.vision_language->interleaved_rope = false;
+  auto incompatible = hrx::loomify_gguf::testing::Qwen3ModelFacts();
+  struct Case {
+    const hrx::model::ModelDescriptor *model;
+    const char *platform;
+    uint64_t prefill;
+    bool direct;
+    bool donor_preparation;
+  };
+  for (const auto &c : {
+           Case{&qwen3, "amdgpu:gfx1151", 512, true, false},
+           Case{&qwen3, "amdgpu:gfx11-generic", 512, false, false},
+           Case{&qwen3, "amdgpu:gfx1151", 128, false, false},
+           Case{&incompatible, "amdgpu:gfx1151", 512, false, false},
+           Case{&qwen2, "amdgpu:gfx1151", 512, true, true},
+           Case{&qwen2, "amdgpu:gfx1151", 128, false, false},
+           Case{&vision, "amdgpu:gfx1151", 512, true, true},
+       }) {
+    SCOPED_TRACE(c.model->family + "/" + c.platform + "/" +
+                 std::to_string(c.prefill));
+    const auto *architecture = SelectArchitecture(c.model->family);
+    const auto *platform = SelectPlatform(c.platform);
+    ASSERT_NE(architecture, nullptr);
+    ASSERT_NE(platform, nullptr);
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(DeriveConfiguration(*c.model, "fixture", {c.prefill, 4096},
+                                    &facts, &error))
+        << error;
+    facts.source += hrx::loomify_gguf::testing::StopFacts({});
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkNumericalProducts(
+        context.get(), workspace.get(), root.string(), facts.source,
+        *architecture, *platform, &raw, &error, false, nullptr, nullptr,
+        facts.runtime_pool_defaults, c.prefill))
+        << error;
+    Module module(raw, loomc_module_release);
+    const auto text = Text(module.get());
+    const bool direct =
+        text.find(
+            "kernel.launch @llm.platform.attention.loomfun_flash2_h128_gqa4[") !=
+            std::string::npos ||
+        text.find(
+            "kernel.launch @llm.platform.attention.loomfun_flash2_h128_gqa6[") !=
+            std::string::npos;
+    EXPECT_EQ(direct, c.direct);
+    EXPECT_EQ(
+        text.find("kernel.launch @llm.attention.qwen2_donor_rope_store[") !=
+            std::string::npos,
+        c.donor_preparation);
+  }
+}
+
 TEST_P(LinkedConfigTest, CheckedSwiGLUPrefillUsesSameGateAcrossQwenFamilies) {
   const auto *platform = SelectPlatform("amdgpu:gfx1151");
   ASSERT_NE(platform, nullptr);

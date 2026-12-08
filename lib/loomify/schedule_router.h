@@ -19,7 +19,6 @@ struct ScheduleFacts {
   std::string_view platform;
   std::string_view family;
   uint64_t prefill_capacity = 0;
-  bool qwen3_full_flash2 = false;
 };
 
 // These bindings apply to the architecture product before native linking.

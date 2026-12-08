@@ -194,20 +194,17 @@ bool HasGeneratedPrefillRoots(loomc_module_t *provider, const char *prefill,
 }
 } // namespace
 
-bool LinkNumericalProducts(loomc_context_t *context,
-                           loomc_workspace_t *workspace,
-                           const std::string &library_root,
-                           const std::string &configuration,
-                           const ArchitectureFiles &architecture,
-                           const PlatformFiles &platform, loomc_module_t **out,
-                           std::string *error, bool retain_source_identity,
-                           bool *resources_unavailable, bool *internal_error,
-                           const hrx::loom::LateConfiguration &late,
-                           uint64_t prefill_capacity, bool qwen3_full_flash2) {
-  return LinkNumericalProducts(
-      context, workspace, library_root, configuration, architecture, platform,
-      out, error, retain_source_identity, resources_unavailable, internal_error,
-      late, prefill_capacity, qwen3_full_flash2, nullptr);
+bool LinkNumericalProducts(
+    loomc_context_t *context, loomc_workspace_t *workspace,
+    const std::string &library_root, const std::string &configuration,
+    const ArchitectureFiles &architecture, const PlatformFiles &platform,
+    loomc_module_t **out, std::string *error, bool retain_source_identity,
+    bool *resources_unavailable, bool *internal_error,
+    const hrx::loom::LateConfiguration &late, uint64_t prefill_capacity) {
+  return LinkNumericalProducts(context, workspace, library_root, configuration,
+                               architecture, platform, out, error,
+                               retain_source_identity, resources_unavailable,
+                               internal_error, late, prefill_capacity, nullptr);
 }
 
 bool LinkNumericalProducts(
@@ -217,7 +214,7 @@ bool LinkNumericalProducts(
     loomc_module_t **out, std::string *error, bool retain_source_identity,
     bool *resources_unavailable, bool *internal_error,
     const hrx::loom::LateConfiguration &late, uint64_t prefill_capacity,
-    bool qwen3_full_flash2, const SchedulePlan *schedule) {
+    const SchedulePlan *schedule) {
   const auto fail = [&](const char *reason) {
     if (error)
       *error = std::string("numerical composition for ") + architecture.family +
@@ -271,10 +268,11 @@ bool LinkNumericalProducts(
   Module provider(raw_provider, loomc_module_release);
   if (exact_gfx1151) {
     // Apply the model-wide schedule before native LINK consumes the defaults.
-    const auto keys = schedule ? schedule->early_bindings
-                               : SelectEarlyScheduleBindings(
-                                     {platform.selector, architecture.family,
-                                      prefill_capacity, qwen3_full_flash2});
+    const auto keys =
+        schedule
+            ? schedule->early_bindings
+            : SelectEarlyScheduleBindings(
+                  {platform.selector, architecture.family, prefill_capacity});
     std::vector<loomc_config_binding_t> bindings;
     bindings.reserve(keys.size());
     for (const auto *key : keys) {

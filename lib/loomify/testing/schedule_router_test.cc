@@ -46,11 +46,9 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
                        "llm.platform.projection.donor_q4_prefill_shapes",
                        shared[2],
                        shared[3],
+                       "llm.platform.attention.direct_flash2",
                        "llm.platform.projection.donor_swiglu_m256_k4096_n12288",
                    }));
-  auto eligible = large;
-  eligible.push_back("llm.platform.attention.qwen3_full_flash2_gqa4");
-  EXPECT_EQ(Keys({"amdgpu:gfx1151", "qwen3", 512, true}), eligible);
   EXPECT_EQ(Keys({"amdgpu:gfx1151", "llama", 512}),
             (std::vector<std::string_view>{
                 shared[0],
@@ -59,7 +57,7 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
                 "llm.platform.projection.donor_q4_prefill_shapes",
                 shared[2],
                 shared[3],
-                "llm.platform.attention.llama_full_flash2",
+                "llm.platform.attention.direct_flash2",
                 "llm.platform.projection.donor_swiglu_m256",
                 "llm.platform.projection.donor_q6_m256",
                 "llm.platform.attention.llama_short_split",
@@ -73,14 +71,11 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
 TEST(ScheduleRouter, EachBindingKeyHasOneWinner) {
   for (auto family : {"llama", "qwen2", "qwen3", "gemma4", "lfm2"}) {
     for (uint64_t rows : {0, 4, 8, 32, 128, 512}) {
-      for (bool flash2 : {false, true}) {
-        SCOPED_TRACE(family);
-        SCOPED_TRACE(rows);
-        SCOPED_TRACE(flash2);
-        const auto keys = Keys({"amdgpu:gfx1151", family, rows, flash2});
-        EXPECT_EQ(std::set<std::string_view>(keys.begin(), keys.end()).size(),
-                  keys.size());
-      }
+      SCOPED_TRACE(family);
+      SCOPED_TRACE(rows);
+      const auto keys = Keys({"amdgpu:gfx1151", family, rows});
+      EXPECT_EQ(std::set<std::string_view>(keys.begin(), keys.end()).size(),
+                keys.size());
     }
   }
 }

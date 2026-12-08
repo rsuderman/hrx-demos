@@ -2,6 +2,17 @@
 // SPDX-License-Identifier: MIT
 // Shared ordinary-decoder F32 prefill. Query preparation and cache publication
 // remain with the caller; singleton routing remains with decode adapters.
+config.decl @llm.platform.attention.direct_flash2 : index
+
+template.decl @llm.platform.attention.direct_flash2_enabled() -> (i1)
+
+template.def<@llm.platform.attention.direct_flash2_enabled> @llm_platform_attention_direct_flash2_enabled() -> (i1) {
+  %setting = config.get @llm.platform.attention.direct_flash2 : index
+  %zero = index.constant 0 : index
+  %enabled = index.cmp ne, %setting, %zero : index
+  template.return %enabled : i1
+}
+
 func.decl pure @llm.attention.kv_plane_origins(%layer: index, %plane_bytes: offset, %base: offset) -> (offset, offset)
 
 template.decl @llm.decoder.attend_h128(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
@@ -145,7 +156,7 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
     %donor_rows = index.constant 512 : index
     %donor_heads = index.constant 2 : index
     %donor_layout = index.constant 4096 : index
-    %enabled = template.apply<@llm.decoder.flash2_prefill_enabled>() : () -> (i1)
+    %enabled = template.apply<@llm.platform.attention.direct_flash2_enabled>() : () -> (i1)
     %rows_fit = index.cmp eq, %rows, %donor_rows : index
     %heads_fit = index.cmp eq, %kh, %donor_heads : index
     %capacity_fit = index.cmp eq, %capacity, %donor_layout : index
@@ -158,13 +169,12 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
     %math_fit = scalar.andi %scale_fit, %gqa6 : i1
     %contract_fit = scalar.andi %packet_fit, %math_fit : i1
     %gqa6_donor_shape = scalar.andi %contract_fit, %enabled : i1
-    %qwen3_enabled = template.apply<@llm.decoder.full_flash2_gqa4_enabled>() : () -> (i1)
     %eight_kh = index.cmp eq, %kh, %eight : index
     %gqa4_heads = scalar.andi %gqa4, %eight_kh : i1
     %gqa4_packet = scalar.andi %layout_fit, %rows_fit : i1
     %gqa4_math = scalar.andi %scale_fit, %gqa4_heads : i1
     %gqa4_contract = scalar.andi %gqa4_packet, %gqa4_math : i1
-    %gqa4_donor_shape = scalar.andi %gqa4_contract, %qwen3_enabled : i1
+    %gqa4_donor_shape = scalar.andi %gqa4_contract, %enabled : i1
     %incumbent_donor_shape = scalar.ori %gqa6_donor_shape, %gqa4_donor_shape : i1
     %paired_donor_shape = func.call pure @llm.attention.flash2_paired_geometry(%rows, %qh, %kh, %h, %capacity, %pool, %scale, %stride) : (index, index, index, index, index, index, f32, offset) -> (i1)
     %donor_shape = scalar.ori %incumbent_donor_shape, %paired_donor_shape : i1
@@ -239,20 +249,6 @@ template.def<@llm.attention.decode_native_or_scalar> priority(21) @llm_attention
 template.def<@llm.attention.decode_native_or_scalar> priority(21) @llm_attention_h128_gqa1_prefill_forward(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [eq(%H, 128), range(%rows, 17, 512), range(%qh, 1, 64), range(%kh, 1, 64), eq(%qh, %kh)] {
   template.apply<@llm.decoder.attend_h128>(%rows, %qh, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : (index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   template.return
-}
-
-template.decl @llm.decoder.flash2_prefill_enabled() -> (i1)
-
-template.def<@llm.decoder.flash2_prefill_enabled> @llm_decoder_flash2_prefill_disabled() -> (i1) {
-  %disabled = scalar.constant false : i1
-  template.return %disabled : i1
-}
-
-template.decl @llm.decoder.full_flash2_gqa4_enabled() -> (i1)
-
-template.def<@llm.decoder.full_flash2_gqa4_enabled> @llm_decoder_full_flash2_gqa4_disabled() -> (i1) {
-  %disabled = scalar.constant false : i1
-  template.return %disabled : i1
 }
 
 kernel.decl @llm.platform.attention.loomfun_flash2_h128_gqa4(%tokens: index, %heads: index) launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer)

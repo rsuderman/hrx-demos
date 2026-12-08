@@ -14,12 +14,10 @@ struct EarlyBindingRule {
   const char *key;
   std::string_view family = {};
   uint64_t capacity = 0;
-  bool requires_qwen3_full_flash2 = false;
 
   constexpr bool Matches(ScheduleFacts facts) const {
     return (family.empty() || family == facts.family) &&
-           (capacity == 0 || capacity == facts.prefill_capacity) &&
-           (!requires_qwen3_full_flash2 || facts.qwen3_full_flash2);
+           (capacity == 0 || capacity == facts.prefill_capacity);
   }
 };
 
@@ -35,8 +33,7 @@ constexpr EarlyBindingRule kGfx1151Bindings[] = {
     {"llm.platform.projection.split_q8_t4", "qwen3", 4},
     {"llm.platform.projection.split_q8_t8", "qwen3", 8},
     {"llm.platform.projection.q4_0_attention_residual", "qwen3", 128},
-    {"llm.platform.attention.llama_full_flash2", "llama", 512},
-    {"llm.platform.attention.qwen2_full_flash2", "qwen2", 512},
+    {"llm.platform.attention.direct_flash2", {}, 512},
     {"llm.platform.projection.donor_swiglu_m256", "llama", 512},
     {"llm.platform.projection.donor_swiglu_m256", "qwen2", 512},
     {"llm.platform.projection.donor_q6_m256", "llama", 512},
@@ -47,7 +44,6 @@ constexpr EarlyBindingRule kGfx1151Bindings[] = {
     {"llm.platform.projection.donor_q4_down_m256", "llama", 512},
     {"llm.platform.projection.donor_q4_plain_m256", "llama", 512},
     {"llm.platform.projection.donor_swiglu_m256_k4096_n12288", "qwen3", 512},
-    {"llm.platform.attention.qwen3_full_flash2_gqa4", {}, 512, true},
 };
 
 // The shared wide product provides H256 and H512 decode. The separate H256

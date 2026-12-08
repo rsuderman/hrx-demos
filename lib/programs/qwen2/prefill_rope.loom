@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 
+template.decl @llm.platform.attention.direct_flash2_enabled() -> (i1)
+
 template.decl @llm.decoder.prepare_attention(%variant: index, %layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
 
 func.decl @llm.decoder.qk_store_cache_layout(%layer: index, %pool: index, %capacity: index, %kv: index, %cache_base: offset) -> (offset, offset, offset)
@@ -12,8 +14,6 @@ func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %or
 func.decl @qwen38_kv_position(%capacity: index, %map: buffer, %origin: offset, %position: index, %pool: index) -> (index)
 
 template.decl @llm.attention.rope_neox_rotate(%own: f32, %other: f32, %sine: f32, %cosine: f32, %lower: i1) -> (f32)
-
-template.decl @llm.decoder.flash2_prefill_enabled() -> (i1)
 
 // Loom-fun Qwen2.5-1.5B revision db22f779bd2eb1dcc5aacceb2ef91e6919ad2fe3,
 // program/llm.loom. Keep the token-owned wave schedule and reuse the local
@@ -166,7 +166,7 @@ template.def<@llm.decoder.prepare_attention> priority(20) @llm_qwen2_prepare_att
   %qb = command.parameter %parameters, "blk.{}.attn_q.bias"[%layer] : view<[%qwidth]xf32>
   %kb = command.parameter %parameters, "blk.{}.attn_k.bias"[%layer] : view<[%kv]xf32>
   %vb = command.parameter %parameters, "blk.{}.attn_v.bias"[%layer] : view<[%kv]xf32>
-  %enabled = template.apply<@llm.decoder.flash2_prefill_enabled>() : () -> (i1)
+  %enabled = template.apply<@llm.platform.attention.direct_flash2_enabled>() : () -> (i1)
   %zero32 = scalar.constant 0 : i32
   %rows32 = scalar.constant 512 : i32
   %descriptor = buffer.view %epoch[%control_origin] : buffer -> view<2xi32>
