@@ -286,6 +286,10 @@ bool LinkNumericalProducts(loomc_context_t *context,
           {loomc_make_cstring_view("llm.platform.projection.donor_q6_m256"),
            loomc_make_cstring_view("1")});
     }
+    if (family == "llama")
+      bindings.push_back(
+          {loomc_make_cstring_view("llm.platform.attention.llama_short_split"),
+           loomc_make_cstring_view("1")});
     if (prefill_capacity == 512 && family == "llama") {
       bindings.push_back(
           {loomc_make_cstring_view(

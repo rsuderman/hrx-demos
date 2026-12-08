@@ -11,8 +11,8 @@ func.decl readonly @llm.attention.decode_counts(%capacity: index, %window: index
 
 // The optional native owner preserves its short-prefix precision and invalid rows.
 // All results are used as grids, never ordinary device-derived launch scalars.
-// Caller minimum_visible is positive; supported callers supply1 or2048.
-func.def public readonly inline @llm.attention.decode_global_counts(%capacity: index, %qh: index, %slots: index, %minimum_visible: index, %native_fallback: i1, %co: offset, %control: buffer) -> (index, index, index) {
+// Split the score calculation from the ordered recurrence below grouped_visible.
+func.def public readonly inline @llm.attention.decode_global_counts(%capacity: index, %qh: index, %slots: index, %minimum_visible: index, %grouped_visible: index, %native_fallback: i1, %co: offset, %control: buffer) -> (index, index, index, index, index) {
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %valid, %position = func.call readonly @llm.attention.descriptor_position(%zero, %one, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
@@ -24,18 +24,35 @@ func.def public readonly inline @llm.attention.decode_global_counts(%capacity: i
   %native = scalar.andi %native_fallback, %short_or_invalid : i1
   %parts, %combine = func.call readonly @llm.attention.decode_counts(%capacity, %zero, %qh, %slots, %co, %control) : (index, index, index, index, offset, buffer) -> (index, index)
   %native_rows = scf.select %native, %one, %zero : index
+  %grouped_base = index.sub %grouped_visible, %one : index
+  %grouped = index.cmp uge, %position, %grouped_base : index
   %producer_parts = scf.select %native, %zero, %parts : index
-  %combine_heads = scf.select %native, %zero, %combine : index
-  func.return %native_rows, %producer_parts, %combine_heads : index, index, index
+  %grouped_parts = scf.select %grouped, %producer_parts, %zero : index
+  %below_grouped = scalar.xori %grouped, %yes : i1
+  %ordered = scalar.andi %admitted, %below_grouped : i1
+  %visible = index.add %position, %one : index
+  %ordered_heads = scf.select %ordered, %qh, %zero : index
+  %tile = index.constant 8 : index
+  %round = index.constant 7 : index
+  %rounded_visible = index.add %visible, %round : index
+  %tiles = index.div %rounded_visible, %tile : index
+  %ordered_tiles = scf.select %ordered, %tiles, %zero : index
+  %legacy_combine = scf.select %native, %zero, %combine : index
+  %combine_heads = scf.select %ordered, %zero, %legacy_combine : index
+  func.return %native_rows, %grouped_parts, %ordered_heads, %ordered_tiles, %combine_heads : index, index, index, index, index
 }
 
 kernel.decl @llm.platform.attention.decode_state(%H$44: index, %QH$45: index, %KH$46: index, %parts: index) launch(%H$48: index, %QH$49: index, %KH$50: index, %capacity: index, %window: index, %pool: index, %slots: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %sinks: buffer, %out: buffer)
 
+kernel.decl @llm.platform.attention.llama_h128_scores(%heads: index, %groups: index) launch(%capacity: index, %pool: index, %scale: f32, %ko: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %scores: buffer)
+
+kernel.decl @llm.platform.attention.llama_h128_ordered(%heads: index) launch(%capacity: index, %pool: index, %vo: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %cache: buffer, %scores: buffer, %output: buffer)
+
 kernel.decl @llm.platform.attention.combine_decode_state(%heads: index) launch(%H: index, %QH: index, %capacity: index, %window: index, %slots: index, %co: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %state: buffer, %sinks: buffer, %out: buffer)
 
-template.decl @llm.attention.decode_global(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %minimum_visible: index, %native_fallback: i1, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) -> (index)
+template.decl @llm.attention.decode_global(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %minimum_visible: index, %grouped_visible: index, %native_fallback: i1, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) -> (index)
 
-template.def<@llm.attention.decode_global> @llm_attention_decode_global(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %minimum_visible: index, %native_fallback: i1, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) -> (index) {
+template.def<@llm.attention.decode_global> @llm_attention_decode_global(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %minimum_visible: index, %grouped_visible: index, %native_fallback: i1, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) -> (index) {
   %zero = index.constant 0 : index
   %two = index.constant 2 : index
   %slots = index.constant 64 : index
@@ -52,8 +69,15 @@ template.def<@llm.attention.decode_global> @llm_attention_decode_global(%H: inde
   %values = index.mul %head_records, %record : index
   %bytes = index.scale %values, %word : index, offset -> offset
   %state = buffer.alloca<global> align(256) %bytes : buffer
-  %native_rows, %parts, %combine = func.call readonly @llm.attention.decode_global_counts(%capacity, %QH, %slots, %minimum_visible, %native_fallback, %co, %control) : (index, index, index, index, i1, offset, buffer) -> (index, index, index)
+  %native_rows, %parts, %ordered_heads, %ordered_tiles, %combine = func.call readonly @llm.attention.decode_global_counts(%capacity, %QH, %slots, %minimum_visible, %grouped_visible, %native_fallback, %co, %control) : (index, index, index, index, index, i1, offset, buffer) -> (index, index, index, index, index)
   kernel.launch @llm.platform.attention.decode_state[%H, %QH, %KH, %parts](%H, %QH, %KH, %capacity, %zero, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %zero_offset, %zero_offset, %zero_offset, %no, %zero_offset, %control, %map, %query, %cache, %state, %query, %out) : [index, index, index, index](index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %has_short_split = index.cmp ult, %minimum_visible, %grouped_visible : index
+  scf.if %has_short_split {
+    %score_bytes = index.constant 262144 : offset
+    %scores = buffer.alloca<global> align(256) %score_bytes : buffer
+    kernel.launch @llm.platform.attention.llama_h128_scores[%ordered_heads, %ordered_tiles](%capacity, %pool, %scale, %ko, %co, %mo, %control, %map, %query, %cache, %scores) : [index, index](index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @llm.platform.attention.llama_h128_ordered[%ordered_heads](%capacity, %pool, %vo, %co, %mo, %control, %map, %cache, %scores, %out) : [index](index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  }
   kernel.launch @llm.platform.attention.combine_decode_state[%combine](%H, %QH, %capacity, %zero, %slots, %co, %zero_offset, %zero_offset, %no, %zero_offset, %control, %state, %query, %out) : [index](index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer)
   template.return %native_rows : index
 }

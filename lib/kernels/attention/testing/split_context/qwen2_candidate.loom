@@ -3,7 +3,7 @@
 // Unadopted Qwen2 candidate retained for its numerical and regression evidence.
 func.decl pure @llm.attention.descriptor_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %stride: offset, %window: index, %gate: i1, %sink: i1) -> (i1)
 
-template.decl @llm.attention.decode_global(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %minimum_visible: index, %native_fallback: i1, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) -> (index)
+template.decl @llm.attention.decode_global(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %minimum_visible: index, %grouped_visible: index, %native_fallback: i1, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) -> (index)
 
 template.decl @llm.decoder.attend_h64(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
@@ -19,7 +19,7 @@ template.def<@llm.decoder.attend_h64> priority(20) @qwen2_attend_h64_decode(%row
   %stride = index.scale %kv_width, %half : index, offset -> offset
   %geometry = func.call pure @llm.attention.descriptor_geometry(%rows, %qh, %kh, %H, %capacity, %pool, %stride, %zero, %no, %no) : (index, index, index, index, index, index, offset, index, i1, i1) -> (i1)
   scf.if %geometry {
-    %unused_native_rows = template.apply<@llm.attention.decode_global>(%H, %qh, %kh, %layer, %capacity, %pool, %scale, %one, %no, %cache_base, %control_origin, %map_origin, %query, %epoch, %map, %cache, %output) : (index, index, index, index, index, index, f32, index, i1, offset, offset, offset, buffer, buffer, buffer, buffer, buffer) -> (index)
+    %unused_native_rows = template.apply<@llm.attention.decode_global>(%H, %qh, %kh, %layer, %capacity, %pool, %scale, %one, %one, %no, %cache_base, %control_origin, %map_origin, %query, %epoch, %map, %cache, %output) : (index, index, index, index, index, index, f32, index, index, i1, offset, offset, offset, buffer, buffer, buffer, buffer, buffer) -> (index)
   } else {
     kernel.launch @llm.decoder.attention_rows_h64[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   }
