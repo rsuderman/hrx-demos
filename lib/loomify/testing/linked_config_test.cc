@@ -3276,6 +3276,44 @@ TEST_P(LinkedConfigTest,
        "llm.decoder.attend_h128");
 }
 
+TEST_P(LinkedConfigTest, CheckedSwiGLUPrefillUsesSameGateAcrossQwenFamilies) {
+  const auto *platform = SelectPlatform("amdgpu:gfx1151");
+  ASSERT_NE(platform, nullptr);
+  auto qwen = hrx::loomify_gguf::testing::qwen2::ModelFacts(1536, 1, 8960);
+  auto vision = qwen;
+  vision.family = "qwen2vl";
+  vision.vision_language.emplace();
+  vision.vision_language->rope_sections = {16, 16, 16, 16};
+  vision.vision_language->interleaved_rope = false;
+
+  for (const auto &descriptor : {qwen, vision}) {
+    SCOPED_TRACE(descriptor.family);
+    const auto *architecture = SelectArchitecture(descriptor.family);
+    ASSERT_NE(architecture, nullptr);
+    std::string error;
+    ConfigurationFacts facts;
+    ASSERT_TRUE(
+        DeriveConfiguration(descriptor, "fixture", {512, 2048}, &facts, &error))
+        << error;
+    facts.source += hrx::loomify_gguf::testing::StopFacts({});
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkNumericalProducts(
+        context.get(), workspace.get(), root.string(), facts.source,
+        *architecture, *platform, &raw, &error, false, nullptr, nullptr,
+        facts.runtime_pool_defaults, 512))
+        << error;
+    Module module(raw, loomc_module_release);
+    const auto text = Text(module.get());
+    EXPECT_NE(
+        text.find(
+            "kernel.launch @llm.platform.paired_projection.donor_m256_swiglu_f16["),
+        std::string::npos);
+    EXPECT_NE(
+        text.find("kernel.launch @llm.platform.paired_projection.donor_m256["),
+        std::string::npos);
+  }
+}
+
 TEST_P(LinkedConfigTest, Qwen2VlG7PrefillUsesCanonicalTextProductsAndLatePool) {
   // Reuse the owned ordinary fixture and the existing text-MRoPE conversion.
   auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(3584, 2, 18944, 4);
