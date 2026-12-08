@@ -2051,6 +2051,10 @@ dense/paged caches, independent origins, padded strides, invalid output zeroing
 and an independent two-key oracle. These checks establish the common contract;
 they do not establish any new production model route or performance gain.
 
+### Grouped scaled-F16 expert tiles
+
+The gfx11 grouped SwiGLU provider bounds its grid to occupied expert tiles and skips MMA in fully padded waves for the 256-expert, top-8, 2048→512→2048 Q4_K gate/up and Q4_K or Q6_K down workload. The existing 256-active-token grouped selection still applies.
+
 ### Indexed row-group-8 expert schedule
 
 The [gfx11 provider](../platforms/amdgpu/gfx11/experts/indexed_r8.loom) shares the indexed split-Q8 activation preparation and Q4_K/Q6_K kernels. Its eight-row tiles serve exactly 64 active tokens at capacities 64–255 for 256 experts, top-8, 2048→512→2048, and Q4_K gate/up with Q6_K down. The existing indexed and grouped schedules cover the other active counts. The indexed provider skips padded expert assignments because the combine reads products only for live rows.

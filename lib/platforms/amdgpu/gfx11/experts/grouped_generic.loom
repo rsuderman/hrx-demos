@@ -7,7 +7,7 @@ template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offs
 
 template.decl @llm.platform.matrix.f16.load_weight(%codec_binding: index, %tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
 
-template.decl @llm.platform.experts.grouped_half.roles.body_bound(%codec_binding: index, %G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %up_tag: index, %kind: index, %row_bytes: offset, %up_row_bytes: offset, %expert_bytes: offset, %up_expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
+template.decl @llm.platform.experts.grouped_half.roles.body_bound(%codec_binding: index, %G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %up_tag: index, %kind: index, %row_bytes: offset, %up_row_bytes: offset, %expert_bytes: offset, %up_expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer, %clip: i1)
 
 func.decl pure @llm.experts.selected_launch_count(%groups: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index)
 
@@ -86,9 +86,9 @@ func.def public pure inline @llm.experts.grouped_generic.wire_geometry(%tag: ind
   func.return %block, %size : index, offset
 }
 
-template.decl @llm.platform.experts.grouped_generic.body(%kind: index, %tag: index, %up_tag: index, %G: index, %M: index, %K_arg: index, %N_arg: index, %X_arg: index, %T_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %gate: buffer, %up: buffer, %output: buffer)
+template.decl @llm.platform.experts.grouped_generic.body(%kind: index, %tag: index, %up_tag: index, %G: index, %M: index, %K_arg: index, %N_arg: index, %X_arg: index, %T_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %gate: buffer, %up: buffer, %output: buffer, %clip: i1)
 
-template.def<@llm.platform.experts.grouped_generic.body> device @llm_grouped_generic_body(%kind: index, %tag: index, %up_tag: index, %G: index, %M: index, %K_arg: index, %N_arg: index, %X_arg: index, %T_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %gate: buffer, %up: buffer, %output: buffer) {
+template.def<@llm.platform.experts.grouped_generic.body> device @llm_grouped_generic_body(%kind: index, %tag: index, %up_tag: index, %G: index, %M: index, %K_arg: index, %N_arg: index, %X_arg: index, %T_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %gate: buffer, %up: buffer, %output: buffer, %clip: i1) {
   %block, %size = func.call pure @llm.experts.grouped_generic.wire_geometry(%tag) : (index) -> (index, offset)
   %up_block, %up_size = func.call pure @llm.experts.grouped_generic.wire_geometry(%up_tag) : (index) -> (index, offset)
   %alignment = index.max %block, %up_block : index
@@ -106,7 +106,7 @@ template.def<@llm.platform.experts.grouped_generic.body> device @llm_grouped_gen
   %up_expert = index.scale %N, %up_row : index, offset -> offset
   %up_base = index.constant 0 : offset
   %grouped_codec = index.constant 2 : index
-  template.apply<@llm.platform.experts.grouped_half.roles.body_bound>(%grouped_codec, %G, %M, %K, %N, %X, %T, %tag, %up_tag, %kind, %row, %up_row, %expert, %up_expert, %up_base, %tiles, %map, %input, %factors, %gate, %up, %tiles, %tiles, %output) : (index, index, index, index, index, index, index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.apply<@llm.platform.experts.grouped_half.roles.body_bound>(%grouped_codec, %G, %M, %K, %N, %X, %T, %tag, %up_tag, %kind, %row, %up_row, %expert, %up_expert, %up_base, %tiles, %map, %input, %factors, %gate, %up, %tiles, %tiles, %output, %clip) : (index, index, index, index, index, index, index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
   template.return
 }
 
@@ -121,7 +121,8 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.expe
   kernel.launch.config workgroups(%columns, %rows, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%tag: index, %G: index, %M: index, %K_arg: index, %N_arg: index, %X_arg: index, %T_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %gate: buffer, %up: buffer, %output: buffer) {
   %kind = index.constant 0 : index
-  template.apply<@llm.platform.experts.grouped_generic.body>(%kind, %tag, %tag, %G, %M, %K_arg, %N_arg, %X_arg, %T_arg, %tiles, %map, %input, %factors, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %clip = scalar.constant false : i1
+  template.apply<@llm.platform.experts.grouped_generic.body>(%kind, %tag, %tag, %G, %M, %K_arg, %N_arg, %X_arg, %T_arg, %tiles, %map, %input, %factors, %gate, %up, %output, %clip) : (index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
   kernel.return
 }
 
@@ -139,7 +140,8 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.expe
   kernel.launch.config workgroups(%columns, %rows, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%tag: index, %up_tag: index, %G: index, %M: index, %K_arg: index, %N_arg: index, %X_arg: index, %T_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %gate: buffer, %up: buffer, %output: buffer) {
   %kind = index.constant 4 : index
-  template.apply<@llm.platform.experts.grouped_generic.body>(%kind, %tag, %up_tag, %G, %M, %K_arg, %N_arg, %X_arg, %T_arg, %tiles, %map, %input, %factors, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %clip = scalar.constant false : i1
+  template.apply<@llm.platform.experts.grouped_generic.body>(%kind, %tag, %up_tag, %G, %M, %K_arg, %N_arg, %X_arg, %T_arg, %tiles, %map, %input, %factors, %gate, %up, %output, %clip) : (index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
   kernel.return
 }
 
@@ -148,48 +150,81 @@ template.def<@llm.ffn.grouped_generic.launch> @llm_grouped_generic_swiglu(%G: in
   template.return
 }
 
-template.decl @llm.ffn.grouped_generic.launch_large(%G: index, %M: index, %K: index, %N: index, %X: index, %T: index, %Q: index, %R: index, %GB: index, %UB: index, %tag: index, %up_tag: index, %kind: index, %minimum: index, %selection_count: view<3xi32>, %tiles: view<[%Q]xi32>, %map: view<[%G]xi32>, %input: view<[%R]x[%K]xf16>, %factors: view<[%R]x2xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: view<[%G]x[%N]xf32>)
+template.decl @llm.ffn.grouped_generic.compact_tiles(%D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index) -> (i1)
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.experts.grouped_generic_down_large(%tag: index, %G: index, %N: index, %M: index, %minimum: index, %selection_count: view<3xi32>) {
+template.def<@llm.ffn.grouped_generic.compact_tiles> priority(10) @llm_ffn_gfx11_grouped_compact_k(%D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index) -> (i1) where [eq(%D, 2048), eq(%F, 512), eq(%X, 256), eq(%T, 8), eq(%gt, 12), eq(%ut, 12), range(%dt, 12, 14), multiple_of(%dt, 2)] {
+  %clip = scalar.constant true : i1
+  template.return %clip : i1
+}
+
+func.decl pure @llm.experts.grouped_dispatch_rows(%capacity: index, %used: i32) -> (index)
+
+template.decl @llm.ffn.grouped_generic.launch_large(%G: index, %M: index, %K: index, %N: index, %X: index, %T: index, %Q: index, %R: index, %GB: index, %UB: index, %tag: index, %up_tag: index, %kind: index, %minimum: index, %selection_count: view<3xi32>, %clip: i1, %occupied: view<1xi32>, %tiles: view<[%Q]xi32>, %map: view<[%G]xi32>, %input: view<[%R]x[%K]xf16>, %factors: view<[%R]x2xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: view<[%G]x[%N]xf32>)
+
+kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.experts.grouped_generic_down_large(%tag: index, %G: index, %N: index, %M: index, %minimum: index, %selection_count: view<3xi32>, %clip_grid: i1, %occupied: view<1xi32>) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
-  %rows = index.div %G, %tile : index
   %columns = index.div %N, %tile : index
   %large = scalar.constant true : i1
   %active = view.load %selection_count[0] : view<3xi32> -> i32
   %selected = func.call pure @llm.experts.selected_launch_count(%columns, %M, %minimum, %large, %active) : (index, index, index, i1, i32) -> (index)
+  %zero = index.constant 0 : index
+  %selected_path = index.cmp ne, %selected, %zero : index
+  %read_occupied = scalar.andi %clip_grid, %selected_path : i1
+  %used = scf.if %read_occupied -> (i32) {
+    %loaded = view.load %occupied[0] : view<1xi32> -> i32
+    scf.yield %loaded : i32
+  } else {
+    %full_capacity = scalar.constant -1 : i32
+    scf.yield %full_capacity : i32
+  }
+  %live = func.call pure @llm.experts.grouped_dispatch_rows(%G, %used) : (index, i32) -> (index)
+  %tile_rows = index.div %live, %tile : index
+  %rows = index.assume %tile_rows [range(%tile_rows, 0, 65535)] : index
   %bounded = index.assume %selected [range(%selected, 0, 65535)] : index
   kernel.launch.config workgroups(%bounded, %rows, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%tag: index, %G: index, %M: index, %K_arg: index, %N_arg: index, %X_arg: index, %T_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %gate: buffer, %up: buffer, %output: buffer) {
+} launch(%tag: index, %G: index, %M: index, %K_arg: index, %N_arg: index, %X_arg: index, %T_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %gate: buffer, %up: buffer, %output: buffer, %clip: i1) {
   %kind = index.constant 0 : index
-  template.apply<@llm.platform.experts.grouped_generic.body>(%kind, %tag, %tag, %G, %M, %K_arg, %N_arg, %X_arg, %T_arg, %tiles, %map, %input, %factors, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.apply<@llm.platform.experts.grouped_generic.body>(%kind, %tag, %tag, %G, %M, %K_arg, %N_arg, %X_arg, %T_arg, %tiles, %map, %input, %factors, %gate, %up, %output, %clip) : (index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
   kernel.return
 }
 
-template.def<@llm.ffn.grouped_generic.launch_large> @llm_grouped_generic_down_large(%G: index, %M: index, %K: index, %N: index, %X: index, %T: index, %Q: index, %R: index, %GB: index, %UB: index, %tag: index, %up_tag: index, %kind: index, %minimum: index, %selection_count: view<3xi32>, %tiles: view<[%Q]xi32>, %map: view<[%G]xi32>, %input: view<[%R]x[%K]xf16>, %factors: view<[%R]x2xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: view<[%G]x[%N]xf32>) where [eq(%kind, 0), eq(%up_tag, %tag)] {
-  kernel.launch @llm.platform.experts.grouped_generic_down_large[%tag, %G, %N, %M, %minimum, %selection_count](%tag, %G, %M, %K, %N, %X, %T, %tiles, %map, %input, %factors, %gate, %up, %output) : [index, index, index, index, index, view<3xi32>](index, index, index, index, index, index, index, view<[%Q]xi32>, view<[%G]xi32>, view<[%R]x[%K]xf16>, view<[%R]x2xf32>, view<[%GB]xi8>, view<[%UB]xi8>, view<[%G]x[%N]xf32>)
+template.def<@llm.ffn.grouped_generic.launch_large> @llm_grouped_generic_down_large(%G: index, %M: index, %K: index, %N: index, %X: index, %T: index, %Q: index, %R: index, %GB: index, %UB: index, %tag: index, %up_tag: index, %kind: index, %minimum: index, %selection_count: view<3xi32>, %clip: i1, %occupied: view<1xi32>, %tiles: view<[%Q]xi32>, %map: view<[%G]xi32>, %input: view<[%R]x[%K]xf16>, %factors: view<[%R]x2xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: view<[%G]x[%N]xf32>) where [eq(%kind, 0), eq(%up_tag, %tag)] {
+  kernel.launch @llm.platform.experts.grouped_generic_down_large[%tag, %G, %N, %M, %minimum, %selection_count, %clip, %occupied](%tag, %G, %M, %K, %N, %X, %T, %tiles, %map, %input, %factors, %gate, %up, %output, %clip) : [index, index, index, index, index, view<3xi32>, i1, view<1xi32>](index, index, index, index, index, index, index, view<[%Q]xi32>, view<[%G]xi32>, view<[%R]x[%K]xf16>, view<[%R]x2xf32>, view<[%GB]xi8>, view<[%UB]xi8>, view<[%G]x[%N]xf32>, i1)
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.experts.grouped_generic_swiglu_large(%tag: index, %up_tag: index, %G: index, %N: index, %M: index, %minimum: index, %selection_count: view<3xi32>) {
+kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.experts.grouped_generic_swiglu_large(%tag: index, %up_tag: index, %G: index, %N: index, %M: index, %minimum: index, %selection_count: view<3xi32>, %clip_grid: i1, %occupied: view<1xi32>) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
-  %rows = index.div %G, %tile : index
   %columns = index.div %N, %tile : index
   %large = scalar.constant true : i1
   %active = view.load %selection_count[0] : view<3xi32> -> i32
   %selected = func.call pure @llm.experts.selected_launch_count(%columns, %M, %minimum, %large, %active) : (index, index, index, i1, i32) -> (index)
+  %zero = index.constant 0 : index
+  %selected_path = index.cmp ne, %selected, %zero : index
+  %read_occupied = scalar.andi %clip_grid, %selected_path : i1
+  %used = scf.if %read_occupied -> (i32) {
+    %loaded = view.load %occupied[0] : view<1xi32> -> i32
+    scf.yield %loaded : i32
+  } else {
+    %full_capacity = scalar.constant -1 : i32
+    scf.yield %full_capacity : i32
+  }
+  %live = func.call pure @llm.experts.grouped_dispatch_rows(%G, %used) : (index, i32) -> (index)
+  %tile_rows = index.div %live, %tile : index
+  %rows = index.assume %tile_rows [range(%tile_rows, 0, 65535)] : index
   %bounded = index.assume %selected [range(%selected, 0, 65535)] : index
   kernel.launch.config workgroups(%bounded, %rows, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%tag: index, %up_tag: index, %G: index, %M: index, %K_arg: index, %N_arg: index, %X_arg: index, %T_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %gate: buffer, %up: buffer, %output: buffer) {
+} launch(%tag: index, %up_tag: index, %G: index, %M: index, %K_arg: index, %N_arg: index, %X_arg: index, %T_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %gate: buffer, %up: buffer, %output: buffer, %clip: i1) {
   %kind = index.constant 4 : index
-  template.apply<@llm.platform.experts.grouped_generic.body>(%kind, %tag, %up_tag, %G, %M, %K_arg, %N_arg, %X_arg, %T_arg, %tiles, %map, %input, %factors, %gate, %up, %output) : (index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.apply<@llm.platform.experts.grouped_generic.body>(%kind, %tag, %up_tag, %G, %M, %K_arg, %N_arg, %X_arg, %T_arg, %tiles, %map, %input, %factors, %gate, %up, %output, %clip) : (index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
   kernel.return
 }
 
-template.def<@llm.ffn.grouped_generic.launch_large> @llm_grouped_generic_swiglu_large(%G: index, %M: index, %K: index, %N: index, %X: index, %T: index, %Q: index, %R: index, %GB: index, %UB: index, %tag: index, %up_tag: index, %kind: index, %minimum: index, %selection_count: view<3xi32>, %tiles: view<[%Q]xi32>, %map: view<[%G]xi32>, %input: view<[%R]x[%K]xf16>, %factors: view<[%R]x2xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: view<[%G]x[%N]xf32>) where [eq(%kind, 4)] {
-  kernel.launch @llm.platform.experts.grouped_generic_swiglu_large[%tag, %up_tag, %G, %N, %M, %minimum, %selection_count](%tag, %up_tag, %G, %M, %K, %N, %X, %T, %tiles, %map, %input, %factors, %gate, %up, %output) : [index, index, index, index, index, index, view<3xi32>](index, index, index, index, index, index, index, index, view<[%Q]xi32>, view<[%G]xi32>, view<[%R]x[%K]xf16>, view<[%R]x2xf32>, view<[%GB]xi8>, view<[%UB]xi8>, view<[%G]x[%N]xf32>)
+template.def<@llm.ffn.grouped_generic.launch_large> @llm_grouped_generic_swiglu_large(%G: index, %M: index, %K: index, %N: index, %X: index, %T: index, %Q: index, %R: index, %GB: index, %UB: index, %tag: index, %up_tag: index, %kind: index, %minimum: index, %selection_count: view<3xi32>, %clip: i1, %occupied: view<1xi32>, %tiles: view<[%Q]xi32>, %map: view<[%G]xi32>, %input: view<[%R]x[%K]xf16>, %factors: view<[%R]x2xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: view<[%G]x[%N]xf32>) where [eq(%kind, 4)] {
+  kernel.launch @llm.platform.experts.grouped_generic_swiglu_large[%tag, %up_tag, %G, %N, %M, %minimum, %selection_count, %clip, %occupied](%tag, %up_tag, %G, %M, %K, %N, %X, %T, %tiles, %map, %input, %factors, %gate, %up, %output, %clip) : [index, index, index, index, index, index, view<3xi32>, i1, view<1xi32>](index, index, index, index, index, index, index, index, view<[%Q]xi32>, view<[%G]xi32>, view<[%R]x[%K]xf16>, view<[%R]x2xf32>, view<[%GB]xi8>, view<[%UB]xi8>, view<[%G]x[%N]xf32>, i1)
   template.return
 }

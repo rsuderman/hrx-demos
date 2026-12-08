@@ -7,13 +7,13 @@ template.decl @llm.experts.grouped_half.values16(%tag: index, %weight: buffer, %
 
 func.decl @llm.experts.grouped_half.epilogue(%kind: index, %gate: vector<8xf32>, %up: vector<8xf32>, %gate_bias: vector<8xf32>, %up_bias: vector<8xf32>) -> (vector<8xf32>)
 
-template.decl @llm.platform.matrix.f16.panel_contract_bound(%codec_binding: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %rrep: index, %crep: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %x: buffer, %w: buffer, %up: buffer, %x_stage: buffer, %w_stage: buffer, %up_stage: buffer, %gathered: index, %source_rows: index, %source_row: index, %source_live: i1, %weight_base: offset, %up_base: offset) -> (vector<[%products]x[%rrep]x[%crep]x2x8xf32>)
+template.decl @llm.platform.matrix.f16.panel_contract_bound(%codec_binding: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %rrep: index, %crep: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %x: buffer, %w: buffer, %up: buffer, %x_stage: buffer, %w_stage: buffer, %up_stage: buffer, %gathered: index, %source_rows: index, %source_row: index, %source_live: i1, %weight_base: offset, %up_base: offset, %compute_wave: i1) -> (vector<[%products]x[%rrep]x[%crep]x2x8xf32>)
 
 template.decl @llm.platform.experts.grouped_half.body(%G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %kind: index, %row_bytes: offset, %expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
 
-template.decl @llm.platform.experts.grouped_half.roles.body_bound(%codec_binding: index, %G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %up_tag: index, %kind: index, %row_bytes: offset, %up_row_bytes: offset, %expert_bytes: offset, %up_expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
+template.decl @llm.platform.experts.grouped_half.roles.body_bound(%codec_binding: index, %G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %up_tag: index, %kind: index, %row_bytes: offset, %up_row_bytes: offset, %expert_bytes: offset, %up_expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer, %clip: i1)
 
-template.def<@llm.platform.experts.grouped_half.roles.body_bound> device @llm_grouped_half_roles_body_bound(%codec_binding: index, %G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %up_tag: index, %kind: index, %row_bytes: offset, %up_row_bytes: offset, %expert_bytes: offset, %up_expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer) {
+template.def<@llm.platform.experts.grouped_half.roles.body_bound> device @llm_grouped_half_roles_body_bound(%codec_binding: index, %G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %up_tag: index, %kind: index, %row_bytes: offset, %up_row_bytes: offset, %expert_bytes: offset, %up_expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer, %clip: i1) {
   %G = index.assume %G_arg [range(%G_arg, 64, 20224), multiple_of(%G_arg, 64)] : index
   %M = index.assume %M_arg [range(%M_arg, 1, 512)] : index
   %c0 = index.constant 0 : index
@@ -99,7 +99,25 @@ template.def<@llm.platform.experts.grouped_half.roles.body_bound> device @llm_gr
     }
     %up_expert_at = index.scale %expert, %up_expert_bytes : index, offset -> offset
     %up_base_at = index.add %up_expert_at, %up_base : offset
-    %bank = template.apply<@llm.platform.matrix.f16.panel_contract_bound>(%codec_binding, %products, %tag, %up_tag, %depth, %factor, %ordinary, %c64, %c64, %c1, %c1, %G, %K, %N, %row_bytes, %up_row_bytes, %input, %weight, %weight_up, %lhs_bank, %rhs_bank, %up_bank, %gathered, %source_rows, %source_row, %row_live, %expert_at, %up_base_at) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, offset, offset) -> (vector<[%products]x[%c1]x[%c1]x2x8xf32>)
+    %compute_wave = scf.if %clip -> (i1) {
+      %lane = kernel.subgroup.lane.id : index
+      %within_wave = index.rem %lane, %c16 : index
+      %mma_row0 = index.add %result_row, %within_wave : index
+      %mma_row = index.assume %mma_row0 [lt(%mma_row0, %G)] : index
+      %mma_assignment = view.load %row_map[%mma_row] : view<[%G]xi32> -> i32
+      %mma_nonnegative = scalar.cmpi sge, %mma_assignment, %zero_i32 : i32
+      %mma_in_range = scalar.cmpi slt, %mma_assignment, %assignment_limit : i32
+      %mma_live = scalar.andi %mma_nonnegative, %mma_in_range : i1
+      %one_i32 = scalar.constant 1 : i32
+      %vote = scf.select %mma_live, %one_i32, %zero_i32 : i32
+      %votes = kernel.subgroup.reduce<ori> %vote : i32
+      %wave_live = scalar.cmpi ne, %votes, %zero_i32 : i32
+      scf.yield %wave_live : i1
+    } else {
+      %all = scalar.constant true : i1
+      scf.yield %all : i1
+    }
+    %bank = template.apply<@llm.platform.matrix.f16.panel_contract_bound>(%codec_binding, %products, %tag, %up_tag, %depth, %factor, %ordinary, %c64, %c64, %c1, %c1, %G, %K, %N, %row_bytes, %up_row_bytes, %input, %weight, %weight_up, %lhs_bank, %rhs_bank, %up_bank, %gathered, %source_rows, %source_row, %row_live, %expert_at, %up_base_at, %compute_wave) : (index, index, index, index, index, index, index, index, index, index, index, index, index, index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, offset, offset, i1) -> (vector<[%products]x[%c1]x[%c1]x2x8xf32>)
     %g0 = vector.extract %bank[%c0, %c0, %c0, %c0] : vector<[%products]x[%c1]x[%c1]x2x8xf32> -> vector<8xf32>
     %g1 = vector.extract %bank[%c0, %c0, %c0, %c1] : vector<[%products]x[%c1]x[%c1]x2x8xf32> -> vector<8xf32>
     %u0 = vector.extract %bank[%last_product, %c0, %c0, %c0] : vector<[%products]x[%c1]x[%c1]x2x8xf32> -> vector<8xf32>
@@ -192,7 +210,8 @@ template.def<@llm.platform.experts.grouped_half.roles.body_bound> device @llm_gr
 
 template.def<@llm.platform.experts.grouped_half.body> device @llm_grouped_half_body(%G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %kind: index, %row_bytes: offset, %expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer) {
   %direct_codec = index.constant 0 : index
-  template.apply<@llm.platform.experts.grouped_half.roles.body_bound>(%direct_codec, %G_arg, %M_arg, %K, %N, %X, %T, %tag, %tag, %kind, %row_bytes, %row_bytes, %expert_bytes, %expert_bytes, %up_base, %tiles, %map, %input, %factors, %weight, %weight_up, %bias, %bias_up, %output) : (index, index, index, index, index, index, index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %clip = scalar.constant false : i1
+  template.apply<@llm.platform.experts.grouped_half.roles.body_bound>(%direct_codec, %G_arg, %M_arg, %K, %N, %X, %T, %tag, %tag, %kind, %row_bytes, %row_bytes, %expert_bytes, %expert_bytes, %up_base, %tiles, %map, %input, %factors, %weight, %weight_up, %bias, %bias_up, %output, %clip) : (index, index, index, index, index, index, index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
   template.return
 }
 

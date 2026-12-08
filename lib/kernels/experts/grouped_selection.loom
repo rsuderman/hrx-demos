@@ -63,13 +63,27 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.group64_pack_large(
   kernel.return
 }
 
-kernel.def @llm.experts.prepare_half_large(%M: index, %R: index, %minimum: index, %selection_count: view<3xi32>) {
+func.decl pure @llm.experts.grouped_dispatch_rows(%capacity: index, %used: i32) -> (index)
+
+kernel.def @llm.experts.prepare_half_large(%M: index, %R: index, %minimum: index, %selection_count: view<3xi32>, %clip: i1, %occupied: view<1xi32>) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   %selection_large = scalar.constant true : i1
   %selection_active = view.load %selection_count[0] : view<3xi32> -> i32
   %selected_x = func.call pure @llm.experts.selected_launch_count(%R, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
-  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  %zero = index.constant 0 : index
+  %selected_path = index.cmp ne, %selected_x, %zero : index
+  %read_occupied = scalar.andi %clip, %selected_path : i1
+  %used = scf.if %read_occupied -> (i32) {
+    %loaded = view.load %occupied[0] : view<1xi32> -> i32
+    scf.yield %loaded : i32
+  } else {
+    %full_capacity = scalar.constant -1 : i32
+    scf.yield %full_capacity : i32
+  }
+  %rows = func.call pure @llm.experts.grouped_dispatch_rows(%R, %used) : (index, i32) -> (index)
+  %dispatched = scf.select %selected_path, %rows, %zero : index
+  %bounded_x = index.assume %dispatched [range(%dispatched, 0, 65535)] : index
   kernel.launch.config workgroups(%bounded_x, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%M_arg: index, %R_arg: index, %K: index, %T: index, %grouped: i1, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer) {
   template.apply<@llm.experts.prepare_half.body>(%M_arg, %R_arg, %K, %T, %grouped, %count, %map, %input, %scales, %output) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer)

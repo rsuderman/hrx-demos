@@ -185,6 +185,16 @@ func.def public inline @llm.experts.metadata(%header: vector<4xi32>, %group: ind
   func.return %scaled, %minimum_scaled : f32, f32
 }
 
+func.def public pure inline @llm.experts.grouped_dispatch_rows(%capacity: index, %used: i32) -> (index) {
+  %zero = scalar.constant 0 : i32
+  %nonnegative = scalar.cmpi sge, %used, %zero : i32
+  %live = index.cast %used : i32 to index
+  %fits = index.cmp ule, %live, %capacity : index
+  %valid = scalar.andi %nonnegative, %fits : i1
+  %rows = scf.select %valid, %live, %capacity : index
+  func.return %rows : index
+}
+
 // Gate only the dispatch grid. Threshold0 preserves unconditional callers;
 // storage-backed conditions lower to ordered indirect-count producers.
 func.def public pure inline @llm.experts.selected_launch_count(%groups_arg: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index) {
