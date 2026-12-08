@@ -222,7 +222,9 @@ kernel.def @llm.platform.attention.llama_h128_scores(%heads0: index, %groups0: i
   kernel.return
 }
 
-kernel.def @llm.platform.attention.llama_h128_ordered(%heads0: index) {
+target.decl @llm.platform.attention.decode.wave32
+
+kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.llama_h128_ordered(%heads0: index) {
   %heads = index.assume %heads0 [range(%heads0, 0, 32)] : index
   %one = index.constant 1 : index
   %lanes = index.constant 128 : index
@@ -251,7 +253,39 @@ kernel.def @llm.platform.attention.llama_h128_ordered(%heads0: index) {
   %valid, %position = func.call readonly @llm.attention.descriptor_position(%zero, %one, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
   %count = index.add %position, %one : index
   scf.if %valid {
-    %m, %l, %n = scf.for %i = [%zero to %count step %one](%max = %negative : f32, %sum = %zero_f : f32, %acc = %zero_f : f32) -> (f32, f32, f32) {
+    // Independent loads for complete eight-key tiles. Keep the original
+    // update order for the accumulation and separate out the short tail.
+    %tile = index.constant 8 : index
+    %tiles = index.div %count, %tile : index
+    %full = index.mul %tiles, %tile : index
+    %empty = vector.splat %zero_f : vector<8xf32>
+    %stride = index.constant 2048 : offset
+    %full_m, %full_l, %full_n = scf.for %begin = [%zero to %full step %tile](%max = %negative : f32, %sum = %zero_f : f32, %acc = %zero_f : f32) -> (f32, f32, f32) {
+      // Eight aligned keys always share one Map64 page. Resolve it once and
+      // load the contiguous scores and independent value rows for this tile.
+      %first = index.assume %begin [range(%begin, 0, 2040), lt(%begin, %capacity), multiple_of(%begin, 8)] : index
+      %physical = func.call @qwen38_kv_position(%capacity, %map, %mo, %first, %pool) : (index, buffer, offset, index, index) -> (index)
+      %score_bank = vector.load %v[%head, %first] : view<32x2048xf32> -> vector<8xf32>
+      %first_bytes = index.scale %physical, %stride : index, offset -> offset
+      %value_origin = index.add %vo, %first_bytes : offset
+      %value_bank = scf.for %i = [%zero to %tile step %one](%vb = %empty : vector<8xf32>) -> (vector<8xf32>) unroll {
+        %delta = index.scale %i, %stride : index, offset -> offset
+        %row = index.add %value_origin, %delta : offset
+        %values = buffer.view %cache[%row] : buffer -> view<1024xf16>
+        %value_f16 = view.load %values[%column] : view<1024xf16> -> f16
+        %value = scalar.extf %value_f16 : f16 to f32
+        %next = vector.insert %value into %vb[%i] : f32, vector<8xf32>
+        scf.yield %next : vector<8xf32>
+      }
+      %tile_m, %tile_l, %tile_n = scf.for %i = [%zero to %tile step %one](%old_m = %max : f32, %old_l = %sum : f32, %old_n = %acc : f32) -> (f32, f32, f32) unroll {
+        %score = vector.extract %score_bank[%i] : vector<8xf32> -> f32
+        %value = vector.extract %value_bank[%i] : vector<8xf32> -> f32
+        %next_m, %next_l, %next_n = func.call @llm_attention_online_softmax_update(%old_m, %old_l, %old_n, %score, %value) : (f32, f32, f32, f32, f32) -> (f32, f32, f32)
+        scf.yield %next_m, %next_l, %next_n : f32, f32, f32
+      }
+      scf.yield %tile_m, %tile_l, %tile_n : f32, f32, f32
+    }
+    %m, %l, %n = scf.for %i = [%full to %count step %one](%max = %full_m : f32, %sum = %full_l : f32, %acc = %full_n : f32) -> (f32, f32, f32) {
       %token = index.assume %i [range(%i, 0, 2047), lt(%i, %capacity)] : index
       %score = view.load %v[%head, %token] : view<32x2048xf32> -> f32
       %value = func.call @llm.platform.attention.llama_h128_cache_value(%capacity, %pool, %map, %mo, %token, %column, %vo, %cache) : (index, index, buffer, offset, index, index, offset, buffer) -> (f32)

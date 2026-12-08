@@ -543,6 +543,7 @@ package(default_visibility = ["//visibility:public"])
 ) for head in [
     "h64",
     "h128",
+    "h128_gqa4_32",
 ] for prefix in [
     "",
     "gpu_",
@@ -567,12 +568,15 @@ package(default_visibility = ["//visibility:public"])
         "//lib/platforms/amdgpu/gfx11:attention_flash_h64_h128.loom",
         "//lib/platforms/amdgpu/gfx11/matrix:nonnegative_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-    ],
+    ] + ([
+        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
+    ] if head == "h128_gqa4_32" else []),
     declarations = "//lib/serving:model_config.loom",
     output_format = form,
 ) for head in [
     "h64",
     "h128",
+    "h128_gqa4_32",
 ] for form in [
     "text",
     "bc",
@@ -588,11 +592,15 @@ package(default_visibility = ["//visibility:public"])
     srcs = [":" + ("gpu_" if not prefix else prefix) + "llama_" + head + "_adapter_module_" + form],
     args = ["--sanitizer=access"],
     benchmark_smoke = False,
+    config = {
+        "llm.platform.attention.llama_short_split": "1",
+    } if head == "h128_gqa4_32" else {},
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     tags = ["manual"] if form == "text" or prefix else [],
 ) for head in [
     "h64",
     "h128",
+    "h128_gqa4_32",
 ] for form in [
     "text",
     "bc",

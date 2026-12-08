@@ -527,12 +527,40 @@ template.decl @loomify.llama.attend_rows(%layer:index,%phase:index,%rows:index,%
         ] += """template.decl @llm.decoder.attend_h64(%rows:index,%qh:index,%kh:index,%layer:index,%layers:index,%capacity:index,%pool:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)
 """
     if llama_adapters:
-        h, kh, gqa = {"h64": (64, 8, 4), "h128": (128, 4, 4)}[llama_adapters]
+        h, kh, gqa = {
+            "h64": (64, 8, 4),
+            "h128": (128, 4, 4),
+            "h128_gqa4_32": (128, 8, 4),
+        }[llama_adapters]
         cases = [
             tuple(list(c[:5]) + [kh, c[6], gqa, h] + list(c[9:]))
             for c in cases
             if c[0].startswith("adapter_llama_")
         ]
+        if llama_adapters == "h128_gqa4_32":
+            cases = [
+                (
+                    f"adapter_llama_{tag}",
+                    4096,
+                    4096,
+                    base,
+                    count,
+                    kh,
+                    dirty,
+                    gqa,
+                    h,
+                    0,
+                    0,
+                )
+                for tag, base, count, dirty in (
+                    ("below_ordered", 510, 1, False),
+                    ("first_ordered", 511, 1, False),
+                    ("partial_tile", 512, 1, False),
+                    ("last_ordered", 2046, 1, False),
+                    ("first_grouped", 2047, 1, False),
+                    ("negative_count", 511, -1, False),
+                )
+            ]
         lines[1] = f"""config.def @loomify.model.query_heads = {kh*gqa} : index
 config.def @loomify.model.kv_heads = {kh} : index
 config.def @loomify.model.head_size = {h} : index
