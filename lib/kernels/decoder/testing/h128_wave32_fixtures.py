@@ -168,31 +168,42 @@ def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128, window=0):
 
 
 @lru_cache(maxsize=None)
-def donor_scores(kind, head, row_mod, context):
+def donor_scores(kind, head, row_mod, context, gqa=2, width=128):
     """Independent F16-Q contraction anchor for the newly selected donor."""
-    if kind == "g2_residual":
+    scale = f32(1 / math.sqrt(width))
+    if kind in ("g2_residual", "g7_residual"):
         base = f32(1 + (head + 1) / 64)
-        q0 = half(f32(base + (head % 2 + 1) * 2**-14 + 2**-22))
-        score = f32(f32((q0 - half(base)) * 32768) * SCALE)
+        q0 = half(f32(base + (head % gqa + 1) * 2**-14 + 2**-22))
+        score = f32(f32((q0 - half(base)) * 32768) * scale)
         return (score,) + (0.0,) * (context - 1)
-    dense = kind == "g2_dense"
+    dense = kind in ("g2_dense", "g7_dense")
     q = [
         half(x)
         for x in (
-            dense_coefficients(head, row_mod) if dense else coefficients(head, row_mod)
+            dense_coefficients(head, row_mod, width)
+            if dense
+            else coefficients(head, row_mod)
         )
     ]
-    columns = range(128) if dense else COLUMNS
+    columns = (
+        range(width)
+        if dense
+        else (COLUMNS if width == 128 else (0, 1, 15, 16, 31, 32, 47, 63))
+    )
     return tuple(
         f32(
-            f32(math.fsum(a * history_key(t, head // 2, c) for a, c in zip(q, columns)))
-            * SCALE
+            f32(
+                math.fsum(
+                    a * history_key(t, head // gqa, c) for a, c in zip(q, columns)
+                )
+            )
+            * scale
         )
         for t in range(context)
     )
 
 
-def donor_values(rows, context, base, kh, kind):
+def donor_values(rows, context, base, kh, kind, gqa=2, width=128):
     """F32 online softmax, unnormalized F16 PV weights, seven V classes.
 
     The strict paired arm retains the F64 oracle. Only the selected full-packet
@@ -200,8 +211,10 @@ def donor_values(rows, context, base, kh, kind):
     """
     result = []
     for row in range(rows):
-        for head in range(2 * kh):
-            scores = donor_scores(kind, head, row % 5, context)[: base + row + 1]
+        for head in range(gqa * kh):
+            scores = donor_scores(kind, head, row % 5, context, gqa, width)[
+                : base + row + 1
+            ]
             maximum, denominator, numerator = -3e38, 0.0, [0.0] * 7
             for first in range(0, len(scores), 32):
                 block = scores[first : first + 32]
@@ -215,8 +228,8 @@ def donor_values(rows, context, base, kh, kind):
                         t = first + j
                         value = (
                             (1.0 if t == 0 else 0.0) + lane / 32
-                            if kind == "g2_residual"
-                            else history_value(t, head // 2, lane)
+                            if kind in ("g2_residual", "g7_residual")
+                            else history_value(t, head // gqa, lane)
                         )
                         acc = f32(acc + half(weight) * value)
                     numerator[lane] = acc
@@ -496,7 +509,11 @@ def emit(
             ("g7_dense_cache", 128, 512, 0, 256, 128, 2, False),
             ("g7_padded_pool", 128, 512, 576, 256, 128, 2, False),
         ]
-        arms = ("baseline", "selected")
+        arms = (
+            ("baseline", "flash", "selected")
+            if h64_gqa7_region
+            else ("baseline", "selected")
+        )
     if h64_gqa4_region:
         cases = [
             (tag.replace("g7", "g4"), R, C, P, base, count, 8, state)
@@ -1164,18 +1181,19 @@ kernel.def @{name}.advance() {{
             )
         o.append("  func.return\n}\n")
         donor_selected = (
-            gqa2_region
+            (gqa2_region or h64_gqa7_region)
             and active == R
             and 0 <= base <= C - R
             and 32 <= R <= 512
             and R % 16 == 0
             and C <= P <= 1048576
             and P % 64 == 0
-            and 1 <= kh <= 64
+            and 1 <= kh <= (18 if h64_gqa7_region else 64)
+            and (not h64_gqa7_region or base + R <= 32768)
             and not state
         )
         if donor_selected:
-            donor = donor_values(R, C, base, kh, tag)
+            donor = donor_values(R, C, base, kh, tag, gqa, H)
             donor_hex = b"".join(struct.pack("<f", v) for v in donor).hex()
             expected = "".join(o[expected_start:])
             expected = (

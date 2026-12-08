@@ -1583,8 +1583,9 @@ TEST_P(LinkedConfigTest,
             std::string::npos,
         c.bulk);
     if (c.bulk) {
-      EXPECT_NE(text.find("kernel.launch @llm.decoder.attention_rows_h64["),
-                std::string::npos);
+      EXPECT_NE(
+          text.find("kernel.launch @llm.decoder.attention_rows_h64_or_empty["),
+          std::string::npos);
       Observe(module.get(),
               "ordinary-prefill-gqa7-r" + std::to_string(c.rows) + "-qh" +
                   std::to_string(c.qh) + "-kh" + std::to_string(c.kh) + "-c" +
@@ -2566,9 +2567,11 @@ TEST_P(LinkedConfigTest, NativeSingletonUsesStructuralCapacityAndPool) {
             std::string::npos,
         route.vision && route.singleton);
     if (!route.vision)
-      EXPECT_EQ(text.find("kernel.launch @llm.decoder.attention_rows_h64[") !=
-                    std::string::npos,
-                !selected);
+      EXPECT_EQ(
+          text.find(
+              "kernel.launch @llm.decoder.attention_rows_h64_or_empty[") !=
+              std::string::npos,
+          !selected);
     if (route.late) {
       EXPECT_NE(text.find("config.get @loomify.attention.pool_capacity"),
                 std::string::npos);

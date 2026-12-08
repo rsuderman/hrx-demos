@@ -483,3 +483,72 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "donor_gqa2_padded_provider",
 )
+
+[loom_merge(
+    name = "donor_gqa7_provider_" + form,
+    testonly = True,
+    srcs = [
+        "programs_donor_gqa7_h64.loom",
+        "//lib/kernels/llama:configured_provider_sources",
+        "//lib/kernels/decoder:implementation_sources",
+        "//lib/programs/decoder:attention_prefill.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_rows.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_flash_h64_h128.loom",
+        "//lib/platforms/amdgpu/gfx11/matrix:nonnegative_sources",
+        "//lib/kernels/attention:descriptor.loom",
+        "//lib/programs/llama:attention_rows.loom",
+        "//lib/kernels/attention:decode_state.loom",
+        "//lib/programs/attention:decode_global.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_native.loom",
+        "//lib/kernels/attention:split_context_h128.loom",
+    ],
+    declarations = "//lib/serving:model_config.loom",
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+[genrule(
+    name = "donor_h64_c" + str(rows) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["donor_h64_c" + str(rows) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --continuation --native-packet --donor-ordinary --donor-h64 --rows=" + str(rows) + " $@",
+) for rows in [
+    32,
+    48,
+]]
+
+[loom_checks(
+    name = "donor_h64_c" + str(rows),
+    checks = [":donor_h64_c" + str(rows) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "donor_gqa7_provider",
+) for rows in [
+    32,
+    48,
+]]
+
+genrule(
+    name = "donor_h64_routes_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["donor_h64_routes_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --h64-donor-routes $@",
+)
+
+loom_checks(
+    name = "donor_h64_routes",
+    checks = [":donor_h64_routes_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "donor_gqa7_provider",
+)

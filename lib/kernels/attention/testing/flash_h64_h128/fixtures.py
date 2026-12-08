@@ -355,10 +355,10 @@ def emit(
         )
     if donor_ordinary:
         out.add(
-            "template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index,%layers:index,%capacity:index,%pool:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
+            f"template.decl @llm.decoder.attend_h{H}(%R:index,%QH:index,%KH:index,%layer:index,%layers:index,%capacity:index,%pool:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
         )
         out.add(
-            "kernel.decl @llm.decoder.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%capacity:index,%pool:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
+            f"kernel.decl @llm.decoder.attention_rows_h{H}(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%capacity:index,%pool:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
         )
     # Native3word packet has no trailing epoch fields; preserve its opaque word.
     control_words = 3 if native_packet else 9
@@ -573,9 +573,9 @@ def emit(
                 )
                 body += f"\n  %scale=scalar.constant {SCALE}:f32"
                 if route == "baseline":
-                    body += "\n  kernel.launch @llm.decoder.attention_rows_h128[%C,%QH,%KH](%KH,%zero,%layers,%capacity,%capacity,%scale,%ko,%co,%mo,%control,%map,%query,%cache,%output):[index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"
+                    body += f"\n  kernel.launch @llm.decoder.attention_rows_h{H}[%C,%QH,%KH](%KH,%zero,%layers,%capacity,%capacity,%scale,%ko,%co,%mo,%control,%map,%query,%cache,%output):[index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"
                 else:
-                    body += "\n  template.apply<@llm.decoder.attend_h128>(%C,%QH,%KH,%zero,%layers,%capacity,%capacity,%scale,%ko,%co,%mo,%control,%map,%query,%cache,%output):(index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"
+                    body += f"\n  template.apply<@llm.decoder.attend_h{H}>(%C,%QH,%KH,%zero,%layers,%capacity,%capacity,%scale,%ko,%co,%mo,%control,%map,%query,%cache,%output):(index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"
             out.command(name + ".actual", args, body)
             out.scenario(
                 name,
@@ -837,7 +837,7 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
     Path(destination).write_text(text)
 
 
-def emit_donor_routes(helper):
+def emit_donor_routes(helper, h64=False):
     """Check the caller policy and complementary routes at the cache boundary."""
     out = helper.Emit()
     out.add("""
@@ -872,6 +872,23 @@ kernel.def @flash.fixture.record_donor_routes(%groups:index) {
         (2, False, 512, 0, (0, 0, 2)),
         (2, False, 512, 65, (0, 2, 0)),
     ]
+    if h64:
+        cases = [
+            (2, True, 512, 0, (0, 0, 2)),
+            (2, True, 512, 1, (0, 0, 2)),
+            (2, True, 512, 32768 - 512, (0, 0, 2)),
+            (2, True, 512, 32768 - 511, (0, 2, 0)),
+            (2, True, 512, 32768, (0, 2, 0)),
+            (2, True, 511, 0, (0, 2, 0)),
+            (2, True, 17, 0, (0, 2, 0)),
+            (2, True, 16, 0, (512, 0, 0)),
+            (2, True, 513, 0, (512, 0, 0)),
+            (2, True, 512, -1, (512, 0, 0)),
+            (2, True, 512, 65536 - 8, (512, 0, 0)),
+            (18, True, 512, 0, (0, 0, 18)),
+            (19, True, 512, 0, (0, 19, 0)),
+            (2, False, 512, 0, (0, 2, 0)),
+        ]
     for heads, allow, count, base, expected in cases:
         name = f"donor_h{heads}_continue{int(allow)}_n{count}_b{base}"
         args = ["control", "routes"]
@@ -907,7 +924,78 @@ kernel.def @flash.fixture.record_donor_routes(%groups:index) {
         out.scenario(
             name, [("control", 5, "i32", 99), ("routes", 3, "i32", 99)], ["routes"]
         )
-    return "".join(out.lines)
+    if h64:
+        # An actual dynamic zero grid must not touch deliberately tiny buffers.
+        # This catches a positive-only launch assumption erasing suppression,
+        # which route-count markers alone cannot detect.
+        out.add(
+            "kernel.decl @llm.decoder.attention_rows_h64_or_empty(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%capacity:index,%pool:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
+        )
+        name = "h64_disabled_grid_no_access"
+        args = ["control", "map", "query", "cache", "output"]
+        out.func(name + ".init", args)
+        out.view("control", 5, "i32")
+        out.put("control", 3, 32, 5, "i32")
+        out.put("control", 4, 0, 5, "i32")
+        out.end()
+        out.func(name + ".expected", args)
+        out.end()
+        out.command(
+            name + ".actual",
+            args,
+            """  %rows = index.constant 32 : index
+  %heads = index.constant 2 : index
+  %capacity = index.constant 512 : index
+  %minimum = index.constant 17 : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 12 : offset
+  %offzero = index.constant 0 : offset
+  %enabled = scalar.constant true : i1
+  %allow = scalar.constant true : i1
+  %native,%bulk,%donor = func.call readonly @llm.attention.flash_prefill_donor_counts(%rows,%heads,%capacity,%minimum,%zero,%origin,%control,%enabled,%allow) : (index,index,index,index,index,offset,buffer,i1,i1) -> (index,index,index)
+  kernel.launch @llm.decoder.attention_rows_h64_or_empty[%native,%qh,%heads](%heads,%zero,%one,%capacity,%capacity,%scale,%offzero,%origin,%offzero,%control,%map,%query,%cache,%output) : [index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)""",
+        )
+        out.scenario(
+            name,
+            [
+                ("control", 5, "i32", 99),
+                ("map", 4, "i32", 99),
+                ("query", 4, "f32", "99.0"),
+                ("cache", 4, "i32", 99),
+                ("output", 4, "f32", "99.0"),
+            ],
+            args,
+        )
+    text = "".join(out.lines)
+    if h64:
+        text = text.replace(
+            "flash_prefill_donor_counts", "flash_prefill_h64_donor_counts"
+        )
+        text = text.replace(",%allow_continuation:i1", "").replace(",%allow)", ")")
+        text = text.replace("buffer,i1,i1)", "buffer,i1)")
+        text = text.replace(
+            "%capacity = index.constant 4096", "%capacity = index.constant 65536"
+        )
+        text = (
+            "func.decl pure @llm.attention.flash2_h64_geometry(%rows:index,%qh:index,%kh:index,%h:index,%capacity:index,%pool:index,%scale:f32,%stride:offset) -> (i1)\n"
+            + text
+        )
+        text = text.replace("  %enabled = scalar.constant true : i1\n", "")
+        for allow in ("true", "false"):
+            line = f"  %allow = scalar.constant {allow} : i1\n"
+            scale = "0.125" if allow == "true" else "0.25"
+            geometry = f"""  %h = index.constant 64 : index
+  %group = index.constant 7 : index
+  %qh = index.mul %heads, %group : index
+  %kv = index.mul %heads, %h : index
+  %half = index.constant 2 : offset
+  %stride = index.scale %kv, %half : index, offset -> offset
+  %scale = scalar.constant {scale} : f32
+  %enabled = func.call pure @llm.attention.flash2_h64_geometry(%rows,%qh,%heads,%h,%capacity,%capacity,%scale,%stride) : (index,index,index,index,index,index,f32,offset) -> (i1)
+"""
+            text = text.replace(line, geometry)
+    return text
 
 
 def emit_qk_finite_policy(helper, destination):
@@ -1030,6 +1118,11 @@ if __name__ == "__main__":
             ordinary_partial="--ordinary-partial-prefill-routes" in sys.argv,
         )
         raise SystemExit(0)
+    if "--h64-donor-routes" in sys.argv:
+        Path(sys.argv[-1]).write_text(
+            emit_donor_routes(load(files["fixtures.py"], "helpers"), h64=True)
+        )
+        raise SystemExit(0)
     gqa4_role = "--gqa4-role" in sys.argv[1:-1]
     donor_direct_group = int(
         next(
@@ -1053,6 +1146,10 @@ if __name__ == "__main__":
         GQA = donor_direct_group or 2
         KH = 2 if GQA == 6 else 8
         QH = KH * GQA
+        if "--donor-h64" in sys.argv:
+            H, GQA, KH = 64, 7, 2
+            QH = KH * GQA
+            SCALE = f32(1 / math.sqrt(H))
     if gqa4_role:
         H = int(
             next(
