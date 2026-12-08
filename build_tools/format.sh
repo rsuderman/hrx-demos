@@ -75,6 +75,7 @@ bazel_files=()
 cpp_files=()
 python_files=()
 loom_files=()
+selected_files=()
 while IFS= read -r -d '' name; do
   case "$name" in
     .deps/*|build/*|dist/*|bazel-*/*|third_party/*|vendor/*) continue ;;
@@ -88,11 +89,7 @@ while IFS= read -r -d '' name; do
   esac
   # Symlinks, deleted entries, generated output and untracked files are not inputs.
   [[ ! -L $name && -f $name ]] || continue
-  physical=$(realpath -- "$name")
-  case "$physical" in
-    "$root"/*) ;;
-    *) missing "Tracked formatter input resolves outside this checkout: $name." ;;
-  esac
+  selected_files+=("$name")
   case "$kind" in
     bazel) bazel_files+=("$name") ;;
     cpp) cpp_files+=("$name") ;;
@@ -100,6 +97,19 @@ while IFS= read -r -d '' name; do
     loom) loom_files+=("$root/$name") ;;
   esac
 done < "$selection"
+
+# Check parent symlinks in one pass, preserving filenames with embedded newlines.
+if (( ${#selected_files[@]} )); then
+  realpath -z -- "${selected_files[@]}" > "$selection" || missing 'Cannot resolve tracked formatter inputs.'
+  index=0
+  while IFS= read -r -d '' physical; do
+    case "$physical" in
+      "$root"/*) ;;
+      *) missing "Tracked formatter input resolves outside this checkout: ${selected_files[index]}." ;;
+    esac
+    ((index += 1))
+  done < "$selection"
+fi
 
 echo "Formatting $mode: ${#bazel_files[@]} Bazel/Starlark, ${#cpp_files[@]} C/C++, ${#python_files[@]} Python, ${#loom_files[@]} Loom files."
 if (( ${#loom_files[@]} )); then

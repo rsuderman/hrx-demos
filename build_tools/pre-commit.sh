@@ -37,6 +37,7 @@ trap 'rm -rf -- "$snapshot"; rm -f -- "$state/index-info"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+rm -rf -- "$snapshot"
 mkdir -- "$snapshot"
 git ls-files --stage -z > "$state/index-info"
 while IFS= read -r -d '' entry; do

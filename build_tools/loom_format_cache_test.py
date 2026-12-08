@@ -351,30 +351,61 @@ class FormatterIdentityTest(unittest.TestCase):
                 self.assertIsNotNone(expected)
                 (source / "MODULE.bazel.lock").write_text("changed")
                 self.assertNotEqual(cache.identity(source), expected)
-                patch = source / "build_tools" / "fix.patch"
-                patch.parent.mkdir()
-                patch.write_text("original patch")
+                first = source / "build_tools" / "fix.patch"
+                second = source / "build_tools" / "another.patch"
+                first.parent.mkdir()
+                for patch in (first, second):
+                    patch.write_text(patch.name)
                 module = source / "MODULE.bazel"
                 unpatched = module.read_text()
-                module.write_text(
-                    unpatched.replace(
-                        "remote = ",
-                        'patch_strip = 1, patches = ["//build_tools:fix.patch"], remote = ',
+
+                def write_patches(entries):
+                    module.write_text(
+                        unpatched.replace(
+                            "remote = ",
+                            f"patch_strip = 1, patches = [ {entries} ], remote = ",
+                        )
                     )
+
+                write_patches(
+                    '"//build_tools:fix.patch",\n\t "//build_tools:another.patch",\n'
                 )
                 patched = cache.identity(source)
-                self.assertEqual(
-                    patched["inputs"]["build_tools/fix.patch"], cache.digest(patch)
-                )
-                patch.write_text("changed patch")
-                self.assertNotEqual(cache.identity(source), patched)
-                patch.unlink()
-                self.assertIsNone(cache.identity(source))
-                patch.write_text("changed patch")
+                self.assertIsNotNone(patched)
+                for patch in (first, second):
+                    with self.subTest(patch=patch.name):
+                        self.assertEqual(
+                            patched["inputs"][patch.relative_to(source).as_posix()],
+                            cache.digest(patch),
+                        )
+                        patch.write_text("changed patch")
+                        self.assertNotEqual(cache.identity(source), patched)
+                        patch.unlink()
+                        self.assertIsNone(cache.identity(source))
+                        patch.symlink_to(compiler)
+                        self.assertIsNone(cache.identity(source))
+                        patch.unlink()
+                        patch.write_text(patch.name)
+                for entries in (
+                    '"//build_tools:fix.patch" "//build_tools:another.patch"',
+                    '"//build_tools:fix.patch",,',
+                    '"//build_tools:fix.patch", other_patches',
+                    '"//build_tools:fix.patch", "//build_tools:../missing.patch"',
+                    '"//build_tools:fix.patch", "//build_tools:/tmp/escape.patch"',
+                ):
+                    with self.subTest(entries=entries):
+                        write_patches(entries)
+                        self.assertIsNone(cache.identity(source))
+                write_patches("")
+                self.assertIsNotNone(cache.identity(source))
                 (source / ".bazelrc.local").write_text(
                     "common --override_module=hrx=/local"
                 )
                 self.assertIsNone(cache.identity(source))
+
+    def test_loomify_checkout_has_pinned_formatter_identity(self):
+        source = Path(__file__).resolve().parents[1]
+        self.assertIsNotNone(cache.identity(source))
 
     def test_published_launcher_digest_checked_before_execution(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -389,6 +420,40 @@ class FormatterIdentityTest(unittest.TestCase):
                 self.assertEqual(cache.canonical_launcher(expected), launcher)
                 expected["bazel_version"] = "wrong"
                 with self.assertRaisesRegex(ValueError, "does not match"):
+                    cache.canonical_launcher(expected)
+
+    def test_discovers_verified_bazelisk_downloads_in_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary) / "home"
+            xdg = Path(temporary) / "xdg"
+            workspace = Path(temporary) / "workspace"
+            script = f"#!{sys.executable}\nprint('bazel 9.3.2')\n"
+            sha = hashlib.sha256(script.encode()).hexdigest()
+            expected = {"bazel_sha256": sha, "bazel_version": "9.3.2"}
+            download = Path("bazelisk/downloads/sha256") / sha / "bin/bazel"
+            candidates = [
+                root / download for root in (xdg, home / ".cache", workspace / "cache")
+            ]
+            for launcher in candidates:
+                launcher.parent.mkdir(parents=True)
+                launcher.write_text(script)
+                launcher.chmod(0o755)
+            with (
+                mock.patch.dict(os.environ, {"HOME": str(home)}, clear=True),
+                mock.patch.object(cache, "workspace", return_value=workspace),
+            ):
+                self.assertEqual(cache.canonical_launcher(expected), candidates[1])
+                os.environ["XDG_CACHE_HOME"] = str(xdg)
+                self.assertEqual(cache.canonical_launcher(expected), candidates[0])
+                candidates[0].write_text("corrupt")
+                self.assertEqual(cache.canonical_launcher(expected), candidates[2])
+                self.assertIsNone(
+                    cache.canonical_launcher(dict(expected, bazel_version="wrong"))
+                )
+                candidates[2].unlink()
+                self.assertIsNone(cache.canonical_launcher(expected))
+                os.environ["HRX_FORMATTER_BAZEL"] = str(candidates[2])
+                with self.assertRaisesRegex(ValueError, "verified published"):
                     cache.canonical_launcher(expected)
 
 

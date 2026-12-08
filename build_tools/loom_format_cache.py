@@ -96,10 +96,9 @@ def outside(path, source):
 def identity(source):
     module = (source / "MODULE.bazel").read_text()
     match = re.search(
-        r'git_override\(\s*module_name\s*=\s*"hrx",\s*commit\s*=\s*"([0-9a-f]{40})",'
-        r'(?:\s*patch_strip\s*=\s*1,\s*patches\s*=\s*\["//'
-        r'(?P<patch_package>[\w./-]*):(?P<patch_file>[\w./-]+\.patch)"\],)?'
-        r'\s*remote\s*=\s*"(?P<remote>https://[^"\n]+)",?\s*\)',
+        r'git_override\(\s*module_name\s*=\s*"hrx"\s*,\s*commit\s*=\s*"([0-9a-f]{40})"\s*,'
+        r"(?:\s*patch_strip\s*=\s*1\s*,\s*patches\s*=\s*\[(?P<patches>[^\]]*)\]\s*,)?"
+        r'\s*remote\s*=\s*"(?P<remote>https://[^"\n]+)"\s*,?\s*\)',
         module,
     )
     if not match or re.search(r"\b(local_path_override|archive_override)\s*\(", module):
@@ -109,8 +108,13 @@ def identity(source):
         if path.is_file() and "--override_module" in path.read_text():
             return None
     input_names = ["MODULE.bazel", "MODULE.bazel.lock", ".bazelversion"]
-    if match["patch_file"] is not None:
-        patch_name = Path(match["patch_package"]) / match["patch_file"]
+    patches = (match["patches"] or "").strip()
+    labels = patches.removesuffix(",").split(",") if patches else ()
+    for entry in labels:
+        label = re.fullmatch(r'"//([\w./-]*):([\w./-]+\.patch)"', entry.strip())
+        if not label:
+            return None
+        patch_name = Path(label[1]) / label[2]
         patch = source / patch_name
         if (
             not patch.is_relative_to(source)
@@ -162,11 +166,7 @@ def verified(entry, expected):
         return False
 
 
-def canonical_launcher(expected):
-    configured = os.environ.get("HRX_FORMATTER_BAZEL")
-    if not configured:
-        return None
-    launcher = Path(configured)
+def verify_launcher(launcher, expected):
     if (
         not launcher.is_absolute()
         or not launcher.is_file()
@@ -181,6 +181,23 @@ def canonical_launcher(expected):
     if observed != "bazel " + expected["bazel_version"]:
         raise ValueError("Canonical Bazel version does not match the snapshot")
     return launcher
+
+
+def canonical_launcher(expected):
+    configured = os.environ.get("HRX_FORMATTER_BAZEL")
+    if configured is not None:
+        return verify_launcher(Path(configured), expected)
+
+    xdg_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    download = (
+        Path("bazelisk/downloads/sha256") / expected["bazel_sha256"] / "bin/bazel"
+    )
+    for root in (xdg_cache, workspace() / "cache"):
+        try:
+            return verify_launcher(root / download, expected)
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            continue
+    return None
 
 
 def fallback(source, arguments, preflight=False):
@@ -409,10 +426,11 @@ def format_with_declarations(arguments, source):
         header.write_text(declaration_file.read_text())
         main(["--in-place", str(header)], source)
         declarations = header.read_text()
-        for i, (path, original) in enumerate(dependent):
-            prepared = Path(staging) / f"{i}.loom"
+        prepared_files = [Path(staging) / f"{i}.loom" for i in range(len(dependent))]
+        for prepared, (_, original) in zip(prepared_files, dependent, strict=True):
             prepared.write_text(declarations + "\n" + original)
-            main(["--in-place", str(prepared)], source)
+        main(["--in-place", *map(str, prepared_files)], source)
+        for prepared, (path, original) in zip(prepared_files, dependent, strict=True):
             formatted = prepared.read_text()
             if not formatted.startswith(declarations):
                 raise ValueError("Formatter changed the shared declaration prefix")

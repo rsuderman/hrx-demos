@@ -285,6 +285,21 @@ class FormatRunnerTest(unittest.TestCase):
         self.assertEqual((self.root / ".git/index").read_bytes(), index)
         self.assertEqual(list((self.base / "hooks").glob("*/staged")), [])
 
+    def test_hook_replaces_stale_snapshot_before_checking_the_index(self):
+        self.track(
+            "build_tools/format.sh",
+            "#!/bin/bash\n[[ ! -e stale ]] && /bin/grep -qx fresh source.loom\n",
+        )
+        self.track("source.loom", "fresh\n")
+        key = hashlib.sha256(os.fsencode(self.root)).hexdigest()
+        snapshot = self.base / "hooks" / key / "staged"
+        snapshot.mkdir(parents=True)
+        (snapshot / "stale").write_text("orphaned content")
+        (snapshot / "source.loom").write_text("old\n")
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(snapshot.exists())
+
     def test_hook_checks_loom_clone_growth_only_in_index(self):
         self.track("build_tools/format.sh", "#!/bin/bash\nexit 0\n")
         self.git("add", "build_tools/check_loom_duplicates.py")
