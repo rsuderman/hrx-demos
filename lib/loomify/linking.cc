@@ -270,6 +270,10 @@ bool LinkNumericalProducts(loomc_context_t *context,
         {loomc_make_cstring_view(
              "llm.platform.normalization.flat_scaled_f16_prefill"),
          loomc_make_cstring_view("1")}};
+    bindings.push_back(
+        {loomc_make_cstring_view(
+             "llm.platform.projection.cooperative_raw_singleton"),
+         loomc_make_cstring_view("1")});
     if (qwen3_projection_schedule)
       bindings.push_back({loomc_make_cstring_view(projection_binding),
                           loomc_make_cstring_view("1")});

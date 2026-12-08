@@ -43,6 +43,36 @@ template.def<@llm.projection.f32_rows> @llm_projection_f32_rows(%rows: index, %i
   template.return
 }
 
+config.def @llm.platform.projection.cooperative_raw_singleton = 0 : %mode: index where [range(%mode, 0, 1)]
+
+kernel.decl @llm.projection.raw_singleton(%columns: index) launch(%input_width: index, %output_width: index, %bf16: i1, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+func.def pure inline @llm.projection.raw_singleton_eligible(%rows: index, %capacity: index, %K: index, %N: index) -> (i1) {
+  %mode = config.get @llm.platform.projection.cooperative_raw_singleton : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %minimum = index.constant 256 : index
+  %max_k = index.constant 2560 : index
+  %max_n = index.constant 10752 : index
+  %on = index.cmp eq, %mode, %one : index
+  %single_row = index.cmp eq, %rows, %one : index
+  %single_capacity = index.cmp eq, %capacity, %one : index
+  %row_shape = scalar.andi %single_row, %single_capacity : i1
+  %km = index.cmp uge, %K, %minimum : index
+  %kx = index.cmp ule, %K, %max_k : index
+  %rem = index.rem %K, %minimum : index
+  %aligned = index.cmp eq, %rem, %zero : index
+  %nm = index.cmp uge, %N, %minimum : index
+  %nx = index.cmp ule, %N, %max_n : index
+  %k_extent = scalar.andi %km, %kx : i1
+  %k_ok = scalar.andi %aligned, %k_extent : i1
+  %n_ok = scalar.andi %nm, %nx : i1
+  %kn = scalar.andi %k_ok, %n_ok : i1
+  %shape = scalar.andi %row_shape, %kn : i1
+  %selected = scalar.andi %on, %shape : i1
+  func.return %selected : i1
+}
+
 // Callers sharing one packed activation keep the original F32 rows available
 // for unquantized weights. Each operand's actual tag selects its input format.
 template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: index, %row_limit: index, %width: index, %width_limit: index)
@@ -60,7 +90,13 @@ template.def<@llm.projection.project_prepared> @llm_projection_rows_f32(%policy:
   %elements = index.mul %input_width, %output_width : index
   %expected = index.mul %elements, %four : index
   template.apply<@llm.projection.contract>(%weight_bytes, %expected, %capacity, %row_limit, %output_width, %width_limit) : (index, index, index, index, index, index)
-  kernel.launch @llm.projection.f32_rows_kernel[%rows](%input_width, %output_width, %fixed_count, %count_origin, %count, %input, %weight, %output) : [index](index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  %cooperative = func.call pure @llm.projection.raw_singleton_eligible(%rows, %capacity, %input_width, %output_width) : (index, index, index, index) -> (i1)
+  scf.if %cooperative {
+    %bf16 = scalar.constant false : i1
+    kernel.launch @llm.projection.raw_singleton[%output_width](%input_width, %output_width, %bf16, %fixed_count, %count_origin, %count, %input, %weight, %output) : [index](index, index, i1, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  } else {
+    kernel.launch @llm.projection.f32_rows_kernel[%rows](%input_width, %output_width, %fixed_count, %count_origin, %count, %input, %weight, %output) : [index](index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  }
   template.return
 }
 
@@ -82,7 +118,13 @@ template.def<@llm.projection.project_prepared> @llm_projection_rows_bf16(%policy
   %elements = index.mul %input_width, %output_width : index
   %expected = index.mul %elements, %two : index
   template.apply<@llm.projection.contract>(%weight_bytes, %expected, %capacity, %row_limit, %output_width, %width_limit) : (index, index, index, index, index, index)
-  kernel.launch @llm.projection.bf16_rows_kernel[%rows](%input_width, %output_width, %fixed_count, %count_origin, %count, %input, %weight, %output) : [index](index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  %cooperative = func.call pure @llm.projection.raw_singleton_eligible(%rows, %capacity, %input_width, %output_width) : (index, index, index, index) -> (i1)
+  scf.if %cooperative {
+    %bf16 = scalar.constant true : i1
+    kernel.launch @llm.projection.raw_singleton[%output_width](%input_width, %output_width, %bf16, %fixed_count, %count_origin, %count, %input, %weight, %output) : [index](index, index, i1, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  } else {
+    kernel.launch @llm.projection.bf16_rows_kernel[%rows](%input_width, %output_width, %fixed_count, %count_origin, %count, %input, %weight, %output) : [index](index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  }
   template.return
 }
 
