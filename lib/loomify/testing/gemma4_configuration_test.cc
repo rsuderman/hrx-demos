@@ -207,7 +207,7 @@ TEST(Gemma4Facts, MaterializesAlternateDenseLayerCountAndSoftcap) {
   m.rope.proportional_pairs = 64;
   testing::CheckPlatformMaterialization(m);
 }
-TEST(Gemma4Facts, RejectsGroupedHeadsWithoutAPaddedAttentionKernel) {
+TEST(Gemma4Facts, MaterializesUnlistedGroupedHeadsWithPaddedRows) {
   model::ModelDescriptor m;
   std::string error;
   ASSERT_TRUE(model::LoadModelDescriptor(
@@ -232,8 +232,9 @@ TEST(Gemma4Facts, RejectsGroupedHeadsWithoutAPaddedAttentionKernel) {
         tensor.normalized_extents[1], &tensor.byte_size));
   }
   ConfigurationFacts facts;
-  ASSERT_FALSE(DeriveConfiguration(m, "fixture", {17, 512}, &facts, &error));
-  EXPECT_EQ(error, "unsupported Gemma4 padded attention profile");
+  ASSERT_TRUE(DeriveConfiguration(m, "fixture", {17, 512}, &facts, &error))
+      << error;
+  testing::CheckPlatformMaterialization(m);
 }
 TEST(Gemma4Facts, DenseRejectsStrayExpertTensorAndUnsupportedGeometry) {
   auto c = testing::Gemma4DenseCatalog();

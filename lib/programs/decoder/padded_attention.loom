@@ -16,39 +16,10 @@ template.decl @llm.attention.padded_evaluate(%C: index, %H: index, %QH: index, %
 
 template.decl @llm.attention.padded_profile(%H: index, %QH: index, %KH: index, %M: index)
 
-template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_256_16_8(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 256), eq(%QH, 16), eq(%KH, 8), eq(%M, 2048)] {
-  template.return
-}
-
-template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_512_16_1(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 512), eq(%QH, 16), eq(%KH, 1), eq(%M, 2048)] {
-  template.return
-}
-
-template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_512_16_2(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 512), eq(%QH, 16), eq(%KH, 2), eq(%M, 2048)] {
-  template.return
-}
-
-template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_256_32_16(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 256), eq(%QH, 32), eq(%KH, 16), eq(%M, 4096)] {
-  template.return
-}
-
-template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_512_32_4(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 512), eq(%QH, 32), eq(%KH, 4), eq(%M, 4096)] {
-  template.return
-}
-
-template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_256_8_2(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 256), eq(%QH, 8), eq(%KH, 2), eq(%M, 1024)] {
-  template.return
-}
-
-template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_512_8_2(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 512), eq(%QH, 8), eq(%KH, 2), eq(%M, 1024)] {
-  template.return
-}
-
-template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_256_8_1(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 256), eq(%QH, 8), eq(%KH, 1), eq(%M, 512)] {
-  template.return
-}
-
-template.def<@llm.attention.padded_profile> @llm_attention_padded_profile_512_8_1(%H: index, %QH: index, %KH: index, %M: index) where [eq(%H, 512), eq(%QH, 8), eq(%KH, 1), eq(%M, 512)] {
+// M is the physical row width shared by all layers, including narrower heads.
+template.def<@llm.attention.padded_profile> @llm_attention_padded_profile(%H: index, %QH: index, %KH: index, %M: index) where [range(%H, 256, 512), multiple_of(%H, 256), range(%QH, 1, 128), range(%KH, 1, 128), le(%KH, %QH), multiple_of(%QH, %KH), range(%M, 256, 65536), multiple_of(%M, 256)] {
+  %required = index.mul %KH, %H : index
+  template.apply<@llm.attention.padded_limit>(%required, %M) : (index, index)
   template.return
 }
 

@@ -159,6 +159,8 @@ PROFILES = (
     (512, 8, 2, 1024, 0),
     (256, 8, 1, 512, 512),
     (512, 8, 1, 512, 0),
+    (256, 24, 3, 1024, 1024),
+    (512, 24, 3, 2048, 0),
 )
 
 
@@ -335,7 +337,8 @@ def attention(
         cases = [(1, visible_keys - 1)]
     if edges:
         cases = [(0, 2047), (-1, 2047), (129, 2047), (1, -1), (1, 4096), (2, 2047)]
-    for A, position in cases:
+    # Window boundaries can coincide with the standard page/history cases.
+    for A, position in dict.fromkeys(cases):
         valid = (
             max(0, min(A, C, capacity - position))
             if 0 <= A <= C and 0 <= position < capacity

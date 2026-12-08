@@ -23,23 +23,6 @@ bool ReadGemma4SourceFacts(FILE *file, uint64_t size, model::ModelDescriptor *m,
     error->clear();
   return true;
 }
-namespace {
-bool SupportsPaddedDecoderLayer(const PaddedAttentionLayer &layer,
-                                uint64_t stride) {
-  // Mirrors @llm.attention.padded_profile. Physical cache capacity is derived
-  // from all layers, so compatible Q/KV grouping alone is insufficient.
-  constexpr uint64_t profiles[][4] = {
-      {256, 16, 8, 2048},  {512, 16, 1, 2048}, {512, 16, 2, 2048},
-      {256, 32, 16, 4096}, {512, 32, 4, 4096}, {256, 8, 2, 1024},
-      {512, 8, 2, 1024},   {256, 8, 1, 512},   {512, 8, 1, 512},
-  };
-  for (const auto &profile : profiles)
-    if (profile[0] == layer.head_size && profile[1] == layer.query_heads &&
-        profile[2] == layer.kv_heads && profile[3] == stride)
-      return true;
-  return false;
-}
-} // namespace
 bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
                             const ConfigurationSettings &s,
                             const model::ArchitectureSpec &spec,
@@ -112,9 +95,6 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
                                   error))
     return false;
   const auto M = cache.row_stride / 2;
-  for (const auto &layer : layers)
-    if (!SupportsPaddedDecoderLayer(layer, M))
-      return Fail(error, "unsupported Gemma4 padded attention profile");
   std::vector<std::vector<uint64_t>> geometry, attention, ffn, experts, ple,
       cache_roles;
   const auto producers = m.layers.size() - m.shared_kv_layers;

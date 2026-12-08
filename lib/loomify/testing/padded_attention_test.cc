@@ -401,6 +401,11 @@ TEST(H512Native, TypedProductionAdmission) {
     Owner<loomc_workspace_t, loomc_workspace_release> ws(
         raw_ws, loomc_workspace_release);
     for (const auto &kind : {"valid_global12",
+                             "valid_odd_heads",
+                             "valid_compact_row",
+                             "valid_unlisted_local",
+                             "valid_unlisted_global",
+                             "valid_max_row",
                              "valid_global26",
                              "valid_global31",
                              "valid_local16",
@@ -432,6 +437,8 @@ TEST(H512Native, TypedProductionAdmission) {
                              "bad_QH",
                              "bad_KH",
                              "bad_M",
+                             "bad_M_alignment",
+                             "bad_M_high",
                              "bad_C0",
                              "bad_C513",
                              "bad_context0",
@@ -514,6 +521,22 @@ TEST(H512Native, TypedProductionAdmission) {
         vo = ko + pool * 2 * M;
         bytes = vo + pool * 2 * M;
       }
+      if (k == "valid_odd_heads")
+        QH = 15;
+      if (k == "valid_compact_row" || k == "valid_max_row") {
+        M = k == "valid_compact_row" ? 512 : 65536;
+        vo = ko + pool * 2 * M;
+        bytes = vo + pool * 2 * M;
+      }
+      if (k == "valid_unlisted_local" || k == "valid_unlisted_global") {
+        H = k == "valid_unlisted_local" ? 256 : 512;
+        QH = 24;
+        KH = 3;
+        M = H == 256 ? 1024 : 2048;
+        window = H == 256 ? 1024 : 0;
+        vo = ko + pool * 2 * M;
+        bytes = vo + pool * 2 * M;
+      }
       if (k == "short_cache")
         --bytes;
       if (k == "overlap")
@@ -536,11 +559,15 @@ TEST(H512Native, TypedProductionAdmission) {
       if (k == "bad_H")
         H = 128;
       if (k == "bad_QH")
-        QH = 15;
+        QH = 129;
       if (k == "bad_KH")
         KH = 3;
       if (k == "bad_M")
-        M = 512;
+        M = 256;
+      if (k == "bad_M_alignment")
+        M = 2049;
+      if (k == "bad_M_high")
+        M = 65792;
       if (k == "bad_C0")
         C = 0;
       if (k == "bad_C513")
