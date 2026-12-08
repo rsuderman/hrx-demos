@@ -552,3 +552,67 @@ loom_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "donor_gqa7_provider",
 )
+
+[loom_merge(
+    name = "donor_gqa4_h64_provider_" + form,
+    testonly = True,
+    srcs = [
+        ":gqa4_h64_provider_" + form,
+        "//lib/programs/decoder:attention_prefill.loom",
+        "//lib/platforms/amdgpu/gfx11:attention_h128_rows.loom",
+    ],
+    output_format = form,
+) for form in [
+    "text",
+    "bc",
+]]
+
+# The same donor body with four H64 shared-KV waves; retain the existing G4
+# provider/configuration and the independent declared-F16 fixture oracle.
+[genrule(
+    name = "donor_h64_gqa4_" + ("llama_" if policy == "llama" else "") + "c" + str(rows) + "_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["donor_h64_gqa4_" + ("llama_" if policy == "llama" else "") + "c" + str(rows) + "_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --continuation --native-packet " + ("--donor-paired" if policy == "llama" else "--donor-ordinary") + " --donor-h64-gqa4 --rows=" + str(rows) + " $@",
+) for rows in [
+    32,
+    48,
+] for policy in [
+    "ordinary",
+    "llama",
+]]
+
+[loom_checks(
+    name = "donor_h64_gqa4_" + ("llama_" if policy == "llama" else "") + "c" + str(rows),
+    checks = [":donor_h64_gqa4_" + ("llama_" if policy == "llama" else "") + "c" + str(rows) + "_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "donor_gqa4_h64_provider",
+) for rows in [
+    32,
+    48,
+] for policy in [
+    "ordinary",
+    "llama",
+]]
+
+genrule(
+    name = "donor_h64_gqa4_routes_fixtures",
+    testonly = True,
+    srcs = [
+        "fixtures.py",
+        "//lib/programs/ffn/testing/routed:real_weight_generator",
+    ],
+    outs = ["donor_h64_gqa4_routes_checks.loom"],
+    cmd = "$(LOOMIFY_PYTHON) $(location fixtures.py) $(locations //lib/programs/ffn/testing/routed:real_weight_generator) --h64-donor-routes-gqa4 $@",
+)
+
+loom_checks(
+    name = "donor_h64_gqa4_routes",
+    checks = [":donor_h64_gqa4_routes_fixtures"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "donor_gqa4_h64_provider",
+)

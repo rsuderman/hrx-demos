@@ -171,12 +171,12 @@ def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128, window=0):
 def donor_scores(kind, head, row_mod, context, gqa=2, width=128):
     """Independent F16-Q contraction anchor for the newly selected donor."""
     scale = f32(1 / math.sqrt(width))
-    if kind in ("g2_residual", "g7_residual"):
+    if kind in ("g2_residual", "g7_residual", "g4_residual"):
         base = f32(1 + (head + 1) / 64)
         q0 = half(f32(base + (head % gqa + 1) * 2**-14 + 2**-22))
         score = f32(f32((q0 - half(base)) * 32768) * scale)
         return (score,) + (0.0,) * (context - 1)
-    dense = kind in ("g2_dense", "g7_dense")
+    dense = kind in ("g2_dense", "g7_dense", "g4_dense")
     q = [
         half(x)
         for x in (
@@ -228,7 +228,7 @@ def donor_values(rows, context, base, kh, kind, gqa=2, width=128):
                         t = first + j
                         value = (
                             (1.0 if t == 0 else 0.0) + lane / 32
-                            if kind in ("g2_residual", "g7_residual")
+                            if kind in ("g2_residual", "g7_residual", "g4_residual")
                             else history_value(t, head // gqa, lane)
                         )
                         acc = f32(acc + half(weight) * value)
@@ -509,11 +509,7 @@ def emit(
             ("g7_dense_cache", 128, 512, 0, 256, 128, 2, False),
             ("g7_padded_pool", 128, 512, 576, 256, 128, 2, False),
         ]
-        arms = (
-            ("baseline", "flash", "selected")
-            if h64_gqa7_region
-            else ("baseline", "selected")
-        )
+        arms = ("baseline", "flash", "selected")
     if h64_gqa4_region:
         cases = [
             (tag.replace("g7", "g4"), R, C, P, base, count, 8, state)
@@ -763,6 +759,8 @@ template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index
         tag, R, C, P, base, active, kh, state = case[:8]
         gqa = case[8] if len(case) == 9 else base_gqa
         case_arms = ("paired", "selected") if gqa4_region and gqa == 2 else arms
+        if h64_gqa4_region and gqa != 4:
+            case_arms = ("baseline", "selected")
         qh = gqa * kh
         Q = qh * H
         K = kh * H
@@ -1181,15 +1179,15 @@ kernel.def @{name}.advance() {{
             )
         o.append("  func.return\n}\n")
         donor_selected = (
-            (gqa2_region or h64_gqa7_region)
+            (gqa2_region or h64_gqa7_region or (h64_gqa4_region and gqa == 4))
             and active == R
             and 0 <= base <= C - R
             and 32 <= R <= 512
             and R % 16 == 0
             and C <= P <= 1048576
             and P % 64 == 0
-            and 1 <= kh <= (18 if h64_gqa7_region else 64)
-            and (not h64_gqa7_region or base + R <= 32768)
+            and 1 <= kh <= (18 if h64_gqa7_region else 32 if h64_gqa4_region else 64)
+            and (not h64 or base + R <= 32768)
             and not state
         )
         if donor_selected:

@@ -1824,13 +1824,31 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   kernel.return
 }
 
+// Adapt the shared H64 donor body to four shared-KV waves;128 staging lanes.
+kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.loomfun_flash2_h64_gqa4(%tokens: index, %heads: index) {
+  %one = index.constant 1 : index
+  %tile = index.constant 16 : index
+  %threads = index.constant 128 : index
+  %tiles = index.div %tokens, %tile : index
+  kernel.launch.config workgroups(%tiles, %heads, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %KH: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer) {
+  %kv_heads = index.assume %KH [range(%KH, 1, 32)] : index
+  %group = index.constant 4 : index
+  %query_tiles = index.constant 1 : index
+  %masked_staging = scalar.constant true : i1
+  %head_width = index.constant 64 : index
+  template.apply<@llm.platform.attention.flash2_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging, %head_width) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, index)
+  kernel.return
+}
+
 func.def public pure inline @llm.attention.flash2_h64_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %scale: f32, %stride: offset) -> (i1) {
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %two = index.constant 7 : index
+  %four = index.constant 4 : index
+  %seven = index.constant 7 : index
   %tile = index.constant 16 : index
   %width = index.constant 64 : index
-  %max_kh = index.constant 18 : index
+  %max_kh = index.constant 32 : index
   %max_rows = index.constant 512 : index
   %max_pool = index.constant 1048576 : index
   %expected_scale = scalar.constant 0.125 : f32
@@ -1845,8 +1863,11 @@ func.def public pure inline @llm.attention.flash2_h64_geometry(%rows: index, %qh
   %kh_min = index.cmp uge, %kh, %one : index
   %kh_max = index.cmp ule, %kh, %max_kh : index
   %kh_ok = scalar.andi %kh_min, %kh_max : i1
-  %twice_kh = index.mul %kh, %two : index
-  %paired = index.cmp eq, %qh, %twice_kh : index
+  %four_kh = index.mul %kh, %four : index
+  %seven_kh = index.mul %kh, %seven : index
+  %group4 = index.cmp eq, %qh, %four_kh : index
+  %group7 = index.cmp eq, %qh, %seven_kh : index
+  %paired = scalar.ori %group4, %group7 : i1
   %h_ok = index.cmp eq, %h, %width : index
   %heads0 = scalar.andi %kh_ok, %paired : i1
   %heads = scalar.andi %heads0, %h_ok : i1

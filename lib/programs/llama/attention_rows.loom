@@ -58,6 +58,12 @@ template.def<@loomify.llama.attend_rows> @loomify_llama_attend_rows(%layer: inde
   template.return
 }
 
+func.decl pure @llm.attention.flash2_h64_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %scale: f32, %stride: offset) -> (i1)
+
+func.decl readonly @llm.attention.flash_prefill_h64_donor_counts(%rows: index, %kh: index, %capacity: index, %minimum_active: index, %minimum_position: index, %co: offset, %control: buffer, %shape: i1) -> (index, index, index)
+
+kernel.decl @llm.platform.attention.loomfun_flash2_h64_gqa4(%rows$177: index, %kh$178: index) launch(%rows$179: index, %kh$180: index, %capacity: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
 // Multirow phase0 shares prefill while retaining native's positional precision.
 func.decl readonly @llm.attention.flash_prefill_counts(%C: index, %KH: index, %capacity: index, %minimum_active: index, %minimum_position: index, %co: offset, %control: buffer) -> (index, index)
 
@@ -112,7 +118,11 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
   %scale = config.get @loomify.model.attention_scale : f32
   %paired_donor_geometry = func.call pure @llm.attention.flash2_paired_geometry(%rows, %qh, %kh, %h, %capacity, %pool, %scale, %row_stride) : (index, index, index, index, index, index, f32, offset) -> (i1)
   %paired_donor_shape = scalar.andi %paired_donor_geometry, %kv_ok : i1
-  %eligible = scalar.ori %incumbent_eligible, %paired_donor_shape : i1
+  %h64_geometry = func.call pure @llm.attention.flash2_h64_geometry(%rows, %qh, %kh, %h, %capacity, %pool, %scale, %row_stride) : (index, index, index, index, index, index, f32, offset) -> (i1)
+  %h64_group = scalar.andi %gqa4, %kv_ok : i1
+  %h64_donor_shape = scalar.andi %h64_geometry, %h64_group : i1
+  %new_donor_shape = scalar.ori %paired_donor_shape, %h64_donor_shape : i1
+  %eligible = scalar.ori %incumbent_eligible, %new_donor_shape : i1
   scf.if %eligible {
     // Active>=17 implies native's original query_count>16. Short/invalid
     // packets keep native; workload-derived permission affects only grids.
@@ -136,7 +146,13 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
     %donor_shape = scalar.ori %incumbent_donor_shape, %paired_donor_shape : i1
     %minimum_active = scf.select %paired_donor_shape, %rows, %minimum : index
     %allow_continuation = scalar.constant true : i1
-    %scalar_rows, %bulk_heads, %donor_grid = func.call readonly @llm.attention.flash_prefill_donor_counts(%rows, %kh, %capacity, %minimum_active, %zero, %control_origin, %control, %donor_shape, %allow_continuation) : (index, index, index, index, index, offset, buffer, i1, i1) -> (index, index, index)
+    %scalar_rows, %bulk_heads, %donor_grid = scf.if %small -> (index, index, index) {
+      %scalar, %bulk, %donor = func.call readonly @llm.attention.flash_prefill_h64_donor_counts(%rows, %kh, %capacity, %minimum_active, %zero, %control_origin, %control, %h64_donor_shape) : (index, index, index, index, index, offset, buffer, i1) -> (index, index, index)
+      scf.yield %scalar, %bulk, %donor : index, index, index
+    } else {
+      %scalar, %bulk, %donor = func.call readonly @llm.attention.flash_prefill_donor_counts(%rows, %kh, %capacity, %minimum_active, %zero, %control_origin, %control, %donor_shape, %allow_continuation) : (index, index, index, index, index, offset, buffer, i1, i1) -> (index, index, index)
+      scf.yield %scalar, %bulk, %donor : index, index, index
+    }
     %pooled = index.cmp ne, %pool, %zero : index
     %physical_rows = scf.select %pooled, %pool, %capacity : index
     %plane_stride = index.scale %physical_rows, %row_stride : index, offset -> offset
@@ -155,6 +171,9 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
     } else {
       scf.if %small {
         kernel.launch @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+        scf.if %h64_donor_shape {
+          kernel.launch @llm.platform.attention.loomfun_flash2_h64_gqa4[%rows, %donor_grid](%rows, %kh, %capacity, %pool, %row_stride, %ko, %vo, %map_origin, %control_origin, %control, %map, %query, %cache, %attended) : [index, index](index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+        }
       } else {
         scf.if %gqa3 {
           kernel.launch @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)

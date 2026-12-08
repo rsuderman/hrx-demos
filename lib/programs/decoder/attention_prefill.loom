@@ -74,7 +74,7 @@ template.def<@llm.decoder.attend_h64> priority(31) @llm_decoder_attend_h64_group
     // Ordinary row_f32 uses F32 online normalization/PV even at fresh positions.
     %prefix_limit = index.constant 0 : index
     scf.if %gqa4 {
-      kernel.launch @llm.decoder.attention_rows_h64[%native_rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+      kernel.launch @llm.decoder.attention_rows_h64_or_empty[%native_rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
       kernel.launch @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
     } else {
       // The nonempty scalar launcher's row assumption cannot suppress a grid.
@@ -85,7 +85,11 @@ template.def<@llm.decoder.attend_h64> priority(31) @llm_decoder_attend_h64_group
     // Structural rejection must also exclude unsupported kernel contracts;
     // a zero grid alone does not prevent their compile-time specialization.
     scf.if %donor_shape {
-      kernel.launch @llm.platform.attention.loomfun_flash2_h64_gqa7[%rows, %donor_heads](%rows, %kh, %capacity, %pool, %stride, %ko, %vo, %map_origin, %control_origin, %epoch, %map, %query, %cache, %output) : [index, index](index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+      scf.if %gqa4 {
+        kernel.launch @llm.platform.attention.loomfun_flash2_h64_gqa4[%rows, %donor_heads](%rows, %kh, %capacity, %pool, %stride, %ko, %vo, %map_origin, %control_origin, %epoch, %map, %query, %cache, %output) : [index, index](index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+      } else {
+        kernel.launch @llm.platform.attention.loomfun_flash2_h64_gqa7[%rows, %donor_heads](%rows, %kh, %capacity, %pool, %stride, %ko, %vo, %map_origin, %control_origin, %epoch, %map, %query, %cache, %output) : [index, index](index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+      }
     }
   } else {
     kernel.launch @llm.decoder.attention_rows_h64[%rows, %qh, %kh](%kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
@@ -264,5 +268,7 @@ kernel.decl @llm.platform.attention.loomfun_flash2_h128_gqa2(%tokens: index, %he
 func.decl pure @llm.attention.flash2_h64_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %scale: f32, %stride: offset) -> (i1)
 
 func.decl readonly @llm.attention.flash_prefill_h64_donor_counts(%C: index, %KH: index, %capacity: index, %minimum_active: index, %minimum_position: index, %co: offset, %control: buffer, %direct_shape: i1) -> (index, index, index)
+
+kernel.decl @llm.platform.attention.loomfun_flash2_h64_gqa4(%tokens: index, %heads: index) launch(%tokens_arg: index, %KH: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer)
 
 kernel.decl @llm.platform.attention.loomfun_flash2_h64_gqa7(%tokens: index, %heads: index) launch(%tokens_arg: index, %KH: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer)

@@ -837,7 +837,7 @@ kernel.def @flash.fixture.mark_route(%groups:index) {
     Path(destination).write_text(text)
 
 
-def emit_donor_routes(helper, h64=False):
+def emit_donor_routes(helper, h64=False, h64_group=7):
     """Check the caller policy and complementary routes at the cache boundary."""
     out = helper.Emit()
     out.add("""
@@ -885,8 +885,8 @@ kernel.def @flash.fixture.record_donor_routes(%groups:index) {
             (2, True, 513, 0, (512, 0, 0)),
             (2, True, 512, -1, (512, 0, 0)),
             (2, True, 512, 65536 - 8, (512, 0, 0)),
-            (18, True, 512, 0, (0, 0, 18)),
-            (19, True, 512, 0, (0, 19, 0)),
+            (128 // h64_group, True, 512, 0, (0, 0, 128 // h64_group)),
+            (128 // h64_group + 1, True, 512, 0, (0, 128 // h64_group + 1, 0)),
             (2, False, 512, 0, (0, 2, 0)),
         ]
     for heads, allow, count, base, expected in cases:
@@ -986,7 +986,7 @@ kernel.def @flash.fixture.record_donor_routes(%groups:index) {
             line = f"  %allow = scalar.constant {allow} : i1\n"
             scale = "0.125" if allow == "true" else "0.25"
             geometry = f"""  %h = index.constant 64 : index
-  %group = index.constant 7 : index
+  %group = index.constant {h64_group} : index
   %qh = index.mul %heads, %group : index
   %kv = index.mul %heads, %h : index
   %half = index.constant 2 : offset
@@ -1118,9 +1118,13 @@ if __name__ == "__main__":
             ordinary_partial="--ordinary-partial-prefill-routes" in sys.argv,
         )
         raise SystemExit(0)
-    if "--h64-donor-routes" in sys.argv:
+    if "--h64-donor-routes" in sys.argv or "--h64-donor-routes-gqa4" in sys.argv:
         Path(sys.argv[-1]).write_text(
-            emit_donor_routes(load(files["fixtures.py"], "helpers"), h64=True)
+            emit_donor_routes(
+                load(files["fixtures.py"], "helpers"),
+                h64=True,
+                h64_group=4 if "--h64-donor-routes-gqa4" in sys.argv else 7,
+            )
         )
         raise SystemExit(0)
     gqa4_role = "--gqa4-role" in sys.argv[1:-1]
@@ -1148,6 +1152,10 @@ if __name__ == "__main__":
         QH = KH * GQA
         if "--donor-h64" in sys.argv:
             H, GQA, KH = 64, 7, 2
+            QH = KH * GQA
+            SCALE = f32(1 / math.sqrt(H))
+        if "--donor-h64-gqa4" in sys.argv:
+            H, GQA, KH = 64, 4, 8
             QH = KH * GQA
             SCALE = f32(1 / math.sqrt(H))
     if gqa4_role:
