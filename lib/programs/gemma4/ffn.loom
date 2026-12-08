@@ -66,6 +66,14 @@ func.def public pure inline @loomify.gemma4.ffn_scaled_pair(%layer: index, %C: i
   func.return %eligible : i1
 }
 
+kernel.decl @llm.projection.prepare_scaled_f16(%capacity$44: index, %padded_capacity$45: index, %input_width$46: index) launch(%capacity$47: index, %padded_capacity$48: index, %input_width$49: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer)
+
+template.decl @llm.projection.checked_gated_prefill(%C: index, %K: index, %N: index, %GB: index, %UB: index, %gelu: i1, %count: buffer, %prepared: buffer, %factors: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>) -> (buffer, buffer, index, index, index)
+
+func.decl pure @llm.projection.checked_gate_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index, %dt: index, %GB: index, %UB: index, %DB: index, %gelu: i1) -> (i1)
+
+kernel.decl @llm.platform.regular_projection.codec12(%P$238: index, %N$239: index) launch(%C: index, %P$241: index, %K_arg: index, %N$243: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
+
 command.def @loomify.gemma4.ffn_prepared(%layer: index, %C: index, %scaled: i1) launch(%parameters: buffer, %residual: buffer, %count: buffer, %normal: buffer, %scales: buffer) where [range(%C, 1, 512)] {
   %E = config.get @loomify.model.hidden_size : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
@@ -85,124 +93,141 @@ command.def @loomify.gemma4.ffn_prepared(%layer: index, %C: index, %scaled: i1) 
   %gw = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
   %uw = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
   %dw = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
-  %split_shape = func.call pure @llm.platform.projection.split_q8_pair_eligible(%C, %E, %F, %gt, %ut) : (index, index, index, index, index) -> (i1)
-  scf.if %split_shape {
-    %strict_prefix = index.constant 2 : index
-    %yes = scalar.constant true : i1
-    template.apply<@llm.platform.projection.split_q8_gate_up_activation>(%C, %E, %F, %gt, %ut, %gb, %ub, %strict_prefix, %yes, %yes, %count, %normal, %gw, %uw, %active) : (index, index, index, index, index, index, index, index, i1, i1, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
-  } else {
-    %fe = index.mul %physical, %F : index
-    %fb = index.scale %fe, %word : index, offset -> offset
-    %gate = buffer.alloca<global> align(256) %fb : buffer
-    %up = buffer.alloca<global> align(256) %fb : buffer
-    scf.if %scaled {
-      template.apply<@llm.projection.regular_store>(%C, %physical, %E, %F, %gt, %gb, %count, %normal, %scales, %gw, %gate) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%gb]xi8>, buffer)
-      template.apply<@llm.projection.regular_store>(%C, %physical, %E, %F, %ut, %ub, %count, %normal, %scales, %uw, %up) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%ub]xi8>, buffer)
-    } else {
-      %gate_regular = func.call pure @llm.projection.regular_eligible(%C, %E, %F, %gt) : (index, index, index, index) -> (i1)
-      %up_regular = func.call pure @llm.projection.regular_eligible(%C, %E, %F, %ut) : (index, index, index, index) -> (i1)
-      %shared = scalar.ori %gate_regular, %up_regular : i1
-      scf.if %shared {
-        template.apply<@llm.projection.matrix_pair>(%C, %E, %F, %F, %gt, %ut, %gb, %ub, %count, %normal, %gw, %uw, %gate, %up) : (index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer, buffer)
-      } else {
-        template.apply<@llm.projection.matrix>(%C, %E, %F, %gt, %gb, %count, %normal, %gw, %gate) : (index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, buffer)
-        template.apply<@llm.projection.matrix>(%C, %E, %F, %ut, %ub, %count, %normal, %uw, %up) : (index, index, index, index, index, buffer, buffer, view<[%ub]xi8>, buffer)
-      }
-    }
-    kernel.launch @gemma4_geglu[%C, %F](%C, %F, %count, %gate, %up, %active) : [index, index](index, index, buffer, buffer, buffer, buffer)
-  }
-  %kind = config.get @gemma4.model.ffn_kind : index
-  %routed_kind = index.constant 1 : index
-  %routed = index.cmp eq, %kind, %routed_kind : index
-  scf.if %routed {
-    %q8 = index.constant 8 : index
-    %arithmetic = index.constant 2 : index
-    template.apply<@llm.projection.dense>(%arithmetic, %C, %F, %E, %dt, %db, %count, %active, %dw, %down) : (index, index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
-    %X = index.constant 128 : index
-    %T = index.constant 8 : index
-    %A = index.mul %C, %T : index
-    %yw = index.mul %A, %E : index
-    %ybytes = index.scale %yw, %word : index, offset -> offset
-    %idbytes = index.scale %A, %word : index, offset -> offset
-    %h2 = buffer.alloca<global> align(256) %nb : buffer
-    %hr = buffer.alloca<global> align(256) %nb : buffer
-    %ids = buffer.alloca<global> align(256) %idbytes : buffer
-    %wts = buffer.alloca<global> align(256) %idbytes : buffer
-    %eys = buffer.alloca<global> align(256) %ybytes : buffer
-    %moe = buffer.alloca<global> align(256) %nb : buffer
-    %dense_norm = buffer.alloca<global> align(256) %nb : buffer
-    %moe_norm = buffer.alloca<global> align(256) %nb : buffer
-    %gut, %edt, %gub, %edb = func.call pure @loomify.config.layer_experts(%layer) : (index) -> (index, index, index, index)
-    %epre = command.parameter %parameters, "blk.{}.pre_ffw_norm_2.weight"[%layer] : view<[%E]xf32>
-    %rscale = command.parameter %parameters, "blk.{}.ffn_gate_inp.scale"[%layer] : view<[%E]xf32>
-    %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<128x[%E]xf32>
-    %escale = command.parameter %parameters, "blk.{}.ffn_down_exps.scale"[%layer] : view<128xf32>
-    %gu = command.parameter %parameters, "blk.{}.ffn_gate_up_exps.weight"[%layer] : view<[%gub]xi8>
-    %ed = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%edb]xi8>
-    %dng = command.parameter %parameters, "blk.{}.post_ffw_norm_1.weight"[%layer] : view<[%E]xf32>
-    %mng = command.parameter %parameters, "blk.{}.post_ffw_norm_2.weight"[%layer] : view<[%E]xf32>
-    kernel.launch @gemma4_moe_inputs[%C](%C, %epsilon, %count, %residual, %epre, %rscale, %h2, %hr) : [index](index, f32, buffer, buffer, view<[%E]xf32>, view<[%E]xf32>, buffer, buffer)
-    kernel.launch @llm.routing.softmax_topk[%C, %X, %E, %T](%C, %X, %E, %T, %hr, %router, %count, %ids, %wts) : [index, index, index, index](index, index, index, index, buffer, view<128x[%E]xf32>, buffer, buffer, buffer)
-    kernel.launch @gemma4_moe_wscale[%C](%C, %count, %ids, %wts, %escale) : [index](index, buffer, buffer, buffer, view<128xf32>)
-    %control_origin = index.constant 0 : offset
-    %count_view = buffer.view %count[%control_origin] : buffer -> view<3xi32>
-    %ids_view = buffer.view %ids[%control_origin] : buffer -> view<[%C]x8xi32>
-    %input_view = buffer.view %h2[%control_origin] : buffer -> view<[%C]x2816xf32>
-    %products_view = buffer.view %eys[%control_origin] : buffer -> view<[%C]x8x2816xf32>
-    %expert_q8 = index.cmp eq, %edt, %q8 : index
-    scf.if %expert_q8 {
-      template.apply<@llm.ffn.grouped_half.q4_q8_experts_selected>(%C, %count_view, %ids_view, %input_view, %gu, %ed, %products_view) : (index, view<3xi32>, view<[%C]x8xi32>, view<[%C]x2816xf32>, view<[%gub]xi8>, view<[%edb]xi8>, view<[%C]x8x2816xf32>)
-    } else {
-      template.apply<@llm.ffn.grouped_half.q4_q5_experts_selected>(%C, %count_view, %ids_view, %input_view, %gu, %ed, %products_view) : (index, view<3xi32>, view<[%C]x8xi32>, view<[%C]x2816xf32>, view<[%gub]xi8>, view<[%edb]xi8>, view<[%C]x8x2816xf32>)
-    }
-    kernel.launch @llm.routing.weighted_topk[%C, %E, %T](%C, %E, %T, %count, %eys, %wts, %moe) : [index, index, index](index, index, index, buffer, buffer, buffer, buffer)
-    kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %down, %dng, %dense_norm) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
-    kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %moe, %mng, %moe_norm) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
-    kernel.launch @llm.decoder.residual[%C, %E](%E, %count, %moe_norm, %dense_norm) : [index, index](index, buffer, buffer, buffer)
-    kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %dense_norm, %post_gamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
-    kernel.launch @llm.decoder.residual[%C, %E](%E, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
-  } else {
-    %singleton_schedule = config.get @llm.platform.projection.gemma4_singleton_gemv : index
-    %one = index.constant 1 : index
-    %singleton_target = index.cmp eq, %singleton_schedule, %one : index
-    %k = index.constant 12288 : index
-    %n = index.constant 1536 : index
-    %q6 = index.constant 14 : index
-    %weight_bytes = index.constant 15482880 : index
-    %one_row = index.cmp eq, %C, %one : index
-    %width_matches = index.cmp eq, %F, %k : index
-    %columns_match = index.cmp eq, %E, %n : index
-    %is_q6 = index.cmp eq, %dt, %q6 : index
-    %extent_matches = index.cmp eq, %db, %weight_bytes : index
-    %target_matches = scalar.andi %one_row, %singleton_target : i1
-    %shape_matches = scalar.andi %width_matches, %columns_match : i1
-    %format_matches = scalar.andi %is_q6, %extent_matches : i1
-    %case_matches = scalar.andi %shape_matches, %format_matches : i1
-    %q6_selected = scalar.andi %target_matches, %case_matches : i1
-    %q4 = index.constant 12 : index
-    %q4_weight_bytes = index.constant 10616832 : index
-    %is_q4 = index.cmp eq, %dt, %q4 : index
-    %q4_extent = index.cmp eq, %db, %q4_weight_bytes : index
-    %q4_format = scalar.andi %is_q4, %q4_extent : i1
-    %q4_case = scalar.andi %shape_matches, %q4_format : i1
-    %q4_selected = scalar.andi %target_matches, %q4_case : i1
-    %selected = scalar.ori %q6_selected, %q4_selected : i1
-    scf.if %selected {
-      // 12,288 packed bytes followed by 384 F32 pairs for scales and sums.
-      %packet_bytes = index.constant 15360 : offset
-      %packet = buffer.alloca<global> align(256) %packet_bytes : buffer
-      %overwrite = scalar.constant 0 : i32
-      kernel.launch @llm.projection.singleton_quant_q8[%one, %k](%one, %k, %active, %packet, %count) : [index, index](index, index, buffer, buffer, buffer)
-      scf.if %q4_selected {
-        kernel.launch @llm.projection.singleton_q4k_k12288[%n, %one](%n, %one, %overwrite, %packet, %dw, %down, %count) : [index, index](index, index, i32, buffer, view<[%db]xi8>, buffer, buffer)
-      } else {
-        kernel.launch @llm.projection.singleton_q6k_k12288[%n, %one](%n, %one, %overwrite, %packet, %dw, %down, %count) : [index, index](index, index, i32, buffer, view<[%db]xi8>, buffer, buffer)
-      }
-    } else {
-      template.apply<@llm.projection.matrix>(%C, %F, %E, %dt, %db, %count, %active, %dw, %down) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
-    }
+  %gelu = scalar.constant true : i1
+  %eligible = func.call pure @llm.projection.checked_gate_eligible(%C, %E, %F, %gt, %ut, %dt, %gb, %ub, %db, %gelu) : (index, index, index, index, index, index, index, index, index, i1) -> (i1)
+  %use_checked = scalar.andi %scaled, %eligible : i1
+  scf.if %use_checked {
+    %packet, %factors, %full, %partial, %fallback = template.apply<@llm.projection.checked_gated_prefill>(%C, %E, %F, %gb, %ub, %gelu, %count, %normal, %scales, %gw, %uw) : (index, index, index, index, index, i1, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>) -> (buffer, buffer, index, index, index)
+    %gate = buffer.alloca<global> align(256) %ab : buffer
+    %up = buffer.alloca<global> align(256) %ab : buffer
+    %origin = index.constant 0 : offset
+    kernel.launch @llm.platform.regular_projection.codec12[%fallback, %F](%C, %C, %E, %F, %count, %normal, %scales, %gw, %gate) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%gb]xi8>, buffer)
+    kernel.launch @llm.platform.regular_projection.codec12[%fallback, %F](%C, %C, %E, %F, %count, %normal, %scales, %uw, %up) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%ub]xi8>, buffer)
+    kernel.launch @gemma4_geglu[%fallback, %F](%C, %F, %count, %gate, %up, %active) : [index, index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @llm.projection.prepare_scaled_f16[%C, %fallback, %F](%C, %C, %F, %origin, %count, %active, %factors, %packet) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+    template.apply<@llm.projection.regular_store>(%C, %C, %F, %E, %dt, %db, %count, %packet, %factors, %dw, %down) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%db]xi8>, buffer)
     kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %down, %post_gamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
     kernel.launch @llm.decoder.residual[%C, %E](%E, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
+  } else {
+    %split_shape = func.call pure @llm.platform.projection.split_q8_pair_eligible(%C, %E, %F, %gt, %ut) : (index, index, index, index, index) -> (i1)
+    scf.if %split_shape {
+      %strict_prefix = index.constant 2 : index
+      %yes = scalar.constant true : i1
+      template.apply<@llm.platform.projection.split_q8_gate_up_activation>(%C, %E, %F, %gt, %ut, %gb, %ub, %strict_prefix, %yes, %yes, %count, %normal, %gw, %uw, %active) : (index, index, index, index, index, index, index, index, i1, i1, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
+    } else {
+      %fe = index.mul %physical, %F : index
+      %fb = index.scale %fe, %word : index, offset -> offset
+      %gate = buffer.alloca<global> align(256) %fb : buffer
+      %up = buffer.alloca<global> align(256) %fb : buffer
+      scf.if %scaled {
+        template.apply<@llm.projection.regular_store>(%C, %physical, %E, %F, %gt, %gb, %count, %normal, %scales, %gw, %gate) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%gb]xi8>, buffer)
+        template.apply<@llm.projection.regular_store>(%C, %physical, %E, %F, %ut, %ub, %count, %normal, %scales, %uw, %up) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%ub]xi8>, buffer)
+      } else {
+        %gate_regular = func.call pure @llm.projection.regular_eligible(%C, %E, %F, %gt) : (index, index, index, index) -> (i1)
+        %up_regular = func.call pure @llm.projection.regular_eligible(%C, %E, %F, %ut) : (index, index, index, index) -> (i1)
+        %shared = scalar.ori %gate_regular, %up_regular : i1
+        scf.if %shared {
+          template.apply<@llm.projection.matrix_pair>(%C, %E, %F, %F, %gt, %ut, %gb, %ub, %count, %normal, %gw, %uw, %gate, %up) : (index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer, buffer)
+        } else {
+          template.apply<@llm.projection.matrix>(%C, %E, %F, %gt, %gb, %count, %normal, %gw, %gate) : (index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, buffer)
+          template.apply<@llm.projection.matrix>(%C, %E, %F, %ut, %ub, %count, %normal, %uw, %up) : (index, index, index, index, index, buffer, buffer, view<[%ub]xi8>, buffer)
+        }
+      }
+      kernel.launch @gemma4_geglu[%C, %F](%C, %F, %count, %gate, %up, %active) : [index, index](index, index, buffer, buffer, buffer, buffer)
+    }
+    %kind = config.get @gemma4.model.ffn_kind : index
+    %routed_kind = index.constant 1 : index
+    %routed = index.cmp eq, %kind, %routed_kind : index
+    scf.if %routed {
+      %q8 = index.constant 8 : index
+      %arithmetic = index.constant 2 : index
+      template.apply<@llm.projection.dense>(%arithmetic, %C, %F, %E, %dt, %db, %count, %active, %dw, %down) : (index, index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
+      %X = index.constant 128 : index
+      %T = index.constant 8 : index
+      %A = index.mul %C, %T : index
+      %yw = index.mul %A, %E : index
+      %ybytes = index.scale %yw, %word : index, offset -> offset
+      %idbytes = index.scale %A, %word : index, offset -> offset
+      %h2 = buffer.alloca<global> align(256) %nb : buffer
+      %hr = buffer.alloca<global> align(256) %nb : buffer
+      %ids = buffer.alloca<global> align(256) %idbytes : buffer
+      %wts = buffer.alloca<global> align(256) %idbytes : buffer
+      %eys = buffer.alloca<global> align(256) %ybytes : buffer
+      %moe = buffer.alloca<global> align(256) %nb : buffer
+      %dense_norm = buffer.alloca<global> align(256) %nb : buffer
+      %moe_norm = buffer.alloca<global> align(256) %nb : buffer
+      %gut, %edt, %gub, %edb = func.call pure @loomify.config.layer_experts(%layer) : (index) -> (index, index, index, index)
+      %epre = command.parameter %parameters, "blk.{}.pre_ffw_norm_2.weight"[%layer] : view<[%E]xf32>
+      %rscale = command.parameter %parameters, "blk.{}.ffn_gate_inp.scale"[%layer] : view<[%E]xf32>
+      %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<128x[%E]xf32>
+      %escale = command.parameter %parameters, "blk.{}.ffn_down_exps.scale"[%layer] : view<128xf32>
+      %gu = command.parameter %parameters, "blk.{}.ffn_gate_up_exps.weight"[%layer] : view<[%gub]xi8>
+      %ed = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%edb]xi8>
+      %dng = command.parameter %parameters, "blk.{}.post_ffw_norm_1.weight"[%layer] : view<[%E]xf32>
+      %mng = command.parameter %parameters, "blk.{}.post_ffw_norm_2.weight"[%layer] : view<[%E]xf32>
+      kernel.launch @gemma4_moe_inputs[%C](%C, %epsilon, %count, %residual, %epre, %rscale, %h2, %hr) : [index](index, f32, buffer, buffer, view<[%E]xf32>, view<[%E]xf32>, buffer, buffer)
+      kernel.launch @llm.routing.softmax_topk[%C, %X, %E, %T](%C, %X, %E, %T, %hr, %router, %count, %ids, %wts) : [index, index, index, index](index, index, index, index, buffer, view<128x[%E]xf32>, buffer, buffer, buffer)
+      kernel.launch @gemma4_moe_wscale[%C](%C, %count, %ids, %wts, %escale) : [index](index, buffer, buffer, buffer, view<128xf32>)
+      %control_origin = index.constant 0 : offset
+      %count_view = buffer.view %count[%control_origin] : buffer -> view<3xi32>
+      %ids_view = buffer.view %ids[%control_origin] : buffer -> view<[%C]x8xi32>
+      %input_view = buffer.view %h2[%control_origin] : buffer -> view<[%C]x2816xf32>
+      %products_view = buffer.view %eys[%control_origin] : buffer -> view<[%C]x8x2816xf32>
+      %expert_q8 = index.cmp eq, %edt, %q8 : index
+      scf.if %expert_q8 {
+        template.apply<@llm.ffn.grouped_half.q4_q8_experts_selected>(%C, %count_view, %ids_view, %input_view, %gu, %ed, %products_view) : (index, view<3xi32>, view<[%C]x8xi32>, view<[%C]x2816xf32>, view<[%gub]xi8>, view<[%edb]xi8>, view<[%C]x8x2816xf32>)
+      } else {
+        template.apply<@llm.ffn.grouped_half.q4_q5_experts_selected>(%C, %count_view, %ids_view, %input_view, %gu, %ed, %products_view) : (index, view<3xi32>, view<[%C]x8xi32>, view<[%C]x2816xf32>, view<[%gub]xi8>, view<[%edb]xi8>, view<[%C]x8x2816xf32>)
+      }
+      kernel.launch @llm.routing.weighted_topk[%C, %E, %T](%C, %E, %T, %count, %eys, %wts, %moe) : [index, index, index](index, index, index, buffer, buffer, buffer, buffer)
+      kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %down, %dng, %dense_norm) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
+      kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %moe, %mng, %moe_norm) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
+      kernel.launch @llm.decoder.residual[%C, %E](%E, %count, %moe_norm, %dense_norm) : [index, index](index, buffer, buffer, buffer)
+      kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %dense_norm, %post_gamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
+      kernel.launch @llm.decoder.residual[%C, %E](%E, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
+    } else {
+      %singleton_schedule = config.get @llm.platform.projection.gemma4_singleton_gemv : index
+      %one = index.constant 1 : index
+      %singleton_target = index.cmp eq, %singleton_schedule, %one : index
+      %k = index.constant 12288 : index
+      %n = index.constant 1536 : index
+      %q6 = index.constant 14 : index
+      %weight_bytes = index.constant 15482880 : index
+      %one_row = index.cmp eq, %C, %one : index
+      %width_matches = index.cmp eq, %F, %k : index
+      %columns_match = index.cmp eq, %E, %n : index
+      %is_q6 = index.cmp eq, %dt, %q6 : index
+      %extent_matches = index.cmp eq, %db, %weight_bytes : index
+      %target_matches = scalar.andi %one_row, %singleton_target : i1
+      %shape_matches = scalar.andi %width_matches, %columns_match : i1
+      %format_matches = scalar.andi %is_q6, %extent_matches : i1
+      %case_matches = scalar.andi %shape_matches, %format_matches : i1
+      %q6_selected = scalar.andi %target_matches, %case_matches : i1
+      %q4 = index.constant 12 : index
+      %q4_weight_bytes = index.constant 10616832 : index
+      %is_q4 = index.cmp eq, %dt, %q4 : index
+      %q4_extent = index.cmp eq, %db, %q4_weight_bytes : index
+      %q4_format = scalar.andi %is_q4, %q4_extent : i1
+      %q4_case = scalar.andi %shape_matches, %q4_format : i1
+      %q4_selected = scalar.andi %target_matches, %q4_case : i1
+      %selected = scalar.ori %q6_selected, %q4_selected : i1
+      scf.if %selected {
+        // 12,288 packed bytes followed by 384 F32 pairs for scales and sums.
+        %packet_bytes = index.constant 15360 : offset
+        %packet = buffer.alloca<global> align(256) %packet_bytes : buffer
+        %overwrite = scalar.constant 0 : i32
+        kernel.launch @llm.projection.singleton_quant_q8[%one, %k](%one, %k, %active, %packet, %count) : [index, index](index, index, buffer, buffer, buffer)
+        scf.if %q4_selected {
+          kernel.launch @llm.projection.singleton_q4k_k12288[%n, %one](%n, %one, %overwrite, %packet, %dw, %down, %count) : [index, index](index, index, i32, buffer, view<[%db]xi8>, buffer, buffer)
+        } else {
+          kernel.launch @llm.projection.singleton_q6k_k12288[%n, %one](%n, %one, %overwrite, %packet, %dw, %down, %count) : [index, index](index, index, i32, buffer, view<[%db]xi8>, buffer, buffer)
+        }
+      } else {
+        template.apply<@llm.projection.matrix>(%C, %F, %E, %dt, %db, %count, %active, %dw, %down) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
+      }
+      kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %down, %post_gamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
+      kernel.launch @llm.decoder.residual[%C, %E](%E, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
+    }
   }
   command.return
 }

@@ -658,3 +658,121 @@ template.def<@llm.projection.llama_cache_qkv> @llm_projection_llama_cache_qkv(%c
   template.apply<@llm.platform.projection.llama_cache_projection>(%value_tag, %value_bytes, %control_origin, %map_origin, %value_plane, %control, %count, %prepared, %scales, %value_weight, %value, %map, %cache) : (index, index, offset, offset, offset, buffer, buffer, buffer, buffer, view<[%value_bytes]xi8>, buffer, buffer, buffer)
   template.return
 }
+
+// Enable only the measured compute geometries on the selected GPU target.
+config.def @llm.platform.projection.checked_gated_prefill = 0 : %enabled: index where [range(%enabled, 0, 1)]
+
+func.def public pure inline @llm.projection.checked_gate_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index, %dt: index, %GB: index, %UB: index, %DB: index, %gelu: i1) -> (i1) {
+  %target = config.get @llm.platform.projection.checked_gated_prefill : index
+  %one = index.constant 1 : index
+  %rows = index.constant 512 : index
+  %q4 = index.constant 12 : index
+  %q6 = index.constant 14 : index
+  %enabled = index.cmp eq, %target, %one : index
+  %bulk = index.cmp eq, %C, %rows : index
+  %gate_q4 = index.cmp eq, %gt, %q4 : index
+  %up_q4 = index.cmp eq, %ut, %q4 : index
+  %down_q4 = index.cmp eq, %dt, %q4 : index
+  %down_q6 = index.cmp eq, %dt, %q6 : index
+  %pair = scalar.andi %gate_q4, %up_q4 : i1
+  %down = scalar.ori %down_q4, %down_q6 : i1
+  %weights = scalar.andi %pair, %down : i1
+  %hardware = scalar.andi %enabled, %bulk : i1
+  %supported = scalar.andi %weights, %hardware : i1
+  %shape = scf.if %gelu -> (i1) {
+    %k = index.constant 2560 : index
+    %n = index.constant 10240 : index
+    %k_ok = index.cmp eq, %K, %k : index
+    %n_ok = index.cmp eq, %N, %n : index
+    %dims = scalar.andi %k_ok, %n_ok : i1
+    scf.yield %dims : i1
+  } else {
+    %k = index.constant 1536 : index
+    %n = index.constant 8960 : index
+    %k_ok = index.cmp eq, %K, %k : index
+    %n_ok = index.cmp eq, %N, %n : index
+    %dims = scalar.andi %k_ok, %n_ok : i1
+    scf.yield %dims : i1
+  }
+  %sizes_match = scf.if %shape -> (i1) {
+    %block = index.constant 256 : index
+    %q4_bytes = index.constant 144 : index
+    %q6_bytes = index.constant 210 : index
+    %g_blocks = index.div %K, %block : index
+    %d_blocks = index.div %N, %block : index
+    %g_payload = index.mul %g_blocks, %N : index
+    %d_payload = index.mul %d_blocks, %K : index
+    %gate_bytes = index.mul %g_payload, %q4_bytes : index
+    %down_block_bytes = scf.select %down_q6, %q6_bytes, %q4_bytes : index
+    %down_bytes = index.mul %d_payload, %down_block_bytes : index
+    %gate_matches = index.cmp eq, %GB, %gate_bytes : index
+    %up_matches = index.cmp eq, %UB, %gate_bytes : index
+    %down_matches = index.cmp eq, %DB, %down_bytes : index
+    %pair_matches = scalar.andi %gate_matches, %up_matches : i1
+    %matches = scalar.andi %pair_matches, %down_matches : i1
+    scf.yield %matches : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  %eligible = scalar.andi %supported, %sizes_match : i1
+  func.return %eligible : i1
+}
+
+kernel.decl @llm.platform.paired_projection.donor_m256_geglu_f16(%rows: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer, %factors: buffer, %reject: buffer)
+
+kernel.decl @llm.platform.paired_projection.donor_m256_swiglu_f16(%rows: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer, %factors: buffer, %reject: buffer)
+
+kernel.def @llm.projection.clear_gated_rejection() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%reject: buffer) {
+  %origin = index.constant 0 : offset
+  %flag = buffer.view %reject[%origin] : buffer -> view<1xi32>
+  %zero = scalar.constant 0 : i32
+  view.store %zero, %flag[0] : i32, view<1xi32>
+  kernel.return
+}
+
+func.def public readonly inline @llm.projection.checked_gate_replay_rows(%rows: index, %count: buffer, %reject: buffer) -> (index, index, index) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %zero32 = scalar.constant 0 : i32
+  %expected = index.cast %rows : index to i32
+  %control = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %status = buffer.view %reject[%origin] : buffer -> view<1xi32>
+  %active = view.load %control[0] : view<3xi32> -> i32
+  %flag = view.load %status[0] : view<1xi32> -> i32
+  %full = scalar.cmpi eq, %active, %expected : i32
+  %partial = scalar.cmpi ne, %active, %expected : i32
+  %rejected = scalar.cmpi ne, %flag, %zero32 : i32
+  %retry_full = scalar.andi %full, %rejected : i1
+  %retry = scalar.ori %partial, %retry_full : i1
+  %full_rows = scf.select %retry_full, %rows, %zero : index
+  %partial_rows = scf.select %partial, %rows, %zero : index
+  %fallback = scf.select %retry, %rows, %zero : index
+  func.return %full_rows, %partial_rows, %fallback : index, index, index
+}
+
+template.decl @llm.projection.checked_gated_prefill(%C: index, %K: index, %N: index, %GB: index, %UB: index, %gelu: i1, %count: buffer, %prepared: buffer, %factors: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>) -> (buffer, buffer, index, index, index)
+
+template.def<@llm.projection.checked_gated_prefill> @llm_projection_checked_gated_prefill(%C: index, %K: index, %N: index, %GB: index, %UB: index, %gelu: i1, %count: buffer, %prepared: buffer, %factors: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>) -> (buffer, buffer, index, index, index) {
+  %two = index.constant 2 : offset
+  %four = index.constant 4 : offset
+  %eight = index.constant 8 : offset
+  %elements = index.mul %C, %N : index
+  %half_bytes = index.scale %elements, %two : index, offset -> offset
+  %scale_bytes = index.scale %C, %eight : index, offset -> offset
+  %output = buffer.alloca<global> align(256) %half_bytes : buffer
+  %output_factors = buffer.alloca<global> align(256) %scale_bytes : buffer
+  %reject = buffer.alloca<global> align(256) %four : buffer
+  kernel.launch @llm.projection.clear_gated_rejection(%reject) : (buffer)
+  %full_rows, %tail = func.call readonly @llm.projection.q4_donor_full_rows(%C, %count) : (index, buffer) -> (index, index)
+  scf.if %gelu {
+    kernel.launch @llm.platform.paired_projection.donor_m256_geglu_f16[%full_rows, %N](%C, %K, %N, %prepared, %factors, %gate, %up, %output, %output_factors, %reject) : [index, index](index, index, index, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer, buffer, buffer)
+  } else {
+    kernel.launch @llm.platform.paired_projection.donor_m256_swiglu_f16[%full_rows, %N](%C, %K, %N, %prepared, %factors, %gate, %up, %output, %output_factors, %reject) : [index, index](index, index, index, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer, buffer, buffer)
+  }
+  %full_replay, %tail_replay, %fallback = func.call readonly @llm.projection.checked_gate_replay_rows(%C, %count, %reject) : (index, buffer, buffer) -> (index, index, index)
+  template.return %output, %output_factors, %full_replay, %tail_replay, %fallback : buffer, buffer, index, index, index
+}

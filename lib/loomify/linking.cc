@@ -275,6 +275,10 @@ bool LinkNumericalProducts(loomc_context_t *context,
              "llm.platform.projection.cooperative_raw_singleton"),
          loomc_make_cstring_view("1")});
     if (prefill_capacity == 512)
+      bindings.push_back({loomc_make_cstring_view(
+                              "llm.platform.projection.checked_gated_prefill"),
+                          loomc_make_cstring_view("1")});
+    if (prefill_capacity == 512)
       bindings.push_back(
           {loomc_make_cstring_view(
                "llm.platform.projection.donor_q4_prefill_shapes"),

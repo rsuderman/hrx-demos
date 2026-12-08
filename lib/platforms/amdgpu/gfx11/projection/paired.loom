@@ -445,15 +445,37 @@ func.def readonly inline @llm.platform.projection.q4k_m256_prefetch(%weight: buf
   func.return %header, %packed : vector<4xi32>, vector<4xi32>
 }
 
-kernel.def target(@llm.platform.projection.swiglu_m256.wave32) @llm.platform.paired_projection.donor_m256(%rows: index, %n: index) {
-  %c1 = index.constant 1 : index
-  %c256 = index.constant 256 : index
-  %cnt = index.constant 256 : index
-  %tn = index.constant 64 : index
-  %row_tiles = index.div %rows, %c256 : index
-  %out_tiles = index.div %n, %tn : index
-  kernel.launch.config workgroups(%out_tiles, %row_tiles, %c1) workgroup_size(%cnt, %c1, %c1) : index
-} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer) {
+func.def inline @llm.platform.projection.m256_activation(%gelu: i1, %value: vector<8xf32>) -> (vector<8xf32>) {
+  %out = scf.if %gelu -> (vector<8xf32>) {
+    %square = vector.mulf %value, %value : vector<8xf32>
+    %cube = vector.mulf %square, %value : vector<8xf32>
+    %cubic = vector.splatf 0.044714999999999998 : vector<8xf32>
+    %slope = vector.splatf 1.5957691216057308 : vector<8xf32>
+    %pre = vector.fmaf %cube, %cubic, %value : vector<8xf32>
+    %arg = vector.mulf %pre, %slope : vector<8xf32>
+    %sigmoid = vector.logisticf<afn> %arg : vector<8xf32>
+    %gated = vector.mulf %value, %sigmoid : vector<8xf32>
+    scf.yield %gated : vector<8xf32>
+  } else {
+    %gated = vector.siluf<afn> %value : vector<8xf32>
+    scf.yield %gated : vector<8xf32>
+  }
+  func.return %out : vector<8xf32>
+}
+
+func.def inline @llm.platform.projection.m256_reject(%reject: buffer) {
+  %origin = index.constant 0 : offset
+  %flag = buffer.view %reject[%origin] : buffer -> view<1xi32>
+  %one = scalar.constant 1 : i32
+  %prev = view.atomic.rmw<addi> %one, %flag[0] {ordering = acq_rel, scope = device} : i32, view<1xi32> -> i32
+  func.return
+}
+
+// The full-tile MMA loop is shared by the existing F32 schedule and the
+// checked F16 handoff. Guard the unit-scale band before the down projection.
+template.decl @llm.platform.projection.m256_body(%direct: i1, %gelu: i1, %rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer, %factors: buffer, %reject: buffer)
+
+template.def<@llm.platform.projection.m256_body> device @llm_platform_projection_m256_body(%direct: i1, %gelu: i1, %rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer, %factors: buffer, %reject: buffer) {
   %rows = index.assume %rows_arg [range(%rows_arg, 256, 8192), multiple_of(%rows_arg, 256)] : index
   %k = index.assume %k_arg [range(%k_arg, 256, 65536), multiple_of(%k_arg, 256)] : index
   %n = index.assume %n_arg [range(%n_arg, 64, 262144), multiple_of(%n_arg, 64)] : index
@@ -518,6 +540,15 @@ kernel.def target(@llm.platform.projection.swiglu_m256.wave32) @llm.platform.pai
   %tile_any = kernel.workgroup.reduce<maxnumf> %tile_abs : f32
   %no_scale = scalar.constant 0.0 : f32
   %tile_live = scalar.cmpf one, %tile_any, %no_scale : f32
+  scf.if %direct {
+    %first_column = index.cmp eq, %out_group, %c0 : index
+    scf.if %first_column {
+      %out_factors = buffer.view %factors[%origin] : buffer -> view<[%rows]x2xf32>
+      %unit = scalar.constant 1.0 : f32
+      view.store %unit, %out_factors[%tile_row, %c0] : f32, view<[%rows]x2xf32>
+      view.store %unit, %out_factors[%tile_row, %c1] : f32, view<[%rows]x2xf32>
+    }
+  }
   scf.if %tile_live {
     %x_bytes = index.constant 36864 : offset
     %x_stage = buffer.alloca<workgroup> align(16) %x_bytes : buffer
@@ -792,64 +823,162 @@ kernel.def target(@llm.platform.projection.swiglu_m256.wave32) @llm.platform.pai
     %inv3 = vector.fragment.load<result> %inv_view[%wave_row3, %c0] shape [%c16, %c16] : view<256x16xf32> -> vector<8xf32>
     %y_layout = encoding.layout.strided [%n, %c1] : encoding<layout>
     %tile_first = index.madd %row_origin, %n, %out_origin : index
-    %tile_offset = index.scale %tile_first, %four : index, offset -> offset
-    %y_view = buffer.view %y[%tile_offset] : buffer -> view<256x64xf32, %y_layout>
     %oc00_c = index.constant 0 : index
     %oc00 = index.add %wave_col, %oc00_c : index
     %g00 = vector.mulf %o0r0c0, %inv0 : vector<8xf32>
     %u00 = vector.mulf %o1r0c0, %inv0 : vector<8xf32>
-    %sg00 = vector.siluf<afn> %g00 : vector<8xf32>
+    %sg00 = func.call @llm.platform.projection.m256_activation(%gelu, %g00) : (i1, vector<8xf32>) -> (vector<8xf32>)
     %v00 = vector.mulf %sg00, %u00 : vector<8xf32>
-    vector.fragment.store<result> %v00, %y_view[%wave_row, %oc00] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
     %oc01_c = index.constant 16 : index
     %oc01 = index.add %wave_col, %oc01_c : index
     %g01 = vector.mulf %o0r0c1, %inv0 : vector<8xf32>
     %u01 = vector.mulf %o1r0c1, %inv0 : vector<8xf32>
-    %sg01 = vector.siluf<afn> %g01 : vector<8xf32>
+    %sg01 = func.call @llm.platform.projection.m256_activation(%gelu, %g01) : (i1, vector<8xf32>) -> (vector<8xf32>)
     %v01 = vector.mulf %sg01, %u01 : vector<8xf32>
-    vector.fragment.store<result> %v01, %y_view[%wave_row, %oc01] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
     %oc10_c = index.constant 0 : index
     %oc10 = index.add %wave_col, %oc10_c : index
     %g10 = vector.mulf %o0r1c0, %inv1 : vector<8xf32>
     %u10 = vector.mulf %o1r1c0, %inv1 : vector<8xf32>
-    %sg10 = vector.siluf<afn> %g10 : vector<8xf32>
+    %sg10 = func.call @llm.platform.projection.m256_activation(%gelu, %g10) : (i1, vector<8xf32>) -> (vector<8xf32>)
     %v10 = vector.mulf %sg10, %u10 : vector<8xf32>
-    vector.fragment.store<result> %v10, %y_view[%wave_row1, %oc10] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
     %oc11_c = index.constant 16 : index
     %oc11 = index.add %wave_col, %oc11_c : index
     %g11 = vector.mulf %o0r1c1, %inv1 : vector<8xf32>
     %u11 = vector.mulf %o1r1c1, %inv1 : vector<8xf32>
-    %sg11 = vector.siluf<afn> %g11 : vector<8xf32>
+    %sg11 = func.call @llm.platform.projection.m256_activation(%gelu, %g11) : (i1, vector<8xf32>) -> (vector<8xf32>)
     %v11 = vector.mulf %sg11, %u11 : vector<8xf32>
-    vector.fragment.store<result> %v11, %y_view[%wave_row1, %oc11] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
     %oc20_c = index.constant 0 : index
     %oc20 = index.add %wave_col, %oc20_c : index
     %g20 = vector.mulf %o0r2c0, %inv2 : vector<8xf32>
     %u20 = vector.mulf %o1r2c0, %inv2 : vector<8xf32>
-    %sg20 = vector.siluf<afn> %g20 : vector<8xf32>
+    %sg20 = func.call @llm.platform.projection.m256_activation(%gelu, %g20) : (i1, vector<8xf32>) -> (vector<8xf32>)
     %v20 = vector.mulf %sg20, %u20 : vector<8xf32>
-    vector.fragment.store<result> %v20, %y_view[%wave_row2, %oc20] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
     %oc21_c = index.constant 16 : index
     %oc21 = index.add %wave_col, %oc21_c : index
     %g21 = vector.mulf %o0r2c1, %inv2 : vector<8xf32>
     %u21 = vector.mulf %o1r2c1, %inv2 : vector<8xf32>
-    %sg21 = vector.siluf<afn> %g21 : vector<8xf32>
+    %sg21 = func.call @llm.platform.projection.m256_activation(%gelu, %g21) : (i1, vector<8xf32>) -> (vector<8xf32>)
     %v21 = vector.mulf %sg21, %u21 : vector<8xf32>
-    vector.fragment.store<result> %v21, %y_view[%wave_row2, %oc21] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
     %oc30_c = index.constant 0 : index
     %oc30 = index.add %wave_col, %oc30_c : index
     %g30 = vector.mulf %o0r3c0, %inv3 : vector<8xf32>
     %u30 = vector.mulf %o1r3c0, %inv3 : vector<8xf32>
-    %sg30 = vector.siluf<afn> %g30 : vector<8xf32>
+    %sg30 = func.call @llm.platform.projection.m256_activation(%gelu, %g30) : (i1, vector<8xf32>) -> (vector<8xf32>)
     %v30 = vector.mulf %sg30, %u30 : vector<8xf32>
-    vector.fragment.store<result> %v30, %y_view[%wave_row3, %oc30] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
     %oc31_c = index.constant 16 : index
     %oc31 = index.add %wave_col, %oc31_c : index
     %g31 = vector.mulf %o0r3c1, %inv3 : vector<8xf32>
     %u31 = vector.mulf %o1r3c1, %inv3 : vector<8xf32>
-    %sg31 = vector.siluf<afn> %g31 : vector<8xf32>
+    %sg31 = func.call @llm.platform.projection.m256_activation(%gelu, %g31) : (i1, vector<8xf32>) -> (vector<8xf32>)
     %v31 = vector.mulf %sg31, %u31 : vector<8xf32>
-    vector.fragment.store<result> %v31, %y_view[%wave_row3, %oc31] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
+    scf.if %direct {
+      %tile_offset = index.scale %tile_first, %two : index, offset -> offset
+      %y_view = buffer.view %y[%tile_offset] : buffer -> view<256x64xf16, %y_layout>
+      vector.fragment.store<result> %v00, %y_view[%wave_row, %oc00] shape [%c16, %c16] : vector<8xf32>, view<256x64xf16, %y_layout>
+      vector.fragment.store<result> %v01, %y_view[%wave_row, %oc01] shape [%c16, %c16] : vector<8xf32>, view<256x64xf16, %y_layout>
+      vector.fragment.store<result> %v10, %y_view[%wave_row1, %oc10] shape [%c16, %c16] : vector<8xf32>, view<256x64xf16, %y_layout>
+      vector.fragment.store<result> %v11, %y_view[%wave_row1, %oc11] shape [%c16, %c16] : vector<8xf32>, view<256x64xf16, %y_layout>
+      vector.fragment.store<result> %v20, %y_view[%wave_row2, %oc20] shape [%c16, %c16] : vector<8xf32>, view<256x64xf16, %y_layout>
+      vector.fragment.store<result> %v21, %y_view[%wave_row2, %oc21] shape [%c16, %c16] : vector<8xf32>, view<256x64xf16, %y_layout>
+      vector.fragment.store<result> %v30, %y_view[%wave_row3, %oc30] shape [%c16, %c16] : vector<8xf32>, view<256x64xf16, %y_layout>
+      vector.fragment.store<result> %v31, %y_view[%wave_row3, %oc31] shape [%c16, %c16] : vector<8xf32>, view<256x64xf16, %y_layout>
+      %sign_mask = vector.splati 2147483647 : vector<8xi32>
+      %bits0 = vector.bitcast %v00 : vector<8xf32> to vector<8xi32>
+      %abs0 = vector.andi %bits0, %sign_mask : vector<8xi32>
+      %bits1 = vector.bitcast %v01 : vector<8xf32> to vector<8xi32>
+      %abs1 = vector.andi %bits1, %sign_mask : vector<8xi32>
+      %max1 = vector.maxui %abs0, %abs1 : vector<8xi32>
+      %bits2 = vector.bitcast %v10 : vector<8xf32> to vector<8xi32>
+      %abs2 = vector.andi %bits2, %sign_mask : vector<8xi32>
+      %max2 = vector.maxui %max1, %abs2 : vector<8xi32>
+      %bits3 = vector.bitcast %v11 : vector<8xf32> to vector<8xi32>
+      %abs3 = vector.andi %bits3, %sign_mask : vector<8xi32>
+      %max3 = vector.maxui %max2, %abs3 : vector<8xi32>
+      %bits4 = vector.bitcast %v20 : vector<8xf32> to vector<8xi32>
+      %abs4 = vector.andi %bits4, %sign_mask : vector<8xi32>
+      %max4 = vector.maxui %max3, %abs4 : vector<8xi32>
+      %bits5 = vector.bitcast %v21 : vector<8xf32> to vector<8xi32>
+      %abs5 = vector.andi %bits5, %sign_mask : vector<8xi32>
+      %max5 = vector.maxui %max4, %abs5 : vector<8xi32>
+      %bits6 = vector.bitcast %v30 : vector<8xf32> to vector<8xi32>
+      %abs6 = vector.andi %bits6, %sign_mask : vector<8xi32>
+      %max6 = vector.maxui %max5, %abs6 : vector<8xi32>
+      %bits7 = vector.bitcast %v31 : vector<8xf32> to vector<8xi32>
+      %abs7 = vector.andi %bits7, %sign_mask : vector<8xi32>
+      %max7 = vector.maxui %max6, %abs7 : vector<8xi32>
+      %zero_bits = scalar.constant 0 : i32
+      %limit_bits = scalar.constant 1182793728 : i32
+      %max_bits = vector.reduce<maxui> %max7, %zero_bits : vector<8xi32>, i32
+      %out_of_range = scalar.cmpi uge, %max_bits, %limit_bits : i32
+      %reject_tile = kernel.workgroup.reduce<maxui> %out_of_range : i1
+      %first_lane = index.cmp eq, %workitem, %c0 : index
+      %report = scalar.andi %reject_tile, %first_lane : i1
+      scf.if %report {
+        func.call @llm.platform.projection.m256_reject(%reject) : (buffer)
+      }
+    } else {
+      %tile_offset = index.scale %tile_first, %four : index, offset -> offset
+      %y_view = buffer.view %y[%tile_offset] : buffer -> view<256x64xf32, %y_layout>
+      vector.fragment.store<result> %v00, %y_view[%wave_row, %oc00] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
+      vector.fragment.store<result> %v01, %y_view[%wave_row, %oc01] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
+      vector.fragment.store<result> %v10, %y_view[%wave_row1, %oc10] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
+      vector.fragment.store<result> %v11, %y_view[%wave_row1, %oc11] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
+      vector.fragment.store<result> %v20, %y_view[%wave_row2, %oc20] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
+      vector.fragment.store<result> %v21, %y_view[%wave_row2, %oc21] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
+      vector.fragment.store<result> %v30, %y_view[%wave_row3, %oc30] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
+      vector.fragment.store<result> %v31, %y_view[%wave_row3, %oc31] shape [%c16, %c16] : vector<8xf32>, view<256x64xf32, %y_layout>
+    }
+  } else {
+    scf.if %direct {
+      %first_lane = index.cmp eq, %workitem, %c0 : index
+      scf.if %first_lane {
+        func.call @llm.platform.projection.m256_reject(%reject) : (buffer)
+      }
+    }
   }
+  template.return
+}
+
+kernel.def target(@llm.platform.projection.swiglu_m256.wave32) @llm.platform.paired_projection.donor_m256(%rows: index, %n: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %cnt = index.constant 256 : index
+  %tn = index.constant 64 : index
+  %row_tiles = index.div %rows, %c256 : index
+  %out_tiles = index.div %n, %tn : index
+  kernel.launch.config workgroups(%out_tiles, %row_tiles, %c1) workgroup_size(%cnt, %c1, %c1) : index
+} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer) {
+  %no = scalar.constant false : i1
+  template.apply<@llm.platform.projection.m256_body>(%no, %no, %rows_arg, %k_arg, %n_arg, %x, %scales, %w, %w2, %y, %y, %y) : (i1, i1, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.projection.swiglu_m256.wave32) @llm.platform.paired_projection.donor_m256_geglu_f16(%rows: index, %n: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %cnt = index.constant 256 : index
+  %tn = index.constant 64 : index
+  %row_tiles = index.div %rows, %c256 : index
+  %out_tiles = index.div %n, %tn : index
+  kernel.launch.config workgroups(%out_tiles, %row_tiles, %c1) workgroup_size(%cnt, %c1, %c1) : index
+} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer, %factors: buffer, %reject: buffer) {
+  %direct = scalar.constant true : i1
+  %gelu = scalar.constant true : i1
+  template.apply<@llm.platform.projection.m256_body>(%direct, %gelu, %rows_arg, %k_arg, %n_arg, %x, %scales, %w, %w2, %y, %factors, %reject) : (i1, i1, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.projection.swiglu_m256.wave32) @llm.platform.paired_projection.donor_m256_swiglu_f16(%rows: index, %n: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %cnt = index.constant 256 : index
+  %tn = index.constant 64 : index
+  %row_tiles = index.div %rows, %c256 : index
+  %out_tiles = index.div %n, %tn : index
+  kernel.launch.config workgroups(%out_tiles, %row_tiles, %c1) workgroup_size(%cnt, %c1, %c1) : index
+} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer, %factors: buffer, %reject: buffer) {
+  %direct = scalar.constant true : i1
+  %gelu = scalar.constant false : i1
+  template.apply<@llm.platform.projection.m256_body>(%direct, %gelu, %rows_arg, %k_arg, %n_arg, %x, %scales, %w, %w2, %y, %factors, %reject) : (i1, i1, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
