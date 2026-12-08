@@ -190,7 +190,9 @@ def fixture_cases(precise, continuation, gqa4_role):
 
 
 @lru_cache(maxsize=None)
-def reference(row, head, base, count, staged, precise=False, profile="base"):
+def reference(
+    row, head, base, count, staged, precise=False, profile="base", ordinary=False
+):
     p = base + row
     q = query_values(row, head, profile)
     if staged and not precise:
@@ -233,8 +235,8 @@ def reference(row, head, base, count, staged, precise=False, profile="base"):
         weights = [f32(math.exp(f32(s - m))) for s in scores]
         denominator = f32(math.fsum(weights))
         probabilities = [f32(w / denominator) for w in weights]
-        small = p < 256 and count <= 3
-        blas = p < 256 and count > 16
+        small = not ordinary and p < 256 and count <= 3
+        blas = not ordinary and p < 256 and count > 16
         result = []
         for d in range(columns):
             acc = 0.0
@@ -317,6 +319,10 @@ def emit(
     continuation=False,
     native_packet=False,
     gqa4_role=False,
+    donor_paired=False,
+    donor_direct_group=0,
+    donor_ordinary=False,
+    donor_padded_kv=False,
     precision_group=0,
     precision_groups=1,
 ):
@@ -339,16 +345,47 @@ def emit(
     out.add(
         "kernel.decl @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk(%C:index,%launch_kh:index,%prefix_limit:index) launch(%C:index,%KH:index,%prefix_limit:index,%capacity:index,%pool:index,%scale:f32,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
     )
+    if donor_direct_group:
+        out.add(
+            f"kernel.decl @llm.platform.attention.loomfun_flash2_h128_gqa{donor_direct_group}(%C:index,%KH:index) launch(%C:index,%capacity:index,%pool:index,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
+        )
     if continuation:
         out.add(
             "template.decl @loomify.llama.attend_rows(%layer:index,%phase:index,%rows:index,%co:offset,%cache_base:offset,%mo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
         )
+    if donor_ordinary:
+        out.add(
+            "template.decl @llm.decoder.attend_h128(%R:index,%QH:index,%KH:index,%layer:index,%layers:index,%capacity:index,%pool:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
+        )
+        out.add(
+            "kernel.decl @llm.decoder.attention_rows_h128(%R:index,%QH:index,%KH:index) launch(%KH:index,%layer:index,%layers:index,%capacity:index,%pool:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)"
+        )
     # Native3word packet has no trailing epoch fields; preserve its opaque word.
     control_words = 3 if native_packet else 9
-    ko, vo, co, mo = 64, 64 + CAPACITY * KH * H * 2, (0 if native_packet else 16), 16
-    cache_bytes = vo + CAPACITY * KH * H * 2 + 64
+    cache_width = KH * H + (64 if donor_padded_kv else 0)
+    ko, vo, co, mo = (
+        64,
+        64 + CAPACITY * cache_width * 2,
+        (0 if native_packet else 16),
+        16,
+    )
+    cache_bytes = vo + CAPACITY * cache_width * 2 + 64
     mapping = [3, 6, 1, 4, 7, 2, 5, 0]
     cases = fixture_cases(precise, continuation, gqa4_role)
+    if donor_paired:
+        # Independent declared-F16 oracle; baseline keeps its original policy.
+        cases = [
+            (C, 0, "channels"),
+            (C, 256, "base"),
+            (C, CAPACITY - C, "base"),
+            (17, 0, "base"),
+            (C + 1, 0, "base"),
+            (C, -1, "base"),
+            (C, CAPACITY - 8, "base"),
+            (C, 0, "query_residual"),
+        ]
+        if donor_direct_group:
+            cases = [(C, 0, "channels"), (C, 256, "base"), (C, 0, "query_residual")]
     cases = [
         case
         for case_index, case in enumerate(cases)
@@ -365,7 +402,7 @@ def emit(
                 ks = [0.0] * H
                 for d, x in zip(dims, key_values(t, head, profile)):
                     ks[d] = x
-                offset = (physical * KH + head) * H * 2
+                offset = (physical * cache_width + head * H) * 2
                 struct.pack_into(f"<{H}e", cache, ko + offset, *ks)
                 struct.pack_into(
                     f"<{H}e",
@@ -404,6 +441,13 @@ def emit(
                 if continuation
                 else (active > 16 and (precise or base >= 256))
             )
+            if donor_paired:
+                staged = (
+                    route == "candidate"
+                    and active == C
+                    and C % 16 == 0
+                    and not donor_padded_kv
+                )
             for r in range(active):
                 for head in range(QH):
                     v = reference(
@@ -414,15 +458,25 @@ def emit(
                         staged,
                         precise=precise,
                         profile=profile,
+                        ordinary=donor_ordinary,
                     )
-                    old = reference(r, head, base, count, False, profile=profile)
+                    old = reference(
+                        r,
+                        head,
+                        base,
+                        count,
+                        False,
+                        profile=profile,
+                        ordinary=donor_ordinary,
+                    )
                     start = (r * QH + head) * H
                     expected[start : start + H] = [v[d % len(v)] for d in range(H)]
                     legacy[start : start + H] = [old[d % len(old)] for d in range(H)]
-            assert all(
-                abs(a - b) <= 3e-6 + 1e-5 * abs(b) for a, b in zip(expected, legacy)
-            ), name
-            compare_legacy = route == "candidate" and staged
+            if not donor_paired:
+                assert all(
+                    abs(a - b) <= 3e-6 + 1e-5 * abs(b) for a, b in zip(expected, legacy)
+                ), name
+            compare_legacy = route == "candidate" and staged and not donor_paired
             gold_name = (
                 "baseline_" + case_name if route == "candidate" and not staged else name
             )
@@ -476,7 +530,7 @@ def emit(
             )
             if route == "baseline":
                 body += "\n  kernel.launch @llama32_attention_rows[%C](%zero,%ko,%zero,%co,%zero,%mo,%control,%map,%query,%cache,%output):[index](index,offset,index,offset,index,offset,buffer,buffer,buffer,buffer,buffer)"
-            else:
+            elif not donor_direct_group:
                 body += f"\n  %small,%bulk=func.call readonly @llm.attention.flash_prefill_counts(%C,%KH,%capacity,%minimum_active,%minimum_position,%co,%control):(index,index,index,index,index,offset,buffer) -> (index,index)\n  kernel.launch @llama32_attention_rows[%small](%zero,%ko,%zero,%co,%zero,%mo,%control,%map,%query,%cache,%output):[index](index,offset,index,offset,index,offset,buffer,buffer,buffer,buffer,buffer)\n  %scale=scalar.constant {SCALE}:f32\n  kernel.launch @llm.platform.attention.flash_prefill_h128_gqa3_bulk[%C,%bulk](%C,%KH,%capacity,%pool,%scale,%stride,%ko,%vo,%mo,%co,%origin,%origin,%control,%map,%query,%cache,%output):[index,index](index,index,index,index,f32,offset,offset,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"
             if precise and route == "candidate":
                 body = body.replace(
@@ -487,7 +541,9 @@ def emit(
                     ":[index,index](index,index,index,index,f32,offset",
                     ":[index,index,index](index,index,index,index,index,f32,offset",
                 )
-            if continuation and route == "candidate":
+            if donor_direct_group and route == "candidate":
+                body += f"\n  kernel.launch @llm.platform.attention.loomfun_flash2_h128_gqa{donor_direct_group}[%C,%KH](%C,%capacity,%pool,%stride,%ko,%vo,%mo,%co,%control,%map,%query,%cache,%output):[index,index](index,index,index,offset,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"
+            if continuation and route == "candidate" and not donor_direct_group:
                 # Exercise the production adapter, not copied selection glue.
                 body = "\n".join(
                     f"  %{k}=index.constant {v}:{typ}"
@@ -500,6 +556,26 @@ def emit(
                     ]
                 )
                 body += "\n  template.apply<@loomify.llama.attend_rows>(%zero,%zero,%C,%co,%ko,%mo,%control,%map,%query,%cache,%output):(index,index,index,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"
+            if donor_ordinary:
+                body = "\n".join(
+                    f"  %{k}=index.constant {v}:{typ}"
+                    for k, v, typ in [
+                        ("C", C, "index"),
+                        ("QH", QH, "index"),
+                        ("KH", KH, "index"),
+                        ("zero", 0, "index"),
+                        ("layers", 1, "index"),
+                        ("capacity", CAPACITY, "index"),
+                        ("co", co, "offset"),
+                        ("ko", ko, "offset"),
+                        ("mo", mo, "offset"),
+                    ]
+                )
+                body += f"\n  %scale=scalar.constant {SCALE}:f32"
+                if route == "baseline":
+                    body += "\n  kernel.launch @llm.decoder.attention_rows_h128[%C,%QH,%KH](%KH,%zero,%layers,%capacity,%capacity,%scale,%ko,%co,%mo,%control,%map,%query,%cache,%output):[index,index,index](index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"
+                else:
+                    body += "\n  template.apply<@llm.decoder.attend_h128>(%C,%QH,%KH,%zero,%layers,%capacity,%capacity,%scale,%ko,%co,%mo,%control,%map,%query,%cache,%output):(index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)"
             out.command(name + ".actual", args, body)
             out.scenario(
                 name,
@@ -955,6 +1031,28 @@ if __name__ == "__main__":
         )
         raise SystemExit(0)
     gqa4_role = "--gqa4-role" in sys.argv[1:-1]
+    donor_direct_group = int(
+        next(
+            (
+                arg.split("=", 1)[1]
+                for arg in sys.argv
+                if arg.startswith("--donor-direct-group=")
+            ),
+            "0",
+        )
+    )
+    assert donor_direct_group in (0, 4, 6)
+    donor_paired = (
+        "--donor-padded-kv" in sys.argv[1:-1]
+        or "--donor-paired" in sys.argv[1:-1]
+        or "--donor-ordinary" in sys.argv[1:-1]
+        or donor_direct_group != 0
+    )
+    if donor_paired:
+        assert C in (32, 48)
+        GQA = donor_direct_group or 2
+        KH = 2 if GQA == 6 else 8
+        QH = KH * GQA
     if gqa4_role:
         H = int(
             next(
@@ -970,10 +1068,15 @@ if __name__ == "__main__":
         load(files["fixtures.py"], "helpers"),
         load(files["real_weight_fixtures.py"], "raw"),
         sys.argv[-1],
-        precise="--precision" in sys.argv[1:-1] or "--continuation" in sys.argv[1:-1],
+        precise=("--precision" in sys.argv[1:-1] or "--continuation" in sys.argv[1:-1])
+        and not donor_paired,
         continuation="--continuation" in sys.argv[1:-1],
         native_packet="--native-packet" in sys.argv[1:-1],
         gqa4_role=gqa4_role,
+        donor_paired=donor_paired,
+        donor_direct_group=donor_direct_group,
+        donor_ordinary="--donor-ordinary" in sys.argv[1:-1],
+        donor_padded_kv="--donor-padded-kv" in sys.argv[1:-1],
         precision_group=int(
             next(
                 (

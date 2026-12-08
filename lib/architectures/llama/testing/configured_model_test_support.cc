@@ -282,43 +282,14 @@ void ConfiguredLlamaModelTest::InspectPrepared(
     ++layer;
   }
   EXPECT_EQ(layer, layers);
-  // Inspect native inlining of that prepared call sequence, not maintained
-  // source text: concrete parameter identities must follow each layer's ABI.
-  const bool use_export_materialization =
-      std::any_of(descriptor.globals.begin(), descriptor.globals.end(),
-                  [](const auto &binding) {
-                    return binding.role == "token_embedding" &&
-                           (binding.tensor.storage_type == 1 ||
-                            binding.tensor.storage_type == 8);
-                  });
+  // Inspect the production materializer, which specializes command routes
+  // before target compilation expands device-only callable bodies.
   loomc_module_t *raw = nullptr;
   ASSERT_TRUE(Ok(
       loomc_module_clone(module, workspace, loomc_allocator_system(), &raw)));
   std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> expanded(
       raw, loomc_module_release);
-  if (!use_export_materialization) {
-    loomc_pass_program_t *passes = nullptr;
-    result = nullptr;
-    ASSERT_TRUE(Ok(loomc_pass_program_create_from_pipeline_text(
-        context,
-        loomc_make_cstring_view(
-            "inline-callables,canonicalize,select-templates{rewrite=inline},canonicalize"),
-        nullptr, loomc_allocator_system(), &passes, &result)));
-    ASSERT_TRUE(result && loomc_result_succeeded(result))
-        << Diagnostics(result);
-    loomc_result_release(result);
-    std::unique_ptr<loomc_pass_program_t, decltype(&loomc_pass_program_release)>
-        owned_passes(passes, loomc_pass_program_release);
-    result = nullptr;
-    ASSERT_TRUE(
-        Ok(loomc_pass_program_run(passes, workspace, expanded.get(), nullptr,
-                                  loomc_allocator_system(), &result)));
-    ASSERT_TRUE(result && loomc_result_succeeded(result))
-        << Diagnostics(result);
-    loomc_result_release(result);
-  } else {
-    // Inspect the real export materialization. The legacy inspector expands
-    // the larger Q8 variants past the bytecode SSA reference limit.
+  {
     loomc_source_t *raw_source = nullptr;
     ASSERT_TRUE(Ok(loomc_module_serialize_text_to_source(
         module, nullptr, loomc_allocator_system(), &raw_source)));

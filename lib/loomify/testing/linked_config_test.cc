@@ -1366,6 +1366,12 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
         const auto text = Text(module.get());
         const bool gqa2 = selected && heads.first == 2 * heads.second;
         const bool gqa2_prefill = gqa2 && rows >= 17;
+        const bool gqa2_donor = gqa2_prefill && rows % 16 == 0;
+        EXPECT_EQ(
+            text.find(
+                "kernel.launch @llm.platform.attention.loomfun_flash2_h128_gqa2[") !=
+                std::string::npos,
+            gqa2_donor);
         const bool gqa1_prefill = selected && rows >= 17 &&
                                   heads.first == heads.second &&
                                   heads.second <= 64;
@@ -1422,11 +1428,12 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
              (pos = text.find("kernel.launch @", pos)) != std::string::npos;
              ++pos)
           ++count;
-        EXPECT_EQ(count, context_split ? 3u
-                                       : (native_singleton || gqa1_prefill ||
-                                                  gqa2_prefill || gqa4_prefill
-                                              ? 2u
-                                              : 1u));
+        EXPECT_EQ(count, context_split || gqa2_donor
+                             ? 3u
+                             : (native_singleton || gqa1_prefill ||
+                                        gqa2_prefill || gqa4_prefill
+                                    ? 2u
+                                    : 1u));
       }
 }
 TEST_P(LinkedConfigTest,

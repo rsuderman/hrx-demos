@@ -92,6 +92,25 @@ protected:
            n + " : index\n" + body + "command.return\n}\n";
   }
 };
+TEST_F(PrefillAuditTest, InspectionLeavesProgramUnchanged) {
+  Parse(Kernel() + Root(Launch()));
+  auto text = [&]() {
+    loomc_source_t *raw = nullptr;
+    EXPECT_TRUE(Ok(loomc_module_print_text_to_source(
+        module.get(), nullptr, loomc_allocator_system(), &raw)));
+    Owner<loomc_source_t, loomc_source_release> source(raw,
+                                                       loomc_source_release);
+    const auto bytes = loomc_source_contents(source.get());
+    return std::string(reinterpret_cast<const char *>(bytes.data),
+                       bytes.data_length);
+  };
+  const auto before = text();
+  const auto first = Run();
+  const auto second = Run();
+  EXPECT_EQ(PrefillAuditJson(first), PrefillAuditJson(second));
+  EXPECT_EQ(text(), before);
+}
+
 TEST_F(PrefillAuditTest, ReportsWidePotentialAndBoundedJsonWithoutMutation) {
   Parse(Kernel() + Root(Launch()));
   auto r = Run();

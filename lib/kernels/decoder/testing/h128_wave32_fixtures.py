@@ -3,12 +3,13 @@
 # SPDX-License-Identifier: MIT
 """Prepared attention: existing independent F64 recipes, not a GPU differential."""
 
+from functools import lru_cache
 import math
 from pathlib import Path
 import struct
 import sys
 from attention_reference import history_key, history_value
-from reference import f32
+from reference import f32, half
 
 COLUMNS = (0, 1, 31, 32, 63, 64, 95, 127)
 SCALE = f32(1 / math.sqrt(128))
@@ -164,6 +165,64 @@ def oracle(rows, context, base, count, kh, kind="", gqa=2, width=128, window=0):
                 )
             means.append(memo[key])
     return means, mask
+
+
+@lru_cache(maxsize=None)
+def donor_scores(kind, head, row_mod, context):
+    """Independent F16-Q contraction anchor for the newly selected donor."""
+    if kind == "g2_residual":
+        base = f32(1 + (head + 1) / 64)
+        q0 = half(f32(base + (head % 2 + 1) * 2**-14 + 2**-22))
+        score = f32(f32((q0 - half(base)) * 32768) * SCALE)
+        return (score,) + (0.0,) * (context - 1)
+    dense = kind == "g2_dense"
+    q = [
+        half(x)
+        for x in (
+            dense_coefficients(head, row_mod) if dense else coefficients(head, row_mod)
+        )
+    ]
+    columns = range(128) if dense else COLUMNS
+    return tuple(
+        f32(
+            f32(math.fsum(a * history_key(t, head // 2, c) for a, c in zip(q, columns)))
+            * SCALE
+        )
+        for t in range(context)
+    )
+
+
+def donor_values(rows, context, base, kh, kind):
+    """F32 online softmax, unnormalized F16 PV weights, seven V classes.
+
+    The strict paired arm retains the F64 oracle. Only the selected full-packet
+    donor uses this declared arithmetic policy; guard assertions are shared.
+    """
+    result = []
+    for row in range(rows):
+        for head in range(2 * kh):
+            scores = donor_scores(kind, head, row % 5, context)[: base + row + 1]
+            maximum, denominator, numerator = -3e38, 0.0, [0.0] * 7
+            for first in range(0, len(scores), 32):
+                block = scores[first : first + 32]
+                new_max = max(maximum, *block)
+                alpha = f32(math.exp(f32(maximum - new_max)))
+                weights = [f32(math.exp(f32(x - new_max))) for x in block]
+                denominator = f32(f32(denominator * alpha) + f32(math.fsum(weights)))
+                for lane in range(7):
+                    acc = f32(numerator[lane] * alpha)
+                    for j, weight in enumerate(weights):
+                        t = first + j
+                        value = (
+                            (1.0 if t == 0 else 0.0) + lane / 32
+                            if kind == "g2_residual"
+                            else history_value(t, head // 2, lane)
+                        )
+                        acc = f32(acc + half(weight) * value)
+                    numerator[lane] = acc
+                maximum = new_max
+            result.extend(f32(x * f32(1 / denominator)) for x in numerator)
+    return result
 
 
 def legacy_native_f32_residual(rows, base, kh, gqa):
@@ -1104,6 +1163,45 @@ kernel.def @{name}.advance() {{
                 f"  %next = index.constant 64 : index\n  %reset = index.constant 0 : index\n  %yes = scalar.constant 1 : i32\n  %no = scalar.constant 0 : i32\n  func.call @{name}.step(%next,%yes,%epoch,%cache) : (index,i32,buffer,buffer)\n  func.call @{name}.step(%reset,%no,%epoch,%cache) : (index,i32,buffer,buffer)\n"
             )
         o.append("  func.return\n}\n")
+        donor_selected = (
+            gqa2_region
+            and active == R
+            and 0 <= base <= C - R
+            and 32 <= R <= 512
+            and R % 16 == 0
+            and C <= P <= 1048576
+            and P % 64 == 0
+            and 1 <= kh <= 64
+            and not state
+        )
+        if donor_selected:
+            donor = donor_values(R, C, base, kh, tag)
+            donor_hex = b"".join(struct.pack("<f", v) for v in donor).hex()
+            expected = "".join(o[expected_start:])
+            expected = (
+                expected.replace(f"@{name}.expected", f"@{name}.donor_expected")
+                .replace(f"@{name}.means", f"@{name}.donor_values")
+                .replace(f"view<{len(means)}xf32>", f"view<{len(donor)}xf32>")
+            )
+            expected = (
+                expected.replace(
+                    f"    %mean = view.load %means[%rh] : view<{len(donor)}xf32> -> f32\n",
+                    "",
+                )
+                .replace(
+                    "    %lm = index.rem %lane,%seven : index\n",
+                    "    %lm = index.rem %lane,%seven : index\n"
+                    "    %class_at = index.madd %rh,%seven,%lm : index\n"
+                    f"    %mean = view.load %means[%class_at] : view<{len(donor)}xf32> -> f32\n",
+                )
+                .replace("    %result = scalar.addf %mean,%lp : f32\n", "")
+                .replace(
+                    "    %value = scf.select %live,%result,%zf : f32\n",
+                    "    %value = scf.select %live,%mean,%zf : f32\n",
+                )
+            )
+            o.append(f'global.rodata.def @{name}.donor_values = bytes("{donor_hex}")\n')
+            o.append(expected)
         # This one legacy baseline preserves scan_f32 policy conformance.
         # Its original F64 failure is retained; selected still uses that exact
         # F64 function/table and the unchanged 1e-5/0 accuracy assertion.
@@ -1157,6 +1255,8 @@ kernel.def @{name}.advance() {{
                 if tag == "g4_maxheads_residual" and arm == "baseline"
                 else f"{name}.expected"
             )
+            if donor_selected and arm == "selected":
+                expected_name = f"{name}.donor_expected"
             o.append(f"""check.scenario @{name}.{arm}.case {{
   check.trial[1](%trial:index,%entropy:check.entropy) {{
     %eowner = check.generate.fill value(-77) : tensor<12xi32>

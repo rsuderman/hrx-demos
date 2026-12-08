@@ -3,6 +3,8 @@
 #include "lib/loom/native_linking.h"
 #include "loomc/link.h"
 #include "loomc/link_index.h"
+#include "loomc/interop.h"
+#include "loom/link/symbol_policy.h"
 #include "loomc/module_config.h"
 #include <set>
 #include "iree/base/internal/json.h"
@@ -132,35 +134,37 @@ bool RequireRootDefinitions(loomc_context_t *context,
                             const loomc_module_t *module,
                             const std::vector<const char *> &roots,
                             std::string *error, bool *internal_error) {
-  // Native LINK permits declaration-only global roots in relocatable modules.
-  // This constructor promises concrete requested outputs, including data roots.
-  loomc_link_index_builder_t *raw_builder = nullptr;
-  if (!Status(loomc_link_index_builder_allocate(
-                  context, nullptr, loomc_allocator_system(), &raw_builder),
-              error, internal_error))
+  if (!context || !module) {
+    if (internal_error)
+      *internal_error = true;
+    if (error)
+      *error = "native root validation requires context and module";
     return false;
-  Owner<loomc_link_index_builder_t, loomc_link_index_builder_free> builder(
-      raw_builder, loomc_link_index_builder_free);
-  if (!Status(loomc_link_index_builder_add_module(builder.get(), module,
-                                                  nullptr, nullptr),
-              error, internal_error))
-    return false;
-  loomc_link_index_t *raw_index = nullptr;
+  }
+  // Borrow verified IR rather than cloning the complete materialized program
+  // into a link index merely to inspect its requested definitions.
+  loomc_module_interop_view_t view{};
   loomc_result_t *raw_result = nullptr;
-  auto status =
-      loomc_link_index_builder_finish(builder.get(), &raw_index, &raw_result);
-  Owner<loomc_link_index_t, loomc_link_index_release> index(
-      raw_index, loomc_link_index_release);
+  auto status = loomc_module_get_interop_view(
+      const_cast<loomc_module_t *>(module), loomc_allocator_system(), &view,
+      &raw_result);
   Owner<loomc_result_t, loomc_result_release> result(raw_result,
                                                      loomc_result_release);
   if (!Status(status, error, internal_error) || !Result(result.get(), error))
     return false;
   for (const char *root : roots) {
-    loomc_link_index_symbol_t symbol{};
-    if (!loomc_link_index_lookup_global(
-            index.get(), loomc_make_cstring_view(root), &symbol) ||
-        !(symbol.flags & LOOMC_LINK_SYMBOL_FLAG_CONCRETE_DEFINITION) ||
-        (symbol.flags & LOOMC_LINK_SYMBOL_FLAG_DECLARATION)) {
+    const auto name =
+        loom_module_lookup_string(view.module, iree_make_cstring_view(root));
+    const auto id = name == LOOM_STRING_ID_INVALID
+                        ? LOOM_SYMBOL_ID_INVALID
+                        : loom_module_find_symbol(view.module, name);
+    const auto *symbol = id == LOOM_SYMBOL_ID_INVALID
+                             ? nullptr
+                             : &view.module->symbols.entries[id];
+    // Use the same identity and declaration policies as native LINK, including
+    // command/data roots and exclusion of module-internal helper definitions.
+    if (!symbol || !loom_link_symbol_has_global_identity(view.module, symbol) ||
+        !loom_link_symbol_is_concrete_definition(symbol)) {
       if (error)
         *error =
             std::string("native LINK root has no concrete definition: ") + root;
@@ -169,6 +173,7 @@ bool RequireRootDefinitions(loomc_context_t *context,
   }
   return true;
 }
+
 namespace {
 using Module = Owner<loomc_module_t, loomc_module_release>;
 

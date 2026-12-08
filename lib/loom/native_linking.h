@@ -63,7 +63,8 @@ bool LinkAdditionalSource(loomc_context_t *, loomc_workspace_t *,
                           std::string *error, bool *internal_error);
 
 // Requires each requested global root to have a concrete definition rather
-// than only a declaration. Does not mutate or take ownership of the module.
+// than only a declaration. Does not rewrite or take ownership of the module;
+// requires exclusive access while the native verifier populates its caches.
 bool RequireRootDefinitions(loomc_context_t *, const loomc_module_t *,
                             const std::vector<const char *> &roots,
                             std::string *error, bool *internal_error = nullptr);

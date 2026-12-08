@@ -39,6 +39,8 @@ struct PrefillAuditReport {
 // An empty root list discovers public commands. Only verified ordinary execute
 // wrappers or the ordinary embedding ABI establish logical capacity; custom
 // roots without a supported capacity proof remain uninspected.
+// Requires exclusive module access while verification caches are populated;
+// the audit borrows verified IR without cloning or rewriting the program.
 bool AuditPrefill(const loomc_module_t *module,
                   const std::vector<PrefillAuditRoot> &roots,
                   const PrefillAuditPolicy &policy, PrefillAuditReport *report,

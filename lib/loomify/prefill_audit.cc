@@ -3,7 +3,6 @@
 #include "lib/loomify/prefill_audit.h"
 #include "loomc/interop.h"
 #include "loomc/result.h"
-#include "loomc/workspace.h"
 #include "loom/ops/command/ops.h"
 #include "loom/ops/func/ops.h"
 #include "loom/ops/index/ops.h"
@@ -618,34 +617,11 @@ bool AuditPrefill(const loomc_module_t *module,
   }
   loomc_module_interop_view_t view{};
   loomc_result_t *result = nullptr;
-  // The pinned interop accessor caches verification and requires mutable
-  // ownership. Inspect a private clone to honor this API's const contract.
-  loomc_workspace_t *workspace_raw = nullptr;
+  // The read-only projection may populate verification caches, but does not
+  // rewrite IR. The caller retains exclusive ownership during this check.
   auto status =
-      loomc_workspace_create(nullptr, loomc_allocator_system(), &workspace_raw);
-  std::unique_ptr<loomc_workspace_t, decltype(&loomc_workspace_release)>
-      workspace(workspace_raw, loomc_workspace_release);
-  if (!loomc_status_is_ok(status)) {
-    auto text = loomc_status_message(status);
-    error->assign(text.data, text.size);
-    loomc_status_free(status);
-    return false;
-  }
-  loomc_status_free(status);
-  loomc_module_t *copy_raw = nullptr;
-  status = loomc_module_clone(module, workspace.get(), loomc_allocator_system(),
-                              &copy_raw);
-  std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> copy(
-      copy_raw, loomc_module_release);
-  if (!loomc_status_is_ok(status)) {
-    auto text = loomc_status_message(status);
-    error->assign(text.data, text.size);
-    loomc_status_free(status);
-    return false;
-  }
-  loomc_status_free(status);
-  status = loomc_module_get_interop_view(copy.get(), loomc_allocator_system(),
-                                         &view, &result);
+      loomc_module_get_interop_view(const_cast<loomc_module_t *>(module),
+                                    loomc_allocator_system(), &view, &result);
   const bool ok = loomc_status_is_ok(status);
   if (!ok) {
     auto text = loomc_status_message(status);

@@ -150,8 +150,10 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
     %gqa4_math = scalar.andi %scale_fit, %gqa4_heads : i1
     %gqa4_contract = scalar.andi %gqa4_packet, %gqa4_math : i1
     %gqa4_donor_shape = scalar.andi %gqa4_contract, %qwen3_enabled : i1
-    %donor_shape = scalar.ori %gqa6_donor_shape, %gqa4_donor_shape : i1
-    %native_rows, %bulk_kh, %donor_grid = func.call readonly @llm.attention.flash_prefill_donor_counts(%rows, %kh, %capacity, %minimum_active, %zero, %control_origin, %epoch, %donor_shape, %no) : (index, index, index, index, index, offset, buffer, i1, i1) -> (index, index, index)
+    %incumbent_donor_shape = scalar.ori %gqa6_donor_shape, %gqa4_donor_shape : i1
+    %paired_donor_shape = func.call pure @llm.attention.flash2_paired_geometry(%rows, %qh, %kh, %h, %capacity, %pool, %scale, %stride) : (index, index, index, index, index, index, f32, offset) -> (i1)
+    %donor_shape = scalar.ori %incumbent_donor_shape, %paired_donor_shape : i1
+    %native_rows, %bulk_kh, %donor_grid = func.call readonly @llm.attention.flash_prefill_donor_counts(%rows, %kh, %capacity, %minimum_active, %zero, %control_origin, %epoch, %donor_shape, %paired_donor_shape) : (index, index, index, index, index, offset, buffer, i1, i1) -> (index, index, index)
     %plane = func.call pure @llm.attention.descriptor_cache_plane_bytes(%capacity, %pool, %stride) : (index, index, offset) -> (offset)
     %ko, %vo = func.call pure @llm.attention.kv_plane_origins(%layer, %plane, %cache_base) : (index, offset, offset) -> (offset, offset)
     %origin = index.constant 0 : offset
@@ -170,6 +172,9 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
         // Literal leaves share the numerical body and retain their real group grids.
         scf.if %gqa2 {
           kernel.launch @llm.platform.attention.flash_prefill_h128_gqa2_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+          scf.if %paired_donor_shape {
+            kernel.launch @llm.platform.attention.loomfun_flash2_h128_gqa2[%rows, %donor_grid](%rows, %kh, %capacity, %pool, %stride, %ko, %vo, %map_origin, %control_origin, %epoch, %map, %query, %cache, %output) : [index, index](index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+          }
         } else {
           scf.if %gqa4 {
             kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk[%rows, %bulk_kh, %zero](%rows, %kh, %zero, %capacity, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %epoch, %map, %query, %cache, %output) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
@@ -240,3 +245,7 @@ kernel.decl @llm.platform.attention.loomfun_flash2_h128_gqa4(%tokens: index, %he
 kernel.decl @llm.platform.attention.loomfun_flash2_h128_gqa6(%tokens: index, %heads: index) launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer)
 
 func.decl readonly @llm.attention.flash_prefill_donor_counts(%C: index, %KH: index, %capacity: index, %minimum_active: index, %minimum_position: index, %co: offset, %control: buffer, %direct_shape: i1, %allow_continuation: i1) -> (index, index, index)
+
+func.decl pure @llm.attention.flash2_paired_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %scale: f32, %stride: offset) -> (i1)
+
+kernel.decl @llm.platform.attention.loomfun_flash2_h128_gqa2(%tokens: index, %heads: index) launch(%tokens_arg: index, %KH: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer)

@@ -18,6 +18,8 @@ func.def public inline @llm.attention.flash_prefill_position(%row: index, %rows:
 
 func.decl @qwen38_kv_position(%logical: index, %map: buffer, %origin: offset, %position: index, %physical: index) -> (index)
 
+func.decl pure @llm.attention.descriptor_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %stride: offset, %window: index, %gate: i1, %sink: i1) -> (i1)
+
 // One lane owns a query column; exchange its even/odd16-key probabilities.
 func.def inline @llm.platform.attention.flash_probability_fragments(%prob: vector<8xf32>, %hi: i1, %low_component: i1, %factor: f32) -> (vector<16xf16>, vector<16xf16>) {
   %exchange = scalar.constant 16 : i32
@@ -1188,11 +1190,13 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 // Flash2 schedules from loom-fun, adapted to the shared paged KV layout.
 // Llama-3.1-8B: 3700c5a5b528f61475d123e09176db2db6755ee8, program/llm.loom.
 // Qwen2.5-1.5B: db22f779bd2eb1dcc5aacceb2ef91e6919ad2fe3, program/llm.loom.
+// HyperCLOVAX-1.5B: c408c5b27093c60eac08762010c669257197a9cb, gen/flash2.loom.
+// The paired-head specialization preserves its two query tiles per workgroup.
 amdgpu.target<gfx1151> @llm.platform.attention.flash2.wave32 {subgroup_size = 32}
 
-template.decl @llm.platform.attention.flash2_h128_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %masked_staging: i1)
+template.decl @llm.platform.attention.flash2_h128_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %query_tiles: index, %masked_staging: i1)
 
-template.def<@llm.platform.attention.flash2_h128_body> @llm_platform_attention_flash2_h128_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %masked_staging: i1) {
+template.def<@llm.platform.attention.flash2_h128_body> @llm_platform_attention_flash2_h128_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %query_tiles: index, %masked_staging: i1) {
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 16, 8192), multiple_of(%tokens_arg, 16)] : index
   %context = index.assume %context_arg [range(%context_arg, 16, 262144)] : index
   %pool = index.assume %pool_arg [range(%pool_arg, 16, 1048576)] : index
@@ -1236,26 +1240,48 @@ template.def<@llm.platform.attention.flash2_h128_body> @llm_platform_attention_f
   %kb1_row = index.constant 16 : index
   %kbo1 = scalar.constant 16 : i32
   %tile_count = index.div %tokens, %c16 : index
-  %tile_id = kernel.workgroup.id<x> : index
-  %tile = index.assume %tile_id [lt(%tile_id, %tile_count)] : index
+  %tile_last = index.sub %tile_count, %c1 : index
+  %group_id = kernel.workgroup.id<x> : index
+  %tile0_value = index.mul %group_id, %query_tiles : index
+  %tile0 = index.assume %tile0_value [lt(%tile0_value, %tile_count)] : index
+  %query_tiles_less = index.sub %query_tiles, %c1 : index
+  %last_candidate = index.add %tile0, %query_tiles_less : index
+  %last_tile = index.min %last_candidate, %tile_last : index
   %kv_id = kernel.workgroup.id<y> : index
   %query_heads = index.mul %kv_heads, %group : index
   %kv = index.assume %kv_id [lt(%kv_id, %kv_heads)] : index
-  %first_token = index.mul %tile, %c16 : index
-  %uniform, %pos0 = func.call @llm.attention.flash_prefill_position(%first_token, %tokens, %context, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
+  %group_first = index.mul %tile0, %c16 : index
+  // Native descriptors describe one contiguous request. Both live donor tiles
+  // share its K/V interval, so stage their union once as in the donor shared arm.
+  %uniform, %group_position = func.call @llm.attention.flash_prefill_position(%group_first, %tokens, %context, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
   scf.if %uniform {
     %workitem_id = kernel.workitem.id<x> : index
     %subgroup_size = index.constant 32 : index
-    %workgroup_lanes = index.mul %group, %subgroup_size : index
+    %workgroup_waves = index.mul %group, %query_tiles : index
+    %workgroup_lanes = index.mul %workgroup_waves, %subgroup_size : index
     %workitem = index.assume %workitem_id [lt(%workitem_id, %workgroup_lanes)] : index
     %wave_id = kernel.subgroup.id : index
-    %wave = index.assume %wave_id [lt(%wave_id, %group)] : index
+    %wave = index.assume %wave_id [lt(%wave_id, %workgroup_waves)] : index
+    %sub = index.div %wave, %group : index
+    %head_in_group = index.rem %wave, %group : index
+    %my_tile = index.add %tile0, %sub : index
+    %mine = index.cmp ult, %my_tile, %tile_count : index
+    // An odd final tile keeps all waves at the barriers. Its inactive peer
+    // loads the clamped valid tile and never stores an output.
+    %bounded_tile = index.min %my_tile, %tile_last : index
+    %first_token = index.mul %bounded_tile, %c16 : index
+    %relative_tile = index.sub %bounded_tile, %tile0 : index
+    %relative_position = index.mul %relative_tile, %c16 : index
+    %pos0 = index.add %group_position, %relative_position : index
     %lane_id = kernel.subgroup.lane.id : index
     %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
     %lane_col = index.rem %lane, %c16 : index
     %lane_half = index.div %lane, %c16 : index
     %hi_half = index.cmp ne, %lane_half, %c0 : index
-    %pos_last = index.add %pos0, %c15 : index
+    %last_relative_tile = index.sub %last_tile, %tile0 : index
+    %last_relative_position = index.mul %last_relative_tile, %c16 : index
+    %last_position = index.add %group_position, %last_relative_position : index
+    %pos_last = index.add %last_position, %c15 : index
     %is_sliding = scalar.constant false : i1
     %key_low = index.constant 0 : index
     %key_span = index.sub %pos_last, %key_low : index
@@ -1265,7 +1291,7 @@ template.def<@llm.platform.attention.flash2_h128_body> @llm_platform_attention_f
     %ckt = index.constant 32 : index
     %key_tiles_round = index.add %key_count, %ckt_less : index
     %key_tiles = index.div %key_tiles_round, %ckt : index
-    %head_value = index.madd %kv, %group, %wave : index
+    %head_value = index.madd %kv, %group, %head_in_group : index
     %head = index.assume %head_value [lt(%head_value, %query_heads)] : index
 
     // K [32 keys x 128 dims] and V^T [128 dims x 32 keys] tiles (F16, padded rows).
@@ -1552,44 +1578,46 @@ template.def<@llm.platform.attention.flash2_h128_body> @llm_platform_attention_f
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
       scf.yield %m_new, %l_new, %on0, %on1, %on2, %on3, %on4, %on5, %on6, %on7 : f32, f32, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
     }
-    // O^T / l (lane-uniform), gate, and store through a transposed strided view:
-    // element (dim row, token column) -> out[first_token + col, head*128 + row].
-    %one_f = scalar.constant 1.0 : f32
-    %inv_l = scalar.divf %one_f, %l_final : f32
-    %inv_v = vector.splat %inv_l : vector<8xf32>
-    %head_width = index.constant 128 : index
-    %output_stride = index.mul %query_heads, %head_width : index
-    %out_layout = encoding.layout.strided [%c1, %output_stride] : encoding<layout>
-    %out_first_a = index.mul %first_token, %output_stride : index
-    %head_col = index.mul %head, %head_width : index
-    %out_first = index.add %out_first_a, %head_col : index
-    %four = index.constant 4 : offset
-    %out_offset = index.scale %out_first, %four : index, offset -> offset
-    %out_view = buffer.view %out[%out_offset] : buffer -> view<128x16xf32, %out_layout>
-    %ou0 = vector.mulf %o0, %inv_v : vector<8xf32>
-    %of0 = vector.addf %ou0, %zero_v8 : vector<8xf32>
-    vector.fragment.store<result> %of0, %out_view[%d0r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
-    %ou1 = vector.mulf %o1, %inv_v : vector<8xf32>
-    %of1 = vector.addf %ou1, %zero_v8 : vector<8xf32>
-    vector.fragment.store<result> %of1, %out_view[%d16r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
-    %ou2 = vector.mulf %o2, %inv_v : vector<8xf32>
-    %of2 = vector.addf %ou2, %zero_v8 : vector<8xf32>
-    vector.fragment.store<result> %of2, %out_view[%d32r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
-    %ou3 = vector.mulf %o3, %inv_v : vector<8xf32>
-    %of3 = vector.addf %ou3, %zero_v8 : vector<8xf32>
-    vector.fragment.store<result> %of3, %out_view[%d48r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
-    %ou4 = vector.mulf %o4, %inv_v : vector<8xf32>
-    %of4 = vector.addf %ou4, %zero_v8 : vector<8xf32>
-    vector.fragment.store<result> %of4, %out_view[%d64r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
-    %ou5 = vector.mulf %o5, %inv_v : vector<8xf32>
-    %of5 = vector.addf %ou5, %zero_v8 : vector<8xf32>
-    vector.fragment.store<result> %of5, %out_view[%d80r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
-    %ou6 = vector.mulf %o6, %inv_v : vector<8xf32>
-    %of6 = vector.addf %ou6, %zero_v8 : vector<8xf32>
-    vector.fragment.store<result> %of6, %out_view[%d96r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
-    %ou7 = vector.mulf %o7, %inv_v : vector<8xf32>
-    %of7 = vector.addf %ou7, %zero_v8 : vector<8xf32>
-    vector.fragment.store<result> %of7, %out_view[%d112r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+    scf.if %mine {
+      // O^T / l (lane-uniform), gate, and store through a transposed strided view:
+      // element (dim row, token column) -> out[first_token + col, head*128 + row].
+      %one_f = scalar.constant 1.0 : f32
+      %inv_l = scalar.divf %one_f, %l_final : f32
+      %inv_v = vector.splat %inv_l : vector<8xf32>
+      %head_width = index.constant 128 : index
+      %output_stride = index.mul %query_heads, %head_width : index
+      %out_layout = encoding.layout.strided [%c1, %output_stride] : encoding<layout>
+      %out_first_a = index.mul %first_token, %output_stride : index
+      %head_col = index.mul %head, %head_width : index
+      %out_first = index.add %out_first_a, %head_col : index
+      %four = index.constant 4 : offset
+      %out_offset = index.scale %out_first, %four : index, offset -> offset
+      %out_view = buffer.view %out[%out_offset] : buffer -> view<128x16xf32, %out_layout>
+      %ou0 = vector.mulf %o0, %inv_v : vector<8xf32>
+      %of0 = vector.addf %ou0, %zero_v8 : vector<8xf32>
+      vector.fragment.store<result> %of0, %out_view[%d0r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+      %ou1 = vector.mulf %o1, %inv_v : vector<8xf32>
+      %of1 = vector.addf %ou1, %zero_v8 : vector<8xf32>
+      vector.fragment.store<result> %of1, %out_view[%d16r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+      %ou2 = vector.mulf %o2, %inv_v : vector<8xf32>
+      %of2 = vector.addf %ou2, %zero_v8 : vector<8xf32>
+      vector.fragment.store<result> %of2, %out_view[%d32r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+      %ou3 = vector.mulf %o3, %inv_v : vector<8xf32>
+      %of3 = vector.addf %ou3, %zero_v8 : vector<8xf32>
+      vector.fragment.store<result> %of3, %out_view[%d48r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+      %ou4 = vector.mulf %o4, %inv_v : vector<8xf32>
+      %of4 = vector.addf %ou4, %zero_v8 : vector<8xf32>
+      vector.fragment.store<result> %of4, %out_view[%d64r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+      %ou5 = vector.mulf %o5, %inv_v : vector<8xf32>
+      %of5 = vector.addf %ou5, %zero_v8 : vector<8xf32>
+      vector.fragment.store<result> %of5, %out_view[%d80r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+      %ou6 = vector.mulf %o6, %inv_v : vector<8xf32>
+      %of6 = vector.addf %ou6, %zero_v8 : vector<8xf32>
+      vector.fragment.store<result> %of6, %out_view[%d96r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+      %ou7 = vector.mulf %o7, %inv_v : vector<8xf32>
+      %of7 = vector.addf %ou7, %zero_v8 : vector<8xf32>
+      vector.fragment.store<result> %of7, %out_view[%d112r, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+    }
   }
   template.return
 }
@@ -1605,8 +1633,9 @@ kernel.def target(@llm.platform.attention.flash2.wave32) @llm.platform.attention
 } launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer) {
   %kv_heads = index.constant 8 : index
   %group = index.constant 4 : index
+  %query_tiles = index.constant 1 : index
   %masked_staging = scalar.constant false : i1
-  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %masked_staging) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, i1)
+  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1)
   kernel.return
 }
 
@@ -1621,9 +1650,69 @@ kernel.def target(@llm.platform.attention.flash2.wave32) @llm.platform.attention
 } launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer) {
   %kv_heads = index.constant 2 : index
   %group = index.constant 6 : index
+  %query_tiles = index.constant 1 : index
   %masked_staging = scalar.constant true : i1
-  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %masked_staging) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, i1)
+  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1)
   kernel.return
+}
+
+// Published HyperCLOVAX G2/H128 schedule: two16-query tiles share one32-key
+// staging tile across four waves. Head count and cache origins remain operands.
+kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.loomfun_flash2_h128_gqa2(%tokens: index, %heads: index) {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %tile = index.constant 16 : index
+  %threads = index.constant 128 : index
+  %tiles = index.div %tokens, %tile : index
+  %rounded = index.add %tiles, %one : index
+  %groups = index.div %rounded, %two : index
+  kernel.launch.config workgroups(%groups, %heads, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %KH: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer) {
+  %kv_heads = index.assume %KH [range(%KH, 1, 64)] : index
+  %group = index.constant 2 : index
+  %query_tiles = index.constant 2 : index
+  %masked_staging = scalar.constant false : i1
+  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1)
+  kernel.return
+}
+
+func.def public pure inline @llm.attention.flash2_paired_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %scale: f32, %stride: offset) -> (i1) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %tile = index.constant 16 : index
+  %width = index.constant 128 : index
+  %max_kh = index.constant 64 : index
+  %max_rows = index.constant 512 : index
+  %max_pool = index.constant 1048576 : index
+  %expected_scale = scalar.constant 0.088388347648318447 : f32
+  %no = scalar.constant false : i1
+  %descriptor = func.call pure @llm.attention.descriptor_geometry(%rows, %qh, %kh, %h, %capacity, %pool, %stride, %zero, %no, %no) : (index, index, index, index, index, index, offset, index, i1, i1) -> (i1)
+  %remainder = index.rem %rows, %tile : index
+  %aligned = index.cmp eq, %remainder, %zero : index
+  %rows_min = index.cmp uge, %rows, %tile : index
+  %rows_max = index.cmp ule, %rows, %max_rows : index
+  %row_bounds = scalar.andi %rows_min, %rows_max : i1
+  %tiles_ok = scalar.andi %row_bounds, %aligned : i1
+  %kh_min = index.cmp uge, %kh, %one : index
+  %kh_max = index.cmp ule, %kh, %max_kh : index
+  %kh_ok = scalar.andi %kh_min, %kh_max : i1
+  %twice_kh = index.mul %kh, %two : index
+  %paired = index.cmp eq, %qh, %twice_kh : index
+  %h_ok = index.cmp eq, %h, %width : index
+  %heads0 = scalar.andi %kh_ok, %paired : i1
+  %heads = scalar.andi %heads0, %h_ok : i1
+  %resident = index.cmp uge, %pool, %capacity : index
+  %capacity_ok = index.cmp uge, %capacity, %rows : index
+  %pool_bound = index.cmp ule, %pool, %max_pool : index
+  %resident_ok = scalar.andi %resident, %capacity_ok : i1
+  %pool_ok = scalar.andi %resident_ok, %pool_bound : i1
+  %scale_ok = scalar.cmpf oeq, %scale, %expected_scale : f32
+  %a = scalar.andi %descriptor, %tiles_ok : i1
+  %b = scalar.andi %heads, %pool_ok : i1
+  %c = scalar.andi %a, %b : i1
+  %eligible = scalar.andi %c, %scale_ok : i1
+  func.return %eligible : i1
 }
 
 func.def readonly inline @llm.attention.flash_prefill_donor_counts(%C: index, %KH: index, %capacity: index, %minimum_active: index, %minimum_position: index, %co: offset, %control: buffer, %direct_shape: i1, %allow_continuation: i1) -> (index, index, index) {
