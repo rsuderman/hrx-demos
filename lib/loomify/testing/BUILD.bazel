@@ -814,3 +814,5 @@ iree_cc_library(
         "@googletest//:gtest",
     ],
 )
+
+exports_files(["schedule_router_test.cc"])

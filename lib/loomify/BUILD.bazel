@@ -406,6 +406,7 @@ iree_cc_library(
         ":architecture_types",
         ":configuration",
         ":native_linking",
+        ":schedule_router",
         "//lib/serving:library_resources",
         "//tools/model:model_descriptor",
         "//tools/model:text_metadata",
@@ -448,6 +449,30 @@ cc_test(
     ],
 )
 
+iree_cc_library(
+    name = "schedule_router",
+    srcs = ["schedule_router.cc"],
+    hdrs = ["schedule_router.h"],
+    cxxopts = _CXXOPTS,
+    deps = [
+        "//lib/serving:library_resources",
+        "//tools/model:model_descriptor",
+    ],
+)
+
+cc_test(
+    name = "schedule_router_test",
+    size = "small",
+    srcs = ["//lib/loomify/testing:schedule_router_test.cc"],
+    copts = _CXXOPTS,
+    deps = [
+        ":schedule_router",
+        "//lib/serving:library_resources",
+        "//tools/model:model_descriptor",
+        "@googletest//:gtest_main",
+    ],
+)
+
 # Private operation shared only by the module/package implementation and retained
 # native numerical fixtures. gguf_model_builder.h remains the supported API.
 iree_cc_library(
@@ -474,6 +499,7 @@ iree_cc_library(
         "//lib/loom:native_linking",
         ":architecture_types",
         ":materialize_source",
+        ":schedule_router",
         "@hrx_system//loom/binding/c:loomc",
     ],
 )

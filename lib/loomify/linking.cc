@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/linking.h"
+#include "lib/loomify/schedule_router.h"
 #include "lib/loom/native_linking.h"
 #include "lib/loomify/architectures.h"
 #include "lib/loomify/platforms.h"
@@ -203,6 +204,20 @@ bool LinkNumericalProducts(loomc_context_t *context,
                            bool *resources_unavailable, bool *internal_error,
                            const hrx::loom::LateConfiguration &late,
                            uint64_t prefill_capacity, bool qwen3_full_flash2) {
+  return LinkNumericalProducts(
+      context, workspace, library_root, configuration, architecture, platform,
+      out, error, retain_source_identity, resources_unavailable, internal_error,
+      late, prefill_capacity, qwen3_full_flash2, nullptr);
+}
+
+bool LinkNumericalProducts(
+    loomc_context_t *context, loomc_workspace_t *workspace,
+    const std::string &library_root, const std::string &configuration,
+    const ArchitectureFiles &architecture, const PlatformFiles &platform,
+    loomc_module_t **out, std::string *error, bool retain_source_identity,
+    bool *resources_unavailable, bool *internal_error,
+    const hrx::loom::LateConfiguration &late, uint64_t prefill_capacity,
+    bool qwen3_full_flash2, const SchedulePlan *schedule) {
   const auto fail = [&](const char *reason) {
     if (error)
       *error = std::string("numerical composition for ") + architecture.family +
@@ -220,7 +235,8 @@ bool LinkNumericalProducts(loomc_context_t *context,
   append(architecture.implementation);
   append(platform.targets);
   std::vector<std::string_view> visited;
-  for (const auto *product : platform.products) {
+  const auto &products = schedule ? schedule->products : platform.products;
+  for (const auto *product : products) {
     if (!product || !*product)
       return fail("empty platform product");
     if (std::find(visited.begin(), visited.end(), product) != visited.end())
@@ -254,93 +270,17 @@ bool LinkNumericalProducts(loomc_context_t *context,
     return false;
   Module provider(raw_provider, loomc_module_release);
   if (exact_gfx1151) {
-    // Apply schedule bindings before native LINK and materialization can
-    // consume their defaults. Other architectures retain the shared fallback.
-    const bool qwen3_projection_schedule =
-        std::string_view(architecture.family) == "qwen3" &&
-        (prefill_capacity == 4 || prefill_capacity == 8 ||
-         prefill_capacity == 128);
-    const char *projection_binding =
-        prefill_capacity == 4 ? "llm.platform.projection.split_q8_t4"
-        : prefill_capacity == 8
-            ? "llm.platform.projection.split_q8_t8"
-            : "llm.platform.projection.q4_0_attention_residual";
-    const auto family = std::string_view(architecture.family);
-    std::vector<loomc_config_binding_t> bindings = {
-        {loomc_make_cstring_view(
-             "llm.platform.normalization.flat_scaled_f16_prefill"),
-         loomc_make_cstring_view("1")}};
-    bindings.push_back(
-        {loomc_make_cstring_view(
-             "llm.platform.projection.cooperative_raw_singleton"),
-         loomc_make_cstring_view("1")});
-    if (prefill_capacity == 512)
-      bindings.push_back({loomc_make_cstring_view(
-                              "llm.platform.projection.checked_gated_prefill"),
-                          loomc_make_cstring_view("1")});
-    if (prefill_capacity == 512)
+    // Apply the model-wide schedule before native LINK consumes the defaults.
+    const auto keys = schedule ? schedule->early_bindings
+                               : SelectEarlyScheduleBindings(
+                                     {platform.selector, architecture.family,
+                                      prefill_capacity, qwen3_full_flash2});
+    std::vector<loomc_config_binding_t> bindings;
+    bindings.reserve(keys.size());
+    for (const auto *key : keys) {
       bindings.push_back(
-          {loomc_make_cstring_view(
-               "llm.platform.projection.donor_q4_prefill_shapes"),
-           loomc_make_cstring_view("1")});
-    bindings.push_back(
-        {loomc_make_cstring_view("llm.platform.attention.paged16.enabled"),
-         loomc_make_cstring_view("1")});
-    bindings.push_back(
-        {loomc_make_cstring_view("llm.platform.projection.singleton_qkv"),
-         loomc_make_cstring_view("1")});
-    if (family == "gemma4") {
-      bindings.push_back({loomc_make_cstring_view(
-                              "llm.platform.projection.gemma4_singleton_gemv"),
-                          loomc_make_cstring_view("1")});
-      bindings.push_back(
-          {loomc_make_cstring_view("llm.platform.projection.raw_bulk_prefill"),
-           loomc_make_cstring_view("1")});
+          {loomc_make_cstring_view(key), loomc_make_cstring_view("1")});
     }
-    if (qwen3_projection_schedule)
-      bindings.push_back({loomc_make_cstring_view(projection_binding),
-                          loomc_make_cstring_view("1")});
-    if (prefill_capacity == 512 && (family == "llama" || family == "qwen2")) {
-      bindings.push_back(
-          {loomc_make_cstring_view(
-               family == "llama" ? "llm.platform.attention.llama_full_flash2"
-                                 : "llm.platform.attention.qwen2_full_flash2"),
-           loomc_make_cstring_view("1")});
-      bindings.push_back(
-          {loomc_make_cstring_view("llm.platform.projection.donor_swiglu_m256"),
-           loomc_make_cstring_view("1")});
-      bindings.push_back(
-          {loomc_make_cstring_view("llm.platform.projection.donor_q6_m256"),
-           loomc_make_cstring_view("1")});
-    }
-    if (family == "llama")
-      bindings.push_back(
-          {loomc_make_cstring_view("llm.platform.attention.llama_short_split"),
-           loomc_make_cstring_view("1")});
-    if (prefill_capacity == 512 && family == "llama") {
-      bindings.push_back(
-          {loomc_make_cstring_view(
-               "llm.platform.attention.llama_direct_value_cache"),
-           loomc_make_cstring_view("1")});
-      bindings.push_back(
-          {loomc_make_cstring_view("llm.platform.attention.llama_fused_rope"),
-           loomc_make_cstring_view("1")});
-      bindings.push_back({loomc_make_cstring_view(
-                              "llm.platform.projection.donor_q4_down_m256"),
-                          loomc_make_cstring_view("1")});
-      bindings.push_back({loomc_make_cstring_view(
-                              "llm.platform.projection.donor_q4_plain_m256"),
-                          loomc_make_cstring_view("1")});
-    }
-    if (prefill_capacity == 512 && family == "qwen3")
-      bindings.push_back(
-          {loomc_make_cstring_view(
-               "llm.platform.projection.donor_swiglu_m256_k4096_n12288"),
-           loomc_make_cstring_view("1")});
-    if (prefill_capacity == 512 && qwen3_full_flash2)
-      bindings.push_back({loomc_make_cstring_view(
-                              "llm.platform.attention.qwen3_full_flash2_gqa4"),
-                          loomc_make_cstring_view("1")});
     loomc_module_config_options_t options{};
     options.config.bindings = bindings.data();
     options.config.binding_count = bindings.size();

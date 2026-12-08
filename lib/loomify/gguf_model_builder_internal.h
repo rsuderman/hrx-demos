@@ -5,6 +5,7 @@
 #include "lib/loomify/gguf_model_builder.h"
 #include "lib/loomify/architectures.h"
 #include "lib/loomify/platforms.h"
+#include "lib/loomify/schedule_router.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/publication.h"
 #include <sys/stat.h>
@@ -50,6 +51,7 @@ struct GgufConfiguration::Impl {
   GgufBuildOptions options;
   const ArchitectureFiles *architecture = nullptr;
   const PlatformFiles *platform = nullptr;
+  SchedulePlan schedule;
   std::shared_ptr<PackageConfiguration> package;
 };
 } // namespace hrx::loomify_gguf

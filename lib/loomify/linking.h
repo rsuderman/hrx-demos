@@ -10,6 +10,7 @@
 namespace hrx::loomify_gguf {
 struct ArchitectureFiles;
 struct PlatformFiles;
+struct SchedulePlan;
 // The common numerical composition path. Platform operation products are
 // required BUILD-owned inputs, selected before native materialization.
 bool LinkNumericalProducts(
@@ -20,6 +21,14 @@ bool LinkNumericalProducts(
     bool *internal_error = nullptr,
     const hrx::loom::LateConfiguration &late = {},
     uint64_t prefill_capacity = 0, bool qwen3_full_flash2 = false);
+bool LinkNumericalProducts(
+    loomc_context_t *context, loomc_workspace_t *workspace,
+    const std::string &library_root, const std::string &configuration,
+    const ArchitectureFiles &architecture, const PlatformFiles &platform,
+    loomc_module_t **out, std::string *error, bool retain_source_identity,
+    bool *resources_unavailable, bool *internal_error,
+    const hrx::loom::LateConfiguration &late, uint64_t prefill_capacity,
+    bool qwen3_full_flash2, const SchedulePlan *schedule);
 // Loomify composition policy over the shared strict LINK operation. Numerical
 // normalization, when requested, precedes concrete-root validation. Only the
 // selected products are read. Returns one owning result; failure preserves

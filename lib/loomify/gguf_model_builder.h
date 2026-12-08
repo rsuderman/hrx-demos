@@ -17,6 +17,8 @@ struct GgufBuildOptions {
   // Maintained generation recipe. The default is portable among supported
   // gfx11 devices. Exact gfx1151 kernels require a compatible live device.
   std::string platform = "amdgpu:gfx11-generic";
+  // Disable for custom provider fixtures that need the full platform list.
+  bool selective_platform_products = true;
 };
 struct GgufPackageOptions {
   std::string output_directory;

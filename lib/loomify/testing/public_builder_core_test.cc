@@ -158,11 +158,11 @@ TEST(PublicGgufBuilderCore, MissingArchitectureProductReportsConcretePath) {
       "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
       "lib/platforms/amdgpu/gfx11/attention_h512_implementation.loombc",
       "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc"};
-  for (size_t i = 0; i < platform_products.size(); ++i) {
-    const auto path = std::filesystem::path(platform_products[i]);
+  for (auto index : {0, 1, 2, 5}) {
+    const auto path = std::filesystem::path(platform_products[index]);
     std::filesystem::create_directories((sparse_root / path).parent_path());
     std::filesystem::copy_file(root / path, sparse_root / path);
-    if (i + 1 == platform_products.size())
+    if (index != 2)
       continue;
     bool unavailable = false;
     bool internal = false;
@@ -171,8 +171,20 @@ TEST(PublicGgufBuilderCore, MissingArchitectureProductReportsConcretePath) {
     EXPECT_FALSE(module);
     EXPECT_TRUE(unavailable);
     EXPECT_FALSE(internal);
-    EXPECT_NE(error.find(platform_products[i + 1]), std::string::npos) << error;
+    EXPECT_NE(error.find(platform_products[5]), std::string::npos) << error;
   }
+  ASSERT_TRUE(
+      config->BuildModule(context.get(), workspace.get(), &module, &error))
+      << error;
+  module.reset();
+
+  options.selective_platform_products = false;
+  ASSERT_TRUE(builder->ConfigureNumerical(options, &config, &error)) << error;
+  bool unavailable = false;
+  EXPECT_FALSE(config->BuildModule(context.get(), workspace.get(), &module,
+                                   &error, &unavailable));
+  EXPECT_TRUE(unavailable);
+  EXPECT_NE(error.find(platform_products[3]), std::string::npos) << error;
 
   const auto platform_root = scratch / "platform-only";
   for (const char *product : platform_products) {
