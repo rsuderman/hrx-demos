@@ -629,13 +629,31 @@ template.def<@llm.platform.projection.donor_q4_plain_enabled> priority(10) @llm_
 
 config.def @llm.platform.projection.donor_q6_m256 = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
-template.decl @llm.platform.projection.donor_q6_enabled() -> (i1)
+config.def @llm.platform.projection.donor_q6_m256_p256_k2560 = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
-template.def<@llm.platform.projection.donor_q6_enabled> priority(10) @llm_platform_projection_q6_m256_configured() -> (i1) {
+template.decl @llm.platform.projection.donor_q6_enabled(%C: index, %P: index, %K: index, %N: index) -> (i1)
+
+template.def<@llm.platform.projection.donor_q6_enabled> priority(10) @llm_platform_projection_q6_m256_configured(%C: index, %P: index, %K: index, %N: index) -> (i1) {
   %setting = config.get @llm.platform.projection.donor_q6_m256 : index
   %zero = index.constant 0 : index
   %enabled = index.cmp ne, %setting, %zero : index
-  template.return %enabled : i1
+  %rows512 = index.constant 512 : index
+  %c512 = index.cmp eq, %C, %rows512 : index
+  %p512 = index.cmp eq, %P, %rows512 : index
+  %full512 = scalar.andi %c512, %p512 : i1
+  %broad_route = scalar.andi %enabled, %full512 : i1
+  %shape_setting = config.get @llm.platform.projection.donor_q6_m256_p256_k2560 : index
+  %shape_enabled = index.cmp ne, %shape_setting, %zero : index
+  %rows256 = index.constant 256 : index
+  %width2560 = index.constant 2560 : index
+  %c256 = index.cmp eq, %C, %rows256 : index
+  %p256 = index.cmp eq, %P, %rows256 : index
+  %k2560 = index.cmp eq, %K, %width2560 : index
+  %full256 = scalar.andi %c256, %p256 : i1
+  %shape = scalar.andi %full256, %k2560 : i1
+  %shape_route = scalar.andi %shape_enabled, %shape : i1
+  %donor = scalar.ori %broad_route, %shape_route : i1
+  template.return %donor : i1
 }
 
 template.decl @llm.platform.projection.llama_cache_projection(%tag: index, %B: index, %control_origin: offset, %map_origin: offset, %plane: offset, %control: buffer, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer, %map: buffer, %cache: buffer)

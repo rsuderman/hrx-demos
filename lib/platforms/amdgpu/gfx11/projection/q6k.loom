@@ -650,21 +650,26 @@ kernel.def target(@llm.platform.projection.q6_m256.wave32) @llm.platform.q6k_don
   kernel.return
 }
 
-template.decl @llm.platform.projection.donor_q6_enabled() -> (i1)
+template.decl @llm.platform.projection.donor_q6_enabled(%C: index, %P: index, %K: index, %N: index) -> (i1)
 
-template.def<@llm.platform.projection.donor_q6_enabled> @llm_platform_projection_q6_m256_disabled() -> (i1) {
+template.def<@llm.platform.projection.donor_q6_enabled> @llm_platform_projection_q6_m256_disabled(%C: index, %P: index, %K: index, %N: index) -> (i1) {
   %disabled = scalar.constant false : i1
   template.return %disabled : i1
 }
 
 func.def pure inline @llm.platform.projection.q6_m256_shape(%C: index, %P: index, %K: index, %N: index, %enabled: i1) -> (i1) {
   %zero = index.constant 0 : index
-  %rows = index.constant 512 : index
+  %rows256 = index.constant 256 : index
+  %rows512 = index.constant 512 : index
   %inner_tile = index.constant 256 : index
   %outer_tile = index.constant 128 : index
   %max_width = index.constant 32768 : index
-  %c_ok = index.cmp eq, %C, %rows : index
-  %p_ok = index.cmp eq, %P, %rows : index
+  %c256 = index.cmp eq, %C, %rows256 : index
+  %c512 = index.cmp eq, %C, %rows512 : index
+  %p256 = index.cmp eq, %P, %rows256 : index
+  %p512 = index.cmp eq, %P, %rows512 : index
+  %c_ok = scalar.ori %c256, %c512 : i1
+  %p_ok = scalar.ori %p256, %p512 : i1
   %k_rem = index.rem %K, %inner_tile : index
   %n_rem = index.rem %N, %outer_tile : index
   %k_align = index.cmp eq, %k_rem, %zero : index
@@ -689,7 +694,7 @@ func.decl readonly @llm.platform.projection.full_count_rows(%rows: index, %count
 template.decl @llm.platform.projection.q6k_residual_store(%rows: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %residual: buffer)
 
 template.def<@llm.platform.projection.q6k_residual_store> @llm_platform_projection_q6k_residual_store(%rows: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %residual: buffer) {
-  %enabled = template.apply<@llm.platform.projection.donor_q6_enabled>() : () -> (i1)
+  %enabled = template.apply<@llm.platform.projection.donor_q6_enabled>(%rows, %rows, %K, %N) : (index, index, index, index) -> (i1)
   %m256 = func.call pure @llm.platform.projection.q6_m256_shape(%rows, %rows, %K, %N, %enabled) : (index, index, index, index, i1) -> (i1)
   scf.if %m256 {
     %full_rows, %fallback_rows = func.call readonly @llm.platform.projection.full_count_rows(%rows, %count) : (index, buffer) -> (index, index)

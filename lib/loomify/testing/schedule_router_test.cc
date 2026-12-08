@@ -48,6 +48,7 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
                        shared[3],
                        "llm.platform.attention.direct_flash2",
                        "llm.platform.projection.donor_swiglu_m256_k4096_n12288",
+                       "llm.platform.projection.donor_q6_m256_p256_k2560",
                    }));
   EXPECT_EQ(Keys({"amdgpu:gfx1151", "llama", 512}),
             (std::vector<std::string_view>{

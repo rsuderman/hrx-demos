@@ -44,6 +44,7 @@ constexpr EarlyBindingRule kGfx1151Bindings[] = {
     {"llm.platform.projection.donor_q4_down_m256", "llama", 512},
     {"llm.platform.projection.donor_q4_plain_m256", "llama", 512},
     {"llm.platform.projection.donor_swiglu_m256_k4096_n12288", "qwen3", 512},
+    {"llm.platform.projection.donor_q6_m256_p256_k2560", "qwen3", 512},
 };
 
 // The shared wide product provides H256 and H512 decode. The separate H256

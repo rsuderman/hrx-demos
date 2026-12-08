@@ -3375,6 +3375,41 @@ TEST_P(LinkedConfigTest, CheckedSwiGLUPrefillUsesSameGateAcrossQwenFamilies) {
   }
 }
 
+TEST_P(LinkedConfigTest, Qwen3P256K2560UsesQualifiedQ6Donor) {
+  auto descriptor =
+      hrx::loomify_gguf::testing::Qwen3ModelFacts(2560, 1, true, 32, 8, 9728);
+  for (const auto &[platform_name, capacity, expected] :
+       std::vector<std::tuple<const char *, uint64_t, bool>>{
+           {"amdgpu:gfx1151", 512, true},
+           {"amdgpu:gfx1151", 128, false},
+           {"amdgpu:gfx11-generic", 512, false},
+       }) {
+    SCOPED_TRACE(std::string(platform_name) + "/" + std::to_string(capacity));
+    const auto *architecture = SelectArchitecture(descriptor.family);
+    const auto *platform = SelectPlatform(platform_name);
+    ASSERT_NE(architecture, nullptr);
+    ASSERT_NE(platform, nullptr);
+    std::string error;
+    ConfigurationFacts facts;
+    ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture", {capacity, 2048},
+                                    &facts, &error))
+        << error;
+    facts.source += hrx::loomify_gguf::testing::StopFacts({});
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkNumericalProducts(
+        context.get(), workspace.get(), root.string(), facts.source,
+        *architecture, *platform, &raw, &error, false, nullptr, nullptr,
+        facts.runtime_pool_defaults, capacity))
+        << error;
+    Module module(raw, loomc_module_release);
+    const bool selected =
+        Text(module.get())
+            .find("kernel.launch @llm.platform.q6k_donor_m256[") !=
+        std::string::npos;
+    EXPECT_EQ(selected, expected);
+  }
+}
+
 TEST_P(LinkedConfigTest, Qwen2VlG7PrefillUsesCanonicalTextProductsAndLatePool) {
   // Reuse the owned ordinary fixture and the existing text-MRoPE conversion.
   auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(3584, 2, 18944, 4);
