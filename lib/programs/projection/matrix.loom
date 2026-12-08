@@ -241,8 +241,6 @@ func.def readonly inline @llm.projection.q4_donor_full_rows(%rows: index, %count
   func.return %full_rows, %fallback_rows : index, index
 }
 
-config.def @llm.platform.projection.donor_q4_down_m256 = 0 : %option: index where [range(%option, 0, 1)]
-
 kernel.decl @llm.platform.q4k_scaled_f16_add_residual(%rows: index, %k: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %residual: buffer)
 
 template.decl @llm.platform.projection.q6k_residual_store(%rows: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %residual: buffer)
@@ -372,12 +370,10 @@ template.def<@llm.projection.matrix_residual> @llm_projection_matrix_residual(%a
       %q4k_q6k_aligned = scalar.andi %rows_aligned, %format : i1
       scf.if %q4k_q6k_aligned {
         scf.if %is_q4 {
-          %setting = config.get @llm.platform.projection.donor_q4_down_m256 : index
+          %enabled = template.apply<@llm.platform.projection.m256_enabled>() : () -> (i1)
           %r512 = index.constant 512 : index
           %k14336 = index.constant 14336 : index
           %n4096 = index.constant 4096 : index
-          %one = index.constant 1 : index
-          %enabled = index.cmp eq, %setting, %one : index
           %rfit = index.cmp eq, %capacity, %r512 : index
           %kfit = index.cmp eq, %k, %k14336 : index
           %nfit = index.cmp eq, %n, %n4096 : index
@@ -616,64 +612,15 @@ template.def<@llm.projection.matrix_qkv> @llm_projection_matrix_qkv_regular(%cap
 
 func.decl pure @llm.projection.raw_tag(%tag: index) -> (i1)
 
-config.def @llm.platform.projection.donor_q4_plain_m256 = 0 : %enabled: index where [range(%enabled, 0, 1)]
+config.def @llm.platform.projection.m256 = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
-config.def @llm.platform.projection.donor_q4_plain_m256_p256_k2048 = 0 : %enabled: index where [range(%enabled, 0, 1)]
+template.decl @llm.platform.projection.m256_enabled() -> (i1)
 
-template.decl @llm.platform.projection.donor_q4_plain_enabled() -> (i1)
-
-template.def<@llm.platform.projection.donor_q4_plain_enabled> priority(10) @llm_platform_projection_q4_plain_m256_configured() -> (i1) {
-  %choice = config.get @llm.platform.projection.donor_q4_plain_m256 : index
+template.def<@llm.platform.projection.m256_enabled> priority(10) @llm_platform_projection_m256_configured() -> (i1) {
+  %choice = config.get @llm.platform.projection.m256 : index
   %zero = index.constant 0 : index
   %enabled = index.cmp ne, %choice, %zero : index
   template.return %enabled : i1
-}
-
-template.decl @llm.platform.projection.donor_q4_p256_enabled(%K: index, %N: index) -> (i1)
-
-template.def<@llm.platform.projection.donor_q4_p256_enabled> priority(10) @llm_platform_projection_q4_p256_m256_configured(%K: index, %N: index) -> (i1) {
-  %setting = config.get @llm.platform.projection.donor_q4_plain_m256_p256_k2048 : index
-  %zero = index.constant 0 : index
-  %enabled = index.cmp ne, %setting, %zero : index
-  %width = index.constant 2048 : index
-  %n2048 = index.constant 2048 : index
-  %n4096 = index.constant 4096 : index
-  %k_ok = index.cmp eq, %K, %width : index
-  %n2048_ok = index.cmp eq, %N, %n2048 : index
-  %n4096_ok = index.cmp eq, %N, %n4096 : index
-  %n_ok = scalar.ori %n2048_ok, %n4096_ok : i1
-  %shape = scalar.andi %k_ok, %n_ok : i1
-  %donor = scalar.andi %enabled, %shape : i1
-  template.return %donor : i1
-}
-
-config.def @llm.platform.projection.donor_q6_m256 = 0 : %enabled: index where [range(%enabled, 0, 1)]
-
-config.def @llm.platform.projection.donor_q6_m256_p256_k2560 = 0 : %enabled: index where [range(%enabled, 0, 1)]
-
-template.decl @llm.platform.projection.donor_q6_enabled(%C: index, %P: index, %K: index, %N: index) -> (i1)
-
-template.def<@llm.platform.projection.donor_q6_enabled> priority(10) @llm_platform_projection_q6_m256_configured(%C: index, %P: index, %K: index, %N: index) -> (i1) {
-  %setting = config.get @llm.platform.projection.donor_q6_m256 : index
-  %zero = index.constant 0 : index
-  %enabled = index.cmp ne, %setting, %zero : index
-  %rows512 = index.constant 512 : index
-  %c512 = index.cmp eq, %C, %rows512 : index
-  %p512 = index.cmp eq, %P, %rows512 : index
-  %full512 = scalar.andi %c512, %p512 : i1
-  %broad_route = scalar.andi %enabled, %full512 : i1
-  %shape_setting = config.get @llm.platform.projection.donor_q6_m256_p256_k2560 : index
-  %shape_enabled = index.cmp ne, %shape_setting, %zero : index
-  %rows256 = index.constant 256 : index
-  %width2560 = index.constant 2560 : index
-  %c256 = index.cmp eq, %C, %rows256 : index
-  %p256 = index.cmp eq, %P, %rows256 : index
-  %k2560 = index.cmp eq, %K, %width2560 : index
-  %full256 = scalar.andi %c256, %p256 : i1
-  %shape = scalar.andi %full256, %k2560 : i1
-  %shape_route = scalar.andi %shape_enabled, %shape : i1
-  %donor = scalar.ori %broad_route, %shape_route : i1
-  template.return %donor : i1
 }
 
 template.decl @llm.platform.projection.llama_cache_projection(%tag: index, %B: index, %control_origin: offset, %map_origin: offset, %plane: offset, %control: buffer, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer, %map: buffer, %cache: buffer)

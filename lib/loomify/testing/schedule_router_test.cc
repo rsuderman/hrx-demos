@@ -44,13 +44,10 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
                        shared[1],
                        "llm.platform.projection.checked_gated_prefill",
                        "llm.platform.projection.donor_q4_prefill_shapes",
-                       "llm.platform.projection.donor_q4_plain_m256_p256_k2048",
-                       "llm.platform.projection.donor_swiglu_m256_p256_k2048",
+                       "llm.platform.projection.m256",
                        shared[2],
                        shared[3],
                        "llm.platform.attention.direct_flash2",
-                       "llm.platform.projection.donor_swiglu_m256_k4096_n12288",
-                       "llm.platform.projection.donor_q6_m256_p256_k2560",
                    }));
   EXPECT_EQ(Keys({"amdgpu:gfx1151", "llama", 512}),
             (std::vector<std::string_view>{
@@ -58,18 +55,13 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
                 shared[1],
                 "llm.platform.projection.checked_gated_prefill",
                 "llm.platform.projection.donor_q4_prefill_shapes",
-                "llm.platform.projection.donor_q4_plain_m256_p256_k2048",
-                "llm.platform.projection.donor_swiglu_m256_p256_k2048",
+                "llm.platform.projection.m256",
                 shared[2],
                 shared[3],
                 "llm.platform.attention.direct_flash2",
-                "llm.platform.projection.donor_swiglu_m256",
-                "llm.platform.projection.donor_q6_m256",
                 "llm.platform.attention.llama_short_split",
                 "llm.platform.attention.llama_direct_value_cache",
                 "llm.platform.attention.llama_fused_rope",
-                "llm.platform.projection.donor_q4_down_m256",
-                "llm.platform.projection.donor_q4_plain_m256",
             }));
 }
 

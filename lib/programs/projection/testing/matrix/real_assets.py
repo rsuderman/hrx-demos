@@ -135,6 +135,7 @@ def main():
         args.source_root / entry
         for entry in [
             "lib/platforms/amdgpu/gfx11/targets.loom",
+            "lib/platforms/amdgpu/gfx11/projection/m256.loom",
             "lib/platforms/amdgpu/gfx11/projection/q4k.loom",
             "lib/platforms/amdgpu/gfx11/projection/q6k.loom",
             "lib/platforms/amdgpu/gfx11/projection/scaled_f16.loom",
