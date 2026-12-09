@@ -133,6 +133,14 @@ std::vector<Input> Inputs() {
       {"canonical_iq4_nl_minimum", 1, 20, 128, 1, 4, 3528},
       {"canonical_iq3_s", 1, 21, 256, 1, 4, 5390},
       {"canonical_q3k", 1, 11, 256, 1, 4, 5390},
+      {"canonical_q1_rows2_boundary_retained", 1, 41, 2048, 1, 4, 294912,
+       524288, 262144, true, 1024},
+      {"canonical_q1_rows2_boundary_enabled", 1, 41, 2048, 1, 4, 295200, 524288,
+       262144, true, 1025},
+      {"canonical_q1_rows2_bonsai_gate", 1, 41, 2048, 1, 4, 1769472, 524288,
+       262144, true, 6144},
+      {"canonical_q1_rows2_bonsai_t2_retained", 1, 41, 2048, 2, 2, 1769472,
+       524288, 262144, true, 6144},
       {"bad_iq4_nl_wire_extent", 1, 20, 128, 1, 4, 3527, 524288, 262144, false},
       {"bad_iq3_s_wire_extent", 1, 21, 256, 1, 4, 5389, 524288, 262144, false},
       {"bad_q3k_wire_extent", 1, 11, 256, 1, 4, 5391, 524288, 262144, false},
@@ -1358,9 +1366,16 @@ TEST_P(ProjectionMaterializationTest,
              {20, "iq4_nl"}, {21, "iq3_s"}, {11, "q3k"}, {41, "q1_0"}}) {
       const auto launch =
           std::string("kernel.launch @ggml_linear_") + name + "_q8_1_x4[";
-      const bool original = input.tag == tag && (tag != 41 || input.rows < 4);
+      const bool rows2 =
+          input.tag == 41 && input.rows == 1 && input.columns > 1024;
+      const bool original =
+          input.tag == tag && (tag != 41 || input.rows < 4) && !rows2;
       EXPECT_EQ(text.find(launch) != std::string::npos, original) << text;
     }
+    EXPECT_EQ(text.find("kernel.launch @llm.projection.q1_0_rows2[") !=
+                  std::string::npos,
+              input.tag == 41 && input.rows == 1 && input.columns > 1024)
+        << text;
     EXPECT_EQ(text.find("kernel.launch @llm.projection.q1_0_cohort[") !=
                   std::string::npos,
               input.tag == 41 && input.rows >= 4)

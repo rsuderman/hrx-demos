@@ -77,6 +77,135 @@ config.decl @ggml.linear_q1_0_q8_1_x4.output_capacity : %value: index where [ran
 
 target.decl @llm.platform.target.wave32
 
+func.def inline @ggml_q1_0_sign_word(%code: i8, %bit_base: index) -> (vector<4xi8>) {
+  %nibble_mask = scalar.constant 15 : i32
+  %spread_multiplier = scalar.constant 2113665 : i32
+  %byte_lsb_mask = scalar.constant 16843009 : i32
+  %byte_ones = scalar.constant 255 : i32
+  %code_i32 = scalar.extui %code : i8 to i32
+  %base_i32 = index.cast %bit_base : index to i32
+  %shifted = scalar.shrui %code_i32, %base_i32 : i32
+  %nibble = scalar.andi %shifted, %nibble_mask : i32
+  %spread0 = scalar.muli %nibble, %spread_multiplier : i32
+  %spread = scalar.andi %spread0, %byte_lsb_mask : i32
+  %zero_lsb = scalar.xori %spread, %byte_lsb_mask : i32
+  %negative_bytes = scalar.muli %zero_lsb, %byte_ones : i32
+  %signed_i32 = scalar.ori %negative_bytes, %spread : i32
+  %signed_word = vector.from_elements %signed_i32 : vector<1xi32>
+  %signed = vector.bitcast %signed_word : vector<1xi32> to vector<4xi8>
+  func.return %signed : vector<4xi8>
+}
+
+// A single wave owns two adjacent output rows so every Q8 input word serves
+// both dot products. This is the T=1 donor schedule from ggml-HRX.
+func.def inline @ggml_q1_0_q8_1_x4_rows2_lane(%width: index, %weight: buffer, %row0_base: offset, %row1_base: offset, %input: buffer, %lane0: index) -> (f32, f32) {
+  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %eight = index.constant 8 : index
+  %c128 = index.constant 128 : index
+  %block_bytes = index.constant 18 : offset
+  %code_add = index.constant 2 : offset
+  %zero_f32 = scalar.constant 0.0 : f32
+  %zero_i32v = vector.splati 0 : vector<1xi32>
+  %blocks = index.div %width, %c128 : index
+  %result0, %result1 = scf.for %block = [%zero to %blocks step %one](%acc0 = %zero_f32 : f32, %acc1 = %zero_f32 : f32) -> (f32, f32) unroll(%four) {
+    %block_add = index.scale %block, %block_bytes : index, offset -> offset
+    %row0_block = index.add %row0_base, %block_add : offset
+    %row1_block = index.add %row1_base, %block_add : offset
+    %row0_code_base = index.add %row0_block, %code_add : offset
+    %row1_code_base = index.add %row1_block, %code_add : offset
+    %row0_d_view = buffer.view %weight[%row0_block] : buffer -> view<1xf16>
+    %row1_d_view = buffer.view %weight[%row1_block] : buffer -> view<1xf16>
+    %row0_code_view = buffer.view %weight[%row0_code_base] : buffer -> view<16xi8>
+    %row1_code_view = buffer.view %weight[%row1_code_base] : buffer -> view<16xi8>
+    %row0_d16 = view.load %row0_d_view[0] : view<1xf16> -> f16
+    %row1_d16 = view.load %row1_d_view[0] : view<1xf16> -> f16
+    %row0_d = scalar.extf %row0_d16 : f16 to f32
+    %row1_d = scalar.extf %row1_d16 : f16 to f32
+    %code_index0 = index.div %lane, %two : index
+    %code_index = index.assume %code_index0 [range(%code_index0, 0, 15)] : index
+    %row0_code = view.load %row0_code_view[%code_index] : view<16xi8> -> i8
+    %row1_code = view.load %row1_code_view[%code_index] : view<16xi8> -> i8
+    %half_byte = index.rem %lane, %two : index
+    %bit_base = index.mul %half_byte, %four : index
+    %sign0 = func.call @ggml_q1_0_sign_word(%row0_code, %bit_base) : (i8, index) -> (vector<4xi8>)
+    %sign1 = func.call @ggml_q1_0_sign_word(%row1_code, %bit_base) : (i8, index) -> (vector<4xi8>)
+    %block_in_q1 = index.div %lane, %eight : index
+    %word = index.rem %lane, %eight : index
+    %q8_base = index.mul %block, %four : index
+    %q8_block = index.add %q8_base, %block_in_q1 : index
+    %origin = index.constant 0 : offset
+    %x, %xd = template.apply<@ggml.q8_1_x4.word>(%input, %origin, %q8_block, %word) : (buffer, offset, index, index) -> (vector<4xi8>, f32)
+    %dot0 = vector.dot4i<s8s8> %sign0, %x, %zero_i32v : vector<4xi8>, vector<4xi8>, vector<1xi32>
+    %dot1 = vector.dot4i<s8s8> %sign1, %x, %zero_i32v : vector<4xi8>, vector<4xi8>, vector<1xi32>
+    %i0 = vector.extract %dot0[0] : vector<1xi32> -> i32
+    %i1 = vector.extract %dot1[0] : vector<1xi32> -> i32
+    %f0 = scalar.sitofp %i0 : i32 to f32
+    %f1 = scalar.sitofp %i1 : i32 to f32
+    %w0 = scalar.mulf<reassoc|nnan|ninf|nsz> %f0, %row0_d : f32
+    %w1 = scalar.mulf<reassoc|nnan|ninf|nsz> %f1, %row1_d : f32
+    %v0 = scalar.mulf<reassoc|nnan|ninf|nsz> %w0, %xd : f32
+    %v1 = scalar.mulf<reassoc|nnan|ninf|nsz> %w1, %xd : f32
+    %next0 = scalar.addf<reassoc|nnan|ninf|nsz> %acc0, %v0 : f32
+    %next1 = scalar.addf<reassoc|nnan|ninf|nsz> %acc1, %v1 : f32
+    scf.yield %next0, %next1 : f32, f32
+  }
+  func.return %result0, %result1 : f32, f32
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.projection.q1_0_rows2(%input_size: index, %output_size: index) {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %threads = index.constant 32 : index
+  %rounded = index.add %output_size, %one : index
+  %groups = index.div %rounded, %two : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input_size0: index, %output_size0: index, %input: buffer, %weight: buffer, %output: buffer) {
+  %input_noalias, %weight_noalias, %output_noalias = buffer.assume.noalias %input, %weight, %output : buffer, buffer, buffer
+  %width = index.assume %input_size0 [range(%input_size0, 128, 32768), multiple_of(%input_size0, 128)] : index
+  %columns = index.assume %output_size0 [range(%output_size0, 1, 262144)] : index
+  %group = kernel.workgroup.id<x> : index
+  %lane = kernel.subgroup.lane.id : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %c128 = index.constant 128 : index
+  %block_bytes = index.constant 18 : offset
+  %row00 = index.mul %group, %two : index
+  %row0 = index.assume %row00 [lt(%row00, %columns)] : index
+  %row1 = index.add %row0, %one : index
+  %has_row1 = index.cmp ult, %row1, %columns : index
+  %blocks = index.div %width, %c128 : index
+  %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset
+  %row0_base = index.scale %row0, %row_bytes : index, offset -> offset
+  %zero_f32 = scalar.constant 0.0 : f32
+  %partial0, %partial1 = scf.if %has_row1 -> (f32, f32) {
+    %bounded_row1 = index.assume %row1 [lt(%row1, %columns)] : index
+    %row1_base = index.scale %bounded_row1, %row_bytes : index, offset -> offset
+    %p0, %p1 = func.call @ggml_q1_0_q8_1_x4_rows2_lane(%width, %weight_noalias, %row0_base, %row1_base, %input_noalias, %lane) : (index, buffer, offset, offset, buffer, index) -> (f32, f32)
+    scf.yield %p0, %p1 : f32, f32
+  } else {
+    %p0, %unused = func.call @ggml_q1_0_q8_1_x4_rows2_lane(%width, %weight_noalias, %row0_base, %row0_base, %input_noalias, %lane) : (index, buffer, offset, offset, buffer, index) -> (f32, f32)
+    scf.yield %p0, %zero_f32 : f32, f32
+  }
+  %sum0 = kernel.subgroup.reduce<addf> %partial0 : f32
+  %sum1 = kernel.subgroup.reduce<addf> %partial1 : f32
+  %leader = index.cmp eq, %lane, %zero : index
+  scf.if %leader {
+    %origin = index.constant 0 : offset
+    %out = buffer.view %output_noalias[%origin] : buffer -> view<[%columns]xf32>
+    view.store %sum0, %out[%row0] : f32, view<[%columns]xf32>
+    scf.if %has_row1 {
+      %bounded_row1 = index.assume %row1 [lt(%row1, %columns)] : index
+      view.store %sum1, %out[%bounded_row1] : f32, view<[%columns]xf32>
+    }
+  }
+  kernel.return
+}
+
 kernel.def target(@llm.platform.target.wave32) export("ggml_linear_q1_0_q8_1_x4") @ggml_linear_q1_0_q8_1_x4(%token_count: index, %input_size: index, %output_size: index) {
   %tokens = index.assume %token_count [range(%token_count, 1, 2048)] : index
   %columns = index.assume %output_size [range(%output_size, 1, 262144)] : index

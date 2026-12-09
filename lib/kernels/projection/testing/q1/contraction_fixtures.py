@@ -102,7 +102,7 @@ def data(rows, width, columns, kind):
     )
 
 
-def emit_case(rows, width, columns, kind, cohort=None, capacity=None):
+def emit_case(rows, width, columns, kind, cohort=None, capacity=None, rows2=False):
     name = f"q1_contract_r{rows}_k{width}_n{columns}_{kind}"
     capacity = rows if capacity is None else capacity
     assert 0 < rows <= capacity <= 512
@@ -110,6 +110,9 @@ def emit_case(rows, width, columns, kind, cohort=None, capacity=None):
     if cohort is not None:
         assert cohort in (2, 4)
         name += f"_c{capacity}_cohort{cohort}"
+    if rows2:
+        assert rows == capacity == 1
+        name += "_rows2"
     if capacity > rows:
         # Undispatched packet rows are deliberately invalid activation data.
         # Outputs outside the launch extent must retain their initialized bits.
@@ -144,7 +147,9 @@ def emit_case(rows, width, columns, kind, cohort=None, capacity=None):
  }}
 """)
     out.append(" func.return\n}\n")
-    if cohort is None:
+    if rows2:
+        launch = "kernel.launch @llm.projection.q1_0_rows2[%K,%N](%K,%N,%packed,%weight,%output) : [index,index](index,index,buffer,buffer,buffer)"
+    elif cohort is None:
         launch = "kernel.launch @ggml_linear_q1_0_q8_1_x4[%R,%K,%N](%C,%K,%N,%packed,%weight,%output) : [index,index,index](index,index,index,buffer,buffer,buffer)"
     else:
         launch = f"%cohort = index.constant {cohort} : index\n kernel.launch @llm.projection.q1_0_cohort[%cohort,%R,%K,%N](%cohort,%C,%R,%K,%N,%packed,%weight,%output) : [index,index,index,index](index,index,index,index,index,buffer,buffer,buffer)"
@@ -265,6 +270,7 @@ if __name__ == "__main__":
     config.def @ggml.quantize_q8_1_x4.group_capacity = 524288 : index
     kernel.decl @ggml_quantize_q8_1_x4_f32(%R:index,%K:index) launch(%rows:index,%width:index,%input:buffer,%output:buffer)
     kernel.decl @ggml_linear_q1_0_q8_1_x4(%R:index,%K:index,%N:index) launch(%rows:index,%width:index,%columns:index,%packed:buffer,%weight:buffer,%output:buffer)
+    kernel.decl @llm.projection.q1_0_rows2(%K:index,%N:index) launch(%width:index,%columns:index,%packed:buffer,%weight:buffer,%output:buffer)
     kernel.decl @llm.projection.q1_0_cohort(%cohort:index,%R:index,%K:index,%N:index) launch(%cohort:index,%capacity:index,%rows:index,%width:index,%columns:index,%packed:buffer,%weight:buffer,%output:buffer)
     """
     # Cover subgroup channel tails and the actual K-loop maximum before outputs exist.
@@ -283,6 +289,8 @@ if __name__ == "__main__":
         (1, 128, 3, "rounding"),
     ]:
         text += emit_case(*shape)
+    for width, columns in [(128, 1025), (256, 1026)]:
+        text += emit_case(1, width, columns, "general", rows2=True)
     for cohort in (2, 4):
         for rows, width, columns, kind, capacity in [
             (1, 128, 1, "exact", 1),
