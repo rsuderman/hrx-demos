@@ -1,0 +1,472 @@
+// Copyright 2026 The HRX Authors
+// SPDX-License-Identifier: Apache-2.0
+// Split-head, transposed Flash2 from loom-fun Sage (cad981f1663bd84bcdbc420b66271d8290f82d03).
+// Two wave32s exchange the partial QK scores for one H256 query head. The
+// workgroup stages 32 K/V positions once, and each wave retains its half
+// of the head's online F32 output numerator across key tiles.
+
+config.decl @loomify.model.query_heads : index
+
+config.decl @loomify.model.kv_heads : index
+
+config.decl @loomify.model.attention_scale : f32
+
+config.decl @qwen.model.kv_plane_token_bytes : index
+
+config.decl @loomify.attention.cache_capacity : index
+
+config.decl @loomify.attention.pool_capacity : index
+
+target.decl @llm.platform.target.wave32
+
+func.decl @qwen38_span_binding(%epoch: buffer, %span: index) -> (offset, index, index)
+
+func.decl @qwen38_row_kv_origin(%rows: buffer, %row: index, %layer_origin: offset) -> (offset)
+
+func.decl @qwen38_row_kv_map_origin(%logical_capacity: index, %row: index) -> (offset)
+
+func.decl @qwen38_kv_position(%logical_capacity: index, %map: buffer, %map_origin: offset, %position: index, %pool_capacity: index) -> (index)
+
+// The native launch grid is indirect. Partial and multi-span epochs keep
+// the existing span evaluator. The caller clears inactive rows for both routes.
+func.def readonly inline @attention_h256_flash2_full_span(%epoch: buffer, %tokens: index) -> (i1) {
+  %origin = index.constant 0 : offset
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %span_count = view.load %header[1] : view<3xi32> -> i32
+  %one = scalar.constant 1 : i32
+  %single = scalar.cmpi eq, %span_count, %one : i32
+  %enabled = scf.if %single -> (i1) {
+    %descriptor = index.constant 12 : offset
+    %span = buffer.view %epoch[%descriptor] : buffer -> view<5xi32>
+    %count = view.load %span[0] : view<5xi32> -> i32
+    %begin = view.load %span[2] : view<5xi32> -> i32
+    %capacity = index.cast %tokens : index to i32
+    %zero = scalar.constant 0 : i32
+    %full = scalar.cmpi eq, %count, %capacity : i32
+    %first = scalar.cmpi eq, %begin, %zero : i32
+    %ready = scalar.andi %full, %first : i1
+    scf.yield %ready : i1
+  } else {
+    %disabled = scalar.constant false : i1
+    scf.yield %disabled : i1
+  }
+  func.return %enabled : i1
+}
+
+kernel.def target(@llm.platform.target.wave32) @attention_h256_flash2(%tokens: index, %epoch_for_grid: buffer) {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %sixteen = index.constant 16 : index
+  %threads = index.constant 256 : index
+  %zero = index.constant 0 : index
+  %kv_heads = config.get @loomify.model.kv_heads : index
+  %head_groups = index.mul %kv_heads, %two : index
+  %tiles = index.div %tokens, %sixteen : index
+  %eligible = func.call readonly @attention_h256_flash2_full_span(%epoch_for_grid, %tokens) : (buffer, index) -> (i1)
+  %groups = scf.select %eligible, %tiles, %zero : index
+  %bounded = index.assume %groups [range(%groups, 0, 32)] : index
+  kernel.launch.config workgroups(%bounded, %head_groups, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %q: buffer, %gate: buffer, %arena: buffer, %out: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 128, 512), multiple_of(%tokens_arg, 16)] : index
+  %context = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %query_heads = config.get @loomify.model.query_heads : index
+  %kv_heads = config.get @loomify.model.kv_heads : index
+  %stride = config.get @qwen.model.kv_plane_token_bytes : index
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %e0 = index.constant 0 : index
+  %e1 = index.constant 1 : index
+  %e2 = index.constant 2 : index
+  %e3 = index.constant 3 : index
+  %e4 = index.constant 4 : index
+  %e5 = index.constant 5 : index
+  %e6 = index.constant 6 : index
+  %e7 = index.constant 7 : index
+  %kb0_row = index.constant 0 : index
+  %kb1_row = index.constant 16 : index
+  %kbo0 = scalar.constant 0 : i32
+  %kbo1 = scalar.constant 16 : i32
+  %tile_count = index.div %tokens, %c16 : index
+  %tile_id = kernel.workgroup.id<x> : index
+  %tile = index.assume %tile_id [lt(%tile_id, %tile_count)] : index
+  %kv_id = kernel.workgroup.id<y> : index
+  %kv_value = index.div %kv_id, %c2 : index
+  %kv = index.assume %kv_value [range(%kv_value, 0, 3), lt(%kv_value, %kv_heads)] : index
+  %hgroup = index.rem %kv_id, %c2 : index
+  %first_token = index.mul %tile, %c16 : index
+  %control_origin, %unused_begin, %row = func.call @qwen38_span_binding(%epoch, %c0) : (buffer, index) -> (offset, index, index)
+  %span = buffer.view %epoch[%control_origin] : buffer -> view<5xi32>
+  %start = view.load %span[1] : view<5xi32> -> i32
+  %position_start = index.cast %start : i32 to index
+  %pos0 = index.add %position_start, %first_token : index
+  %key_origin = func.call @qwen38_row_kv_origin(%rows, %row, %layer_origin) : (buffer, index, offset) -> (offset)
+  %map_origin = func.call @qwen38_row_kv_map_origin(%context, %row) : (index, index) -> (offset)
+  %paged = index.cmp ne, %pool, %c0 : index
+  %physical_capacity = scf.select %paged, %pool, %context : index
+  %position_bytes = index.cast %stride : index to offset
+  %plane_bytes = index.scale %physical_capacity, %position_bytes : index, offset -> offset
+  %value_origin = index.add %key_origin, %plane_bytes : offset
+  %workitem_id = kernel.workitem.id<x> : index
+  %workitem = index.assume %workitem_id [range(%workitem_id, 0, 255)] : index
+  %wave_id = kernel.subgroup.id : index
+  %wave = index.assume %wave_id [range(%wave_id, 0, 7)] : index
+  %lane_id = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
+  %lane_col = index.rem %lane, %c16 : index
+  %lane_half = index.div %lane, %c16 : index
+  %hi_half = index.cmp ne, %lane_half, %c0 : index
+  %head_in_group = index.div %wave, %c2 : index
+  %dim_half = index.rem %wave, %c2 : index
+  %pos_last = index.add %pos0, %c15 : index
+  %key_count = index.add %pos_last, %c1 : index
+  %rounded = index.add %key_count, %c32 : index
+  %less = index.sub %rounded, %c1 : index
+  %key_tiles = index.div %less, %c32 : index
+  %group = index.constant 8 : index
+  %heads_per_workgroup = index.constant 4 : index
+  %head_first = index.madd %kv, %group, %head_in_group : index
+  %head_value = index.madd %hgroup, %heads_per_workgroup, %head_first : index
+  %head = index.assume %head_value [range(%head_value, 0, 31), lt(%head_value, %query_heads)] : index
+  %chalf = index.constant 128 : index
+  %dim_base = index.mul %dim_half, %chalf : index
+
+  %k_bytes = index.constant 16896 : offset
+  %k_tile = buffer.alloca<workgroup> align(16) %k_bytes : buffer
+  %k_view = buffer.view %k_tile[%origin] : buffer -> view<32x264xf16>
+  %vt_bytes = index.constant 20480 : offset
+  %vt_tile = buffer.alloca<workgroup> align(16) %vt_bytes : buffer
+  %vt_view = buffer.view %vt_tile[%origin] : buffer -> view<256x40xf16>
+  // S^T partials: [wave][key block][16 keys x 16 tokens] f32.
+  %s_bytes = index.constant 16384 : offset
+  %s_tile = buffer.alloca<workgroup> align(16) %s_bytes : buffer
+  %s_view = buffer.view %s_tile[%origin] : buffer -> view<256x16xf32>
+
+  // This wave's half of Q^T as MMA rhs, held for the whole key loop: lane column = token, 16 dims each.
+  %q_view = buffer.view %q[%origin] : buffer -> view<[%tokens]x[%query_heads]x256xf32>
+  %q_token_value = index.add %first_token, %lane_col : index
+  %q_token = index.assume %q_token_value [lt(%q_token_value, %tokens)] : index
+  %qd0_o = index.constant 0 : index
+  %qd1_o = index.constant 16 : index
+  %qf0, %qf1 = func.call @attention_h256_prepare_query_pair(%dim_base, %tokens, %query_heads, %q_view, %q_token, %head, %c16, %qd0_o, %qd1_o) : (index, index, index, view<[%tokens]x[%query_heads]x256xf32>, index, index, index, index, index) -> (vector<16xf16>, vector<16xf16>)
+  %qd2_o = index.constant 32 : index
+  %qd3_o = index.constant 48 : index
+  %qf2, %qf3 = func.call @attention_h256_prepare_query_pair(%dim_base, %tokens, %query_heads, %q_view, %q_token, %head, %c16, %qd2_o, %qd3_o) : (index, index, index, view<[%tokens]x[%query_heads]x256xf32>, index, index, index, index, index) -> (vector<16xf16>, vector<16xf16>)
+  %qd4_o = index.constant 64 : index
+  %qd5_o = index.constant 80 : index
+  %qf4, %qf5 = func.call @attention_h256_prepare_query_pair(%dim_base, %tokens, %query_heads, %q_view, %q_token, %head, %c16, %qd4_o, %qd5_o) : (index, index, index, view<[%tokens]x[%query_heads]x256xf32>, index, index, index, index, index) -> (vector<16xf16>, vector<16xf16>)
+  %qd6_o = index.constant 96 : index
+  %qd7_o = index.constant 112 : index
+  %qf6, %qf7 = func.call @attention_h256_prepare_query_pair(%dim_base, %tokens, %query_heads, %q_view, %q_token, %head, %c16, %qd6_o, %qd7_o) : (index, index, index, view<[%tokens]x[%query_heads]x256xf32>, index, index, index, index, index) -> (vector<16xf16>, vector<16xf16>)
+  %zero8 = vector.splatf 0.0 : vector<8xf32>
+  %init = vector.fragment<init> %zero8 shape [%c16, %c16] : vector<8xf32>
+  %zero_f = scalar.constant 0.0 : f32
+  %neg_big = scalar.constant -3.0000000000000001e+38 : f32
+  %scale = config.get @loomify.model.attention_scale : f32
+  %scale_v = vector.splat %scale : vector<8xf32>
+  %neg_v = vector.splat %neg_big : vector<8xf32>
+  %exchange = scalar.constant 16 : i32
+  %width = scalar.constant 32 : i32
+  %two_i32 = scalar.constant 2 : i32
+  %query_pos = index.add %pos0, %lane_col : index
+  %qp32 = index.cast %query_pos : index to i32
+  %qp_v = vector.splat %qp32 : vector<8xi32>
+  %half32 = index.cast %lane_half : index to i32
+  %row_off = vector.iota %half32 step %two_i32 : vector<8xi32>
+
+  // Staging slots: key = workitem % 32, dim segment = workitem / 32 (8 segments of 32 dims).
+  %st_key = index.rem %workitem, %c32 : index
+  %st_seg_value = index.div %workitem, %c32 : index
+  %cseg_n = index.constant 8 : index
+  %st_live = index.cmp ult, %st_seg_value, %cseg_n : index
+  %cseg_last = index.constant 7 : index
+  %st_seg = index.min %st_seg_value, %cseg_last : index
+  %cseg_w = index.constant 32 : index
+  %st_dim_value = index.mul %st_seg, %cseg_w : index
+  %st_dim = index.assume %st_dim_value [range(%st_dim_value, 0, 224)] : index
+  %kz = vector.splatf 0.0 : vector<32xf16>
+  // S exchange slots: mine and my partner's (wave ^ 1).
+  %my_s = index.mul %wave, %c32 : index
+  %partner_odd = index.cmp eq, %dim_half, %c0 : index
+  %partner_add = scf.select %partner_odd, %c1, %c0 : index
+  %partner_id_value = index.madd %head_in_group, %c2, %partner_add : index
+  %partner_id = index.assume %partner_id_value [range(%partner_id_value, 0, 7)] : index
+  %their_s = index.mul %partner_id, %c32 : index
+  %kb1 = index.constant 16 : index
+  %my_s1 = index.add %my_s, %kb1 : index
+  %their_s1 = index.add %their_s, %kb1 : index
+
+  %m_final, %l_final, %o0, %o1, %o2, %o3, %o4, %o5, %o6, %o7 = scf.for %kt = [%c0 to %key_tiles step %c1](%m = %neg_big : f32, %l = %zero_f : f32, %a0 = %init : vector<8xf32>, %a1 = %init : vector<8xf32>, %a2 = %init : vector<8xf32>, %a3 = %init : vector<8xf32>, %a4 = %init : vector<8xf32>, %a5 = %init : vector<8xf32>, %a6 = %init : vector<8xf32>, %a7 = %init : vector<8xf32>) -> (f32, f32, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) {
+    %tile_first = index.mul %kt, %c32 : index
+    scf.if %st_live {
+      %key_pos = index.add %tile_first, %st_key : index
+      %key_valid = index.cmp ule, %key_pos, %pos_last : index
+      %kvals, %vvals = scf.if %key_valid -> (vector<32xf16>, vector<32xf16>) {
+        %kp = index.assume %key_pos [range(%key_pos, 0, 262143)] : index
+        %physical_pos = func.call @qwen38_kv_position(%context, %rows, %map_origin, %kp, %pool) : (index, buffer, offset, index, index) -> (index)
+        %relative = index.scale %physical_pos, %position_bytes : index, offset -> offset
+        %k_offset = index.add %key_origin, %relative : offset
+        %v_offset = index.add %value_origin, %relative : offset
+        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<[%kv_heads]x256xf16>
+        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<[%kv_heads]x256xf16>
+        %kh = vector.load %k_cache[%kv, %st_dim] : view<[%kv_heads]x256xf16> -> vector<32xf16>
+        %vh = vector.load %v_cache[%kv, %st_dim] : view<[%kv_heads]x256xf16> -> vector<32xf16>
+        scf.yield %kh, %vh : vector<32xf16>, vector<32xf16>
+      } else {
+        scf.yield %kz, %kz : vector<32xf16>, vector<32xf16>
+      }
+      vector.store %kvals, %k_view[%st_key, %st_dim] : vector<32xf16>, view<32x264xf16>
+      scf.for %j = [%c0 to %cseg_w step %c1] unroll {
+        %vj = vector.extract %vvals[%j] : vector<32xf16> -> f16
+        %vt_row_value = index.add %st_dim, %j : index
+        %vt_row = index.assume %vt_row_value [range(%vt_row_value, 0, 255)] : index
+        view.store %vj, %vt_view[%vt_row, %st_key] : f16, view<256x40xf16>
+      }
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %tf32 = index.cast %tile_first : index to i32
+    %s0_3 = func.call @attention_h256_qk_four_fragments(%dim_base, %qd0_o, %k_view, %kb0_row, %c16, %qf0, %init, %qd1_o, %qf1, %qd2_o, %qf2, %qd3_o, %qf3) : (index, index, view<32x264xf16>, index, index, vector<16xf16>, vector<8xf32>, index, vector<16xf16>, index, vector<16xf16>, index, vector<16xf16>) -> (vector<8xf32>)
+    %s0_7 = func.call @attention_h256_qk_four_fragments(%dim_base, %qd4_o, %k_view, %kb0_row, %c16, %qf4, %s0_3, %qd5_o, %qf5, %qd6_o, %qf6, %qd7_o, %qf7) : (index, index, view<32x264xf16>, index, index, vector<16xf16>, vector<8xf32>, index, vector<16xf16>, index, vector<16xf16>, index, vector<16xf16>) -> (vector<8xf32>)
+    vector.fragment.store<result> %s0_7, %s_view[%my_s, %c0] shape [%c16, %c16] : vector<8xf32>, view<256x16xf32>
+    %s1_3 = func.call @attention_h256_qk_four_fragments(%dim_base, %qd0_o, %k_view, %kb1_row, %c16, %qf0, %init, %qd1_o, %qf1, %qd2_o, %qf2, %qd3_o, %qf3) : (index, index, view<32x264xf16>, index, index, vector<16xf16>, vector<8xf32>, index, vector<16xf16>, index, vector<16xf16>, index, vector<16xf16>) -> (vector<8xf32>)
+    %s1_7 = func.call @attention_h256_qk_four_fragments(%dim_base, %qd4_o, %k_view, %kb1_row, %c16, %qf4, %s1_3, %qd5_o, %qf5, %qd6_o, %qf6, %qd7_o, %qf7) : (index, index, view<32x264xf16>, index, index, vector<16xf16>, vector<8xf32>, index, vector<16xf16>, index, vector<16xf16>, index, vector<16xf16>) -> (vector<8xf32>)
+    vector.fragment.store<result> %s1_7, %s_view[%my_s1, %c0] shape [%c16, %c16] : vector<8xf32>, view<256x16xf32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %sp0 = vector.fragment.load<result> %s_view[%their_s, %c0] shape [%c16, %c16] : view<256x16xf32> -> vector<8xf32>
+    %st0 = vector.addf %s0_7, %sp0 : vector<8xf32>
+    %sc0 = vector.mulf %st0, %scale_v : vector<8xf32>
+    %base0 = scalar.addi %tf32, %kbo0 : i32
+    %base0_v = vector.splat %base0 : vector<8xi32>
+    %kpos0 = vector.addi %base0_v, %row_off : vector<8xi32>
+    %causal0 = vector.cmpi sle, %kpos0, %qp_v : vector<8xi32> -> vector<8xi1>
+    %masked0 = vector.select %causal0, %sc0, %neg_v : vector<8xf32>
+    %lmax0 = vector.reduce<maxnumf> %masked0, %neg_big : vector<8xf32>, f32
+    %sp1 = vector.fragment.load<result> %s_view[%their_s1, %c0] shape [%c16, %c16] : view<256x16xf32> -> vector<8xf32>
+    %st1 = vector.addf %s1_7, %sp1 : vector<8xf32>
+    %sc1 = vector.mulf %st1, %scale_v : vector<8xf32>
+    %base1 = scalar.addi %tf32, %kbo1 : i32
+    %base1_v = vector.splat %base1 : vector<8xi32>
+    %kpos1 = vector.addi %base1_v, %row_off : vector<8xi32>
+    %causal1 = vector.cmpi sle, %kpos1, %qp_v : vector<8xi32> -> vector<8xi1>
+    %masked1 = vector.select %causal1, %sc1, %neg_v : vector<8xf32>
+    %lmax1 = vector.reduce<maxnumf> %masked1, %neg_big : vector<8xf32>, f32
+    %lmax = scalar.maxnumf %lmax0, %lmax1 : f32
+    %omax, %omax_u = kernel.subgroup.shuffle<xor> %lmax, %exchange, %width : f32, i32, i32
+    %tmax = scalar.maxnumf %lmax, %omax : f32
+    %m_new = scalar.maxnumf %m, %tmax : f32
+    %m_shift = scalar.subf %m, %m_new : f32
+    %alpha = scalar.expf<afn> %m_shift : f32
+    %m_new_v = vector.splat %m_new : vector<8xf32>
+    %ls0, %pt0 = func.call @attention_h256_probability_fragment(%masked0, %m_new_v, %causal0, %zero8, %zero_f, %e0, %exchange, %width, %e1, %e2, %e3, %e4, %e5, %e6, %e7, %hi_half, %c16) : (vector<8xf32>, vector<8xf32>, vector<8xi1>, vector<8xf32>, f32, index, i32, i32, index, index, index, index, index, index, index, i1, index) -> (f32, vector<16xf16>)
+    %ls1, %pt1 = func.call @attention_h256_probability_fragment(%masked1, %m_new_v, %causal1, %zero8, %zero_f, %e0, %exchange, %width, %e1, %e2, %e3, %e4, %e5, %e6, %e7, %hi_half, %c16) : (vector<8xf32>, vector<8xf32>, vector<8xi1>, vector<8xf32>, f32, index, i32, i32, index, index, index, index, index, index, index, i1, index) -> (f32, vector<16xf16>)
+    %lsum = scalar.addf %ls0, %ls1 : f32
+    %osum, %osum_u = kernel.subgroup.shuffle<xor> %lsum, %exchange, %width : f32, i32, i32
+    %tsum = scalar.addf %lsum, %osum : f32
+    %l_scaled = scalar.mulf %l, %alpha : f32
+    %l_new = scalar.addf %l_scaled, %tsum : f32
+    %alpha_v = vector.splat %alpha : vector<8xf32>
+    %on0, %on1 = func.call @attention_h256_pv_fragment_pair(%a0, %alpha_v, %dim_base, %qd0_o, %vt_view, %kb0_row, %c16, %pt0, %kb1_row, %pt1, %a1, %qd1_o) : (vector<8xf32>, vector<8xf32>, index, index, view<256x40xf16>, index, index, vector<16xf16>, index, vector<16xf16>, vector<8xf32>, index) -> (vector<8xf32>, vector<8xf32>)
+    %on2, %on3 = func.call @attention_h256_pv_fragment_pair(%a2, %alpha_v, %dim_base, %qd2_o, %vt_view, %kb0_row, %c16, %pt0, %kb1_row, %pt1, %a3, %qd3_o) : (vector<8xf32>, vector<8xf32>, index, index, view<256x40xf16>, index, index, vector<16xf16>, index, vector<16xf16>, vector<8xf32>, index) -> (vector<8xf32>, vector<8xf32>)
+    %on4, %on5 = func.call @attention_h256_pv_fragment_pair(%a4, %alpha_v, %dim_base, %qd4_o, %vt_view, %kb0_row, %c16, %pt0, %kb1_row, %pt1, %a5, %qd5_o) : (vector<8xf32>, vector<8xf32>, index, index, view<256x40xf16>, index, index, vector<16xf16>, index, vector<16xf16>, vector<8xf32>, index) -> (vector<8xf32>, vector<8xf32>)
+    %on6, %on7 = func.call @attention_h256_pv_fragment_pair(%a6, %alpha_v, %dim_base, %qd6_o, %vt_view, %kb0_row, %c16, %pt0, %kb1_row, %pt1, %a7, %qd7_o) : (vector<8xf32>, vector<8xf32>, index, index, view<256x40xf16>, index, index, vector<16xf16>, index, vector<16xf16>, vector<8xf32>, index) -> (vector<8xf32>, vector<8xf32>)
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.yield %m_new, %l_new, %on0, %on1, %on2, %on3, %on4, %on5, %on6, %on7 : f32, f32, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+  }
+  // O^T / l, gate, store through a transposed strided view: (dim row, token col) -> out[token, head*D + dim].
+  %one_f = scalar.constant 1.0 : f32
+  %inv_l = scalar.divf %one_f, %l_final : f32
+  %inv_v = vector.splat %inv_l : vector<8xf32>
+  %output_head_width = index.constant 256 : index
+  %output_width = index.mul %query_heads, %output_head_width : index
+  %out_layout = encoding.layout.strided [%c1, %output_width] : encoding<layout>
+  %out_first_a = index.mul %first_token, %output_width : index
+  %cdim = index.constant 256 : index
+  %head_col = index.mul %head, %cdim : index
+  %head_half = index.add %head_col, %dim_base : index
+  %out_first = index.add %out_first_a, %head_half : index
+  %four = index.constant 4 : offset
+  %out_offset = index.scale %out_first, %four : index, offset -> offset
+  %out_view = buffer.view %out[%out_offset] : buffer -> view<128x16xf32, %out_layout>
+  %gate_view = buffer.view %gate[%out_offset] : buffer -> view<128x16xf32, %out_layout>
+  %ou0 = vector.mulf %o0, %inv_v : vector<8xf32>
+  %ou3 = func.call @attention_h256_store_gated_fragment_group(%out_layout, %gate_view, %qd0_o, %c0, %c16, %ou0, %out_view, %o1, %inv_v, %qd1_o, %o2, %qd2_o, %o3) : (encoding<layout>, view<128x16xf32, %out_layout>, index, index, index, vector<8xf32>, view<128x16xf32, %out_layout>, vector<8xf32>, vector<8xf32>, index, vector<8xf32>, index, vector<8xf32>) -> (vector<8xf32>)
+  %ou6 = func.call @attention_h256_store_gated_fragment_group(%out_layout, %gate_view, %qd3_o, %c0, %c16, %ou3, %out_view, %o4, %inv_v, %qd4_o, %o5, %qd5_o, %o6) : (encoding<layout>, view<128x16xf32, %out_layout>, index, index, index, vector<8xf32>, view<128x16xf32, %out_layout>, vector<8xf32>, vector<8xf32>, index, vector<8xf32>, index, vector<8xf32>) -> (vector<8xf32>)
+  %gf6 = vector.fragment.load<result> %gate_view[%qd6_o, %c0] shape [%c16, %c16] : view<128x16xf32, %out_layout> -> vector<8xf32>
+  %of6 = vector.mulf %ou6, %gf6 : vector<8xf32>
+  vector.fragment.store<result> %of6, %out_view[%qd6_o, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+  %ou7 = vector.mulf %o7, %inv_v : vector<8xf32>
+  %gf7 = vector.fragment.load<result> %gate_view[%qd7_o, %c0] shape [%c16, %c16] : view<128x16xf32, %out_layout> -> vector<8xf32>
+  %of7 = vector.mulf %ou7, %gf7 : vector<8xf32>
+  vector.fragment.store<result> %of7, %out_view[%qd7_o, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+  kernel.return
+}
+
+config.decl @llm.platform.attention.h256.workgroup_size : index
+
+target.decl @llm.platform.target.wave64
+
+template.decl @llm.attention.h256_span_wmma_body(%epoch: buffer, %rows: buffer, %layer_origin: offset, %query: buffer, %gate: buffer, %state: buffer, %output: buffer)
+
+kernel.decl @qwen38_attention_clear_attended(%C: index) launch(%C_arg: index, %out: buffer)
+
+kernel.decl @qwen38_attention_spans_f16_wmma(%C: index, %spans: index) launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %query: buffer, %gate: buffer, %state: buffer, %output: buffer)
+
+template.decl @llm.attention.decode_qwen(%C: index, %spans: index, %layer_origin: offset, %epoch: buffer, %rows: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer)
+
+kernel.def target(@llm.platform.target.wave64) @attention_h256_span_fallback(%tokens: index, %epoch_for_grid: buffer) {
+  %sixteen = index.constant 16 : index
+  %tiles = index.div %tokens, %sixteen : index
+  %heads = config.get @loomify.model.query_heads : index
+  %threads = config.get @llm.platform.attention.h256.workgroup_size : index
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %full = func.call readonly @attention_h256_flash2_full_span(%epoch_for_grid, %tokens) : (buffer, index) -> (i1)
+  %groups = scf.select %full, %zero, %tiles : index
+  %bounded = index.assume %groups [range(%groups, 0, 32)] : index
+  kernel.launch.config workgroups(%bounded, %heads, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %query: buffer, %gate: buffer, %state: buffer, %output: buffer) {
+  template.apply<@llm.attention.h256_span_wmma_body>(%epoch, %rows, %layer_origin, %query, %gate, %state, %output) : (buffer, buffer, offset, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+config.decl @loomify.model.head_size : index
+
+config.decl @loomify.model.query_size : index
+
+template.def<@llm.attention.decode_qwen> priority(20) @attention_h256_flash2_prefill(%C: index, %spans: index, %layer_origin: offset, %epoch: buffer, %rows: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer) where [range(%C, 128, 512), multiple_of(%C, 16), eq(%spans, 1)] {
+  %h = config.get @loomify.model.head_size : index
+  %qh = config.get @loomify.model.query_heads : index
+  %kh = config.get @loomify.model.kv_heads : index
+  %width = config.get @loomify.model.query_size : index
+  %stride = config.get @qwen.model.kv_plane_token_bytes : index
+  %head_size = index.constant 256 : index
+  %group_size = index.constant 8 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %expected_heads = index.mul %kh, %group_size : index
+  %expected_width = index.mul %qh, %head_size : index
+  %kv_width = index.mul %kh, %head_size : index
+  %expected_stride = index.mul %kv_width, %two : index
+  %head_ok = index.cmp eq, %h, %head_size : index
+  %group_ok = index.cmp eq, %qh, %expected_heads : index
+  %positive = index.cmp uge, %kh, %one : index
+  %bounded = index.cmp ule, %kh, %four : index
+  %head_count_ok = scalar.andi %positive, %bounded : i1
+  %expected_geometry = scalar.andi %head_ok, %group_ok : i1
+  %geometry_ok = scalar.andi %expected_geometry, %head_count_ok : i1
+  %width_ok = index.cmp eq, %width, %expected_width : index
+  %stride_ok = index.cmp eq, %stride, %expected_stride : index
+  %layout_ok = scalar.andi %width_ok, %stride_ok : i1
+  %use_flash2 = scalar.andi %geometry_ok, %layout_ok : i1
+  kernel.launch @qwen38_attention_clear_attended[%C](%C, %output) : [index](index, buffer)
+  scf.if %use_flash2 {
+    kernel.launch @attention_h256_flash2[%C, %epoch](%C, %epoch, %rows, %layer_origin, %query, %gate, %cache, %output) : [index, buffer](index, buffer, buffer, offset, buffer, buffer, buffer, buffer)
+    kernel.launch @attention_h256_span_fallback[%C, %epoch](%epoch, %rows, %layer_origin, %query, %gate, %cache, %output) : [index, buffer](buffer, buffer, offset, buffer, buffer, buffer, buffer)
+  } else {
+    kernel.launch @qwen38_attention_spans_f16_wmma[%C, %spans](%epoch, %rows, %layer_origin, %query, %gate, %cache, %output) : [index, index](buffer, buffer, offset, buffer, buffer, buffer, buffer)
+  }
+  template.return
+}
+
+// Accumulate four 16-channel products per half-head key fragment.
+func.def inline @attention_h256_qk_four_fragments(%dim_base: index, %qd0_o: index, %k_view: view<32x264xf16>, %kb0_row: index, %c16: index, %qf0: vector<16xf16>, %init: vector<8xf32>, %qd1_o: index, %qf1: vector<16xf16>, %qd2_o: index, %qf2: vector<16xf16>, %qd3_o: index, %qf3: vector<16xf16>) -> (vector<8xf32>) {
+  %kc0_0 = index.add %dim_base, %qd0_o : index
+  %kl0_0 = vector.fragment.load<lhs> %k_view[%kb0_row, %kc0_0] shape [%c16, %c16] : view<32x264xf16> -> vector<16xf16>
+  %s0_0 = vector.mma %kl0_0, %qf0, %init : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %kc0_1 = index.add %dim_base, %qd1_o : index
+  %kl0_1 = vector.fragment.load<lhs> %k_view[%kb0_row, %kc0_1] shape [%c16, %c16] : view<32x264xf16> -> vector<16xf16>
+  %s0_1 = vector.mma %kl0_1, %qf1, %s0_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %kc0_2 = index.add %dim_base, %qd2_o : index
+  %kl0_2 = vector.fragment.load<lhs> %k_view[%kb0_row, %kc0_2] shape [%c16, %c16] : view<32x264xf16> -> vector<16xf16>
+  %s0_2 = vector.mma %kl0_2, %qf2, %s0_1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %kc0_3 = index.add %dim_base, %qd3_o : index
+  %kl0_3 = vector.fragment.load<lhs> %k_view[%kb0_row, %kc0_3] shape [%c16, %c16] : view<32x264xf16> -> vector<16xf16>
+  %s0_3 = vector.mma %kl0_3, %qf3, %s0_2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  func.return %s0_3 : vector<8xf32>
+}
+
+// Rescale the carried numerator and add both probability fragments.
+func.def inline @attention_h256_pv_fragment_pair(%a0: vector<8xf32>, %alpha_v: vector<8xf32>, %dim_base: index, %qd0_o: index, %vt_view: view<256x40xf16>, %kb0_row: index, %c16: index, %pt0: vector<16xf16>, %kb1_row: index, %pt1: vector<16xf16>, %a1: vector<8xf32>, %qd1_o: index) -> (vector<8xf32>, vector<8xf32>) {
+  %os0 = vector.mulf %a0, %alpha_v : vector<8xf32>
+  %vr0 = index.add %dim_base, %qd0_o : index
+  %vl0_0 = vector.fragment.load<lhs> %vt_view[%vr0, %kb0_row] shape [%c16, %c16] : view<256x40xf16> -> vector<16xf16>
+  %on0_0 = vector.mma %vl0_0, %pt0, %os0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %vl0_1 = vector.fragment.load<lhs> %vt_view[%vr0, %kb1_row] shape [%c16, %c16] : view<256x40xf16> -> vector<16xf16>
+  %on0 = vector.mma %vl0_1, %pt1, %on0_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %os1 = vector.mulf %a1, %alpha_v : vector<8xf32>
+  %vr1 = index.add %dim_base, %qd1_o : index
+  %vl1_0 = vector.fragment.load<lhs> %vt_view[%vr1, %kb0_row] shape [%c16, %c16] : view<256x40xf16> -> vector<16xf16>
+  %on1_0 = vector.mma %vl1_0, %pt0, %os1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %vl1_1 = vector.fragment.load<lhs> %vt_view[%vr1, %kb1_row] shape [%c16, %c16] : view<256x40xf16> -> vector<16xf16>
+  %on1 = vector.mma %vl1_1, %pt1, %on1_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  func.return %on0, %on1 : vector<8xf32>, vector<8xf32>
+}
+
+// Load the prepared query once and keep its half-precision fragments in registers.
+func.def inline @attention_h256_prepare_query_pair(%dim_base: index, %tokens: index, %query_heads: index, %q_view: view<[%tokens]x[%query_heads]x256xf32>, %q_token: index, %head: index, %c16: index, %qd0_o: index, %qd1_o: index) -> (vector<16xf16>, vector<16xf16>) {
+  %qd0_v = index.add %dim_base, %qd0_o : index
+  %qd0 = index.assume %qd0_v [range(%qd0_v, 0, 240)] : index
+  %qraw0 = vector.load %q_view[%q_token, %head, %qd0] : view<[%tokens]x[%query_heads]x256xf32> -> vector<16xf32>
+  %qh0 = vector.fptrunc %qraw0 : vector<16xf32> to vector<16xf16>
+  %qf0 = vector.fragment<rhs> %qh0 shape [%c16, %c16] : vector<16xf16>
+  %qd1_v = index.add %dim_base, %qd1_o : index
+  %qd1 = index.assume %qd1_v [range(%qd1_v, 0, 240)] : index
+  %qraw1 = vector.load %q_view[%q_token, %head, %qd1] : view<[%tokens]x[%query_heads]x256xf32> -> vector<16xf32>
+  %qh1 = vector.fptrunc %qraw1 : vector<16xf32> to vector<16xf16>
+  %qf1 = vector.fragment<rhs> %qh1 shape [%c16, %c16] : vector<16xf16>
+  func.return %qf0, %qf1 : vector<16xf16>, vector<16xf16>
+}
+
+// Each lane owns alternating keys. Interleave both lane halves for the V product.
+func.def inline @attention_h256_probability_fragment(%masked0: vector<8xf32>, %m_new_v: vector<8xf32>, %causal0: vector<8xi1>, %zero8: vector<8xf32>, %zero_f: f32, %e0: index, %exchange: i32, %width: i32, %e1: index, %e2: index, %e3: index, %e4: index, %e5: index, %e6: index, %e7: index, %hi_half: i1, %c16: index) -> (f32, vector<16xf16>) {
+  %sh0 = vector.subf %masked0, %m_new_v : vector<8xf32>
+  %pe0 = vector.expf<afn> %sh0 : vector<8xf32>
+  %p0 = vector.select %causal0, %pe0, %zero8 : vector<8xf32>
+  %ls0 = vector.reduce<addf> %p0, %zero_f : vector<8xf32>, f32
+  %pi0_0 = vector.extract %p0[%e0] : vector<8xf32> -> f32
+  %po0_0, %pu0_0 = kernel.subgroup.shuffle<xor> %pi0_0, %exchange, %width : f32, i32, i32
+  %pi0_1 = vector.extract %p0[%e1] : vector<8xf32> -> f32
+  %po0_1, %pu0_1 = kernel.subgroup.shuffle<xor> %pi0_1, %exchange, %width : f32, i32, i32
+  %pi0_2 = vector.extract %p0[%e2] : vector<8xf32> -> f32
+  %po0_2, %pu0_2 = kernel.subgroup.shuffle<xor> %pi0_2, %exchange, %width : f32, i32, i32
+  %pi0_3 = vector.extract %p0[%e3] : vector<8xf32> -> f32
+  %po0_3, %pu0_3 = kernel.subgroup.shuffle<xor> %pi0_3, %exchange, %width : f32, i32, i32
+  %pi0_4 = vector.extract %p0[%e4] : vector<8xf32> -> f32
+  %po0_4, %pu0_4 = kernel.subgroup.shuffle<xor> %pi0_4, %exchange, %width : f32, i32, i32
+  %pi0_5 = vector.extract %p0[%e5] : vector<8xf32> -> f32
+  %po0_5, %pu0_5 = kernel.subgroup.shuffle<xor> %pi0_5, %exchange, %width : f32, i32, i32
+  %pi0_6 = vector.extract %p0[%e6] : vector<8xf32> -> f32
+  %po0_6, %pu0_6 = kernel.subgroup.shuffle<xor> %pi0_6, %exchange, %width : f32, i32, i32
+  %pi0_7 = vector.extract %p0[%e7] : vector<8xf32> -> f32
+  %po0_7, %pu0_7 = kernel.subgroup.shuffle<xor> %pi0_7, %exchange, %width : f32, i32, i32
+  %partner0 = vector.from_elements %po0_0, %po0_1, %po0_2, %po0_3, %po0_4, %po0_5, %po0_6, %po0_7 : vector<8xf32>
+  %even0 = scf.select %hi_half, %partner0, %p0 : vector<8xf32>
+  %odd0 = scf.select %hi_half, %p0, %partner0 : vector<8xf32>
+  %pt0_f = vector.interleave<0> %even0, %odd0 : vector<8xf32>, vector<8xf32> -> vector<16xf32>
+  %pt0_h = vector.fptrunc %pt0_f : vector<16xf32> to vector<16xf16>
+  %pt0 = vector.fragment<rhs> %pt0_h shape [%c16, %c16] : vector<16xf16>
+  func.return %ls0, %pt0 : f32, vector<16xf16>
+}
+
+// Normalize and gate the transposed output fragments before publication.
+func.def inline @attention_h256_store_gated_fragment_group(%out_layout: encoding<layout>, %gate_view: view<128x16xf32, %out_layout>, %qd0_o: index, %c0: index, %c16: index, %ou0: vector<8xf32>, %out_view: view<128x16xf32, %out_layout>, %o1: vector<8xf32>, %inv_v: vector<8xf32>, %qd1_o: index, %o2: vector<8xf32>, %qd2_o: index, %o3: vector<8xf32>) -> (vector<8xf32>) {
+  %gf0 = vector.fragment.load<result> %gate_view[%qd0_o, %c0] shape [%c16, %c16] : view<128x16xf32, %out_layout> -> vector<8xf32>
+  %of0 = vector.mulf %ou0, %gf0 : vector<8xf32>
+  vector.fragment.store<result> %of0, %out_view[%qd0_o, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+  %ou1 = vector.mulf %o1, %inv_v : vector<8xf32>
+  %gf1 = vector.fragment.load<result> %gate_view[%qd1_o, %c0] shape [%c16, %c16] : view<128x16xf32, %out_layout> -> vector<8xf32>
+  %of1 = vector.mulf %ou1, %gf1 : vector<8xf32>
+  vector.fragment.store<result> %of1, %out_view[%qd1_o, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+  %ou2 = vector.mulf %o2, %inv_v : vector<8xf32>
+  %gf2 = vector.fragment.load<result> %gate_view[%qd2_o, %c0] shape [%c16, %c16] : view<128x16xf32, %out_layout> -> vector<8xf32>
+  %of2 = vector.mulf %ou2, %gf2 : vector<8xf32>
+  vector.fragment.store<result> %of2, %out_view[%qd2_o, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32, %out_layout>
+  %ou3 = vector.mulf %o3, %inv_v : vector<8xf32>
+  func.return %ou3 : vector<8xf32>
+}

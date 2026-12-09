@@ -77,6 +77,25 @@ AttentionProducts SelectAttentionProducts(const model::ModelDescriptor &model) {
   return selected;
 }
 
+bool HasH256Flash2(const model::ModelDescriptor &model, ScheduleFacts facts,
+                   uint64_t context_capacity) {
+  if ((facts.platform != "amdgpu:gfx11-generic" &&
+       facts.platform != "amdgpu:gfx1151") ||
+      facts.prefill_capacity < 128 || context_capacity > 32768)
+    return false;
+  return std::any_of(
+      model.layers.begin(), model.layers.end(), [&](const auto &layer) {
+        const auto key =
+            layer.key_head_width ? layer.key_head_width : model.key_head_width;
+        const auto value = layer.value_head_width ? layer.value_head_width
+                                                  : model.value_head_width;
+        return layer.kind == model::LayerKind::kAttention &&
+               layer.attention_window == 0 && key == 256 && value == key &&
+               layer.kv_heads >= 1 && layer.kv_heads <= 4 &&
+               layer.query_heads == 8 * layer.kv_heads;
+      });
+}
+
 bool HasChunkedGdn(const model::ModelDescriptor &model, ScheduleFacts facts) {
   if ((facts.platform != "amdgpu:gfx11-generic" &&
        facts.platform != "amdgpu:gfx1151") ||
@@ -197,6 +216,8 @@ SchedulePlan PlanSchedules(const model::ModelDescriptor &model,
   }
   if (HasIndexedExpertsR8(model, facts.platform))
     plan.products.push_back(resources::kGfx11IndexedExpertsR8);
+  if (HasH256Flash2(model, facts, context_capacity))
+    plan.products.push_back(resources::kGfx11AttentionH256Flash2);
   if (HasChunkedGdn(model, facts))
     plan.products.push_back(resources::kGfx11ChunkedGdn);
   const auto add = [&](std::string_view operation, uint32_t layer,

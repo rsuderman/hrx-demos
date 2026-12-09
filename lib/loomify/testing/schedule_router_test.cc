@@ -59,6 +59,33 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
             }));
 }
 
+TEST(ScheduleRouter, AddsH256Flash2ForGlobalGqa8Prefill) {
+  model::ModelDescriptor model;
+  model.key_head_width = model.value_head_width = 256;
+  auto &layer = model.layers.emplace_back();
+  layer.kind = model::LayerKind::kAttention;
+  layer.kv_heads = 2;
+  layer.query_heads = 16;
+  const auto products = [&](std::string_view platform, uint64_t rows,
+                            uint64_t context) {
+    return PlanSchedules(model, {platform, rows}, context, {}, true).products;
+  };
+  const std::vector<const char *> expected{
+      resources::kGfx11AttentionH256Flash2};
+  EXPECT_EQ(products("amdgpu:gfx11-generic", 128, 32768), expected);
+  EXPECT_TRUE(products("amdgpu:gfx1151", 127, 32768).empty());
+  EXPECT_TRUE(products("amdgpu:gfx1151", 128, 65536).empty());
+  EXPECT_TRUE(products("vm", 128, 32768).empty());
+  layer.kv_heads = 4;
+  layer.query_heads = 32;
+  EXPECT_EQ(products("amdgpu:gfx1151", 512, 8192), expected);
+  layer.query_heads = 16;
+  EXPECT_TRUE(products("amdgpu:gfx1151", 512, 8192).empty());
+  layer.query_heads = 32;
+  layer.attention_window = 512;
+  EXPECT_TRUE(products("amdgpu:gfx1151", 512, 8192).empty());
+}
+
 TEST(ScheduleRouter, AddsChunkedGdnForQualifiedPrefillGeometry) {
   model::ModelDescriptor model;
   auto &ssm = model.ssm.emplace();

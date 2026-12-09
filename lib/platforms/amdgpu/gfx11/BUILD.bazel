@@ -46,6 +46,11 @@ loom_merge(
     ],
 )
 
+loom_merge(
+    name = "attention_h256_flash2_implementation",
+    srcs = ["attention_h256_flash2.loom"],
+)
+
 exports_files(["attention_h512.loom"])
 
 loom_merge(

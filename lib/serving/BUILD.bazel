@@ -49,6 +49,7 @@ _PRODUCTS = {
     "//lib/text/output:schema.loom": "kTextOutputSchema",
     "//lib/platforms/amdgpu/gfx11:attention_decode_implementation": "kGfx11AttentionDecode",
     "//lib/platforms/amdgpu/gfx11:attention_h128_implementation": "kGfx11AttentionH128Gqa2",
+    "//lib/platforms/amdgpu/gfx11:attention_h256_flash2_implementation": "kGfx11AttentionH256Flash2",
     "//lib/platforms/amdgpu/gfx11:attention_h256_implementation": "kGfx11AttentionH256Schedule",
     "//lib/platforms/amdgpu/gfx11:attention_h512_implementation": "kGfx11AttentionH512Schedule",
     "//lib/platforms/amdgpu/gfx11/experts:indexed_r8_implementation": "kGfx11IndexedExpertsR8",

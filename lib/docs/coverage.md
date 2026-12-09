@@ -1434,6 +1434,8 @@ source literals; no numerical family branch selects formatting.
 
 ### Shared scaled H256 attention
 
+The [H256 Flash2 schedule](../platforms/amdgpu/gfx11/attention_h256_flash2.loom) shares each F16 K/V tile across four query heads and pairs wave32s for F32 score and output accumulation. The gated GQA8 route uses it for one complete prefill span of 128–512 rows in multiples of 16, with the existing span WMMA provider for partial spans.
+
 The [ordinary evaluator](../programs/decoder/scaled_attention.loom) owns static
 small/bulk selection and complementary signed runtime-count guards. The gfx11
 [H256/H512 tiled body](../platforms/amdgpu/gfx11/attention_h512.loom) reuses the
