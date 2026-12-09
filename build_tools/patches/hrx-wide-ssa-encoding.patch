@@ -1,0 +1,397 @@
+diff --git a/loom/src/loom/format/bytecode/reader/scoped_type_impl.inl b/loom/src/loom/format/bytecode/reader/scoped_type_impl.inl
+index 30e96f5..7826493 100644
+--- a/loom/src/loom/format/bytecode/reader/scoped_type_impl.inl
++++ b/loom/src/loom/format/bytecode/reader/scoped_type_impl.inl
+@@ -57,6 +57,7 @@ static bool loom_bytecode_read_complete_type(
+         materializer->decoder, cursor, kind, scope->value_count,
+         LOOM_BYTECODE_ATTRIBUTE_TABLES(materializer)->encodings.count, &shape));
+     uint16_t target_encoding = 0;
++    loom_encoding_flags_t target_encoding_flags = 0;
+     if (shape.attachment == LOOM_BYTECODE_ENCODING_ATTACHMENT_STATIC) {
+ #if LOOM_BYTECODE_ATTRIBUTE_SELECTED
+       LOOM_BYTECODE_RETURN_IF_REJECTED(
+@@ -67,11 +68,12 @@ static bool loom_bytecode_read_complete_type(
+ #endif
+     } else if (shape.attachment == LOOM_BYTECODE_ENCODING_ATTACHMENT_SSA) {
+       const loom_value_id_t value_id = scope->values[shape.encoding_ordinal];
+-      if (value_id > UINT16_MAX) {
++      if (value_id > LOOM_TYPE_ENCODING_VALUE_ID_MAX) {
+         return loom_bytecode_type_emit_invalid_scoped_record(
+             materializer->decoder, cursor, IREE_SV("encoding_value"));
+       }
+       target_encoding = (uint16_t)value_id;
++      target_encoding_flags = loom_type_ssa_encoding_flags(value_id);
+     }
+     for (uint8_t i = 0; i < shape.rank; ++i) {
+       if (shape.dynamic_axes & (1u << i)) {
+@@ -86,10 +88,7 @@ static bool loom_bytecode_read_complete_type(
+       LOOM_BYTECODE_RETURN_IF_REJECTED(LOOM_BYTECODE_TYPE_PROJECT_COMPLETED(
+           materializer, cursor, scope, shape.element_ordinal << 1, &element));
+       loom_type_t type = loom_type_reference_view(
+-          NULL, shape.rank, shape.dimensions, target_encoding,
+-          shape.attachment == LOOM_BYTECODE_ENCODING_ATTACHMENT_SSA
+-              ? LOOM_ENCODING_FLAG_SSA
+-              : 0);
++          NULL, shape.rank, shape.dimensions, target_encoding, target_encoding_flags);
+       LOOM_BYTECODE_RETURN_IF_REJECTED(loom_bytecode_type_bind_reference_element(
+           materializer->decoder, materializer->output_module, element,
+           kind_offset, &type));
+@@ -104,10 +103,7 @@ static bool loom_bytecode_read_complete_type(
+         (shape.rank <= 2 ? LOOM_TYPE_FLAG_INLINE_DIMS : 0) |
+             (!shape.dynamic_axes ? LOOM_TYPE_FLAG_ALL_STATIC : 0));
+     type.encoding_id = target_encoding;
+-    type.encoding_flags =
+-        shape.attachment == LOOM_BYTECODE_ENCODING_ATTACHMENT_SSA
+-            ? LOOM_ENCODING_FLAG_SSA
+-            : 0;
++    type.encoding_flags = target_encoding_flags;
+     if (kind == LOOM_TYPE_VIEW) {
+       type = loom_type_view_with_alignment(type, shape.access_alignment);
+     }
+diff --git a/loom/src/loom/format/text/parser/types.c b/loom/src/loom/format/text/parser/types.c
+index ad253b4..a90cab1 100644
+--- a/loom/src/loom/format/text/parser/types.c
++++ b/loom/src/loom/format/text/parser/types.c
+@@ -499,7 +499,11 @@ static iree_status_t loom_parse_type_encoding(
+     loom_value_id_t enc_value_id = LOOM_VALUE_ID_INVALID;
+     LOOM_PARSE_RESOLVE_TYPE_REFERENCE(parser, token, mode, &enc_value_id);
+     *out_encoding_id = (uint16_t)enc_value_id;
+-    *out_encoding_flags = LOOM_ENCODING_FLAG_SSA;
++    if (enc_value_id > LOOM_TYPE_ENCODING_VALUE_ID_MAX) {
++      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
++                              "SSA encoding reference exceeds type capacity");
++    }
++    *out_encoding_flags = loom_type_ssa_encoding_flags(enc_value_id);
+     return iree_ok_status();
+   }
+ 
+diff --git a/loom/src/loom/import/cxx/value/partition.cc b/loom/src/loom/import/cxx/value/partition.cc
+index 4e75984..d76e08d 100644
+--- a/loom/src/loom/import/cxx/value/partition.cc
++++ b/loom/src/loom/import/cxx/value/partition.cc
+@@ -88,14 +88,13 @@ loom_type_t make_view_type(const loom_type_t& element,
+ loom_type_t BoundTypeStorage::with_encoding(
+     loom_type_t result, std::optional<loom_value_id_t> encoding) {
+   if (encoding) {
+-    if (*encoding > UINT16_MAX) {
++    if (*encoding > LOOM_TYPE_ENCODING_VALUE_ID_MAX) {
+       check(iree_make_status(
+           IREE_STATUS_RESOURCE_EXHAUSTED,
+           "encoding value ID %u exceeds the shaped type limit of %u", *encoding,
+-          UINT16_MAX));
++          LOOM_TYPE_ENCODING_VALUE_ID_MAX));
+     }
+-    result.encoding_id = static_cast<uint16_t>(*encoding);
+-    result.encoding_flags = LOOM_ENCODING_FLAG_SSA;
++    result = loom_type_with_ssa_encoding(result, *encoding);
+   }
+   return result;
+ }
+diff --git a/loom/src/loom/import/cxx/value/shaped_types_test.cc b/loom/src/loom/import/cxx/value/shaped_types_test.cc
+index cd3f8da..b5f8772 100644
+--- a/loom/src/loom/import/cxx/value/shaped_types_test.cc
++++ b/loom/src/loom/import/cxx/value/shaped_types_test.cc
+@@ -101,11 +101,11 @@ TEST_F(ShapedTypesWithModuleTest, ProjectsPipelinePayloadAndHandleFamilies) {
+ 
+   // Both direct operation construction and flattened signatures enforce the
+   // encoding representation limit before narrowing a module-local identity.
+-  const loom_value_id_t maximum_dependencies[] = {11, UINT16_MAX};
++  const loom_value_id_t maximum_dependencies[] = {11, LOOM_TYPE_ENCODING_VALUE_ID_MAX};
+   auto maximum_tile =
+       dynamic_tile.bind_type(maximum_dependencies, tile_storage);
+-  EXPECT_EQ(loom_type_encoding_value_id(maximum_tile), UINT16_MAX);
+-  const loom_value_id_t overflowing_dependencies[] = {11, UINT16_MAX + 1u};
++  EXPECT_EQ(loom_type_encoding_value_id(maximum_tile), LOOM_TYPE_ENCODING_VALUE_ID_MAX);
++  const loom_value_id_t overflowing_dependencies[] = {11, LOOM_TYPE_ENCODING_VALUE_ID_MAX + 1u};
+   try {
+     dynamic_tile.bind_type(overflowing_dependencies, tile_storage);
+     FAIL() << "encoding identity was truncated";
+@@ -255,16 +255,16 @@ TEST(ShapedTypesTest, ViewPartitionsPreservePlainAndEncodedSourceTypes) {
+   EXPECT_EQ(loom_type_encoding_value_id(plane_types[2]), 12u);
+ 
+   const auto& plane_partition = static_cast<const ViewPartition&>(plane);
+-  const loom_value_id_t maximum_dependencies[] = {11, UINT16_MAX};
++  const loom_value_id_t maximum_dependencies[] = {11, LOOM_TYPE_ENCODING_VALUE_ID_MAX};
+   auto maximum_view =
+       plane_partition.bind_type(maximum_dependencies, plane_storage);
+-  EXPECT_EQ(loom_type_encoding_value_id(maximum_view), UINT16_MAX);
+-  const loom_value_id_t overflowing_dependencies[] = {11, UINT16_MAX + 1u};
++  EXPECT_EQ(loom_type_encoding_value_id(maximum_view), LOOM_TYPE_ENCODING_VALUE_ID_MAX);
++  const loom_value_id_t overflowing_dependencies[] = {11, LOOM_TYPE_ENCODING_VALUE_ID_MAX + 1u};
+   EXPECT_THROW(
+       plane_partition.bind_type(overflowing_dependencies, plane_storage),
+       StatusError);
+-  const loom_value_id_t overflowing_ids[] = {11, UINT16_MAX + 1u,
+-                                             UINT16_MAX + 2u};
++  const loom_value_id_t overflowing_ids[] = {11, LOOM_TYPE_ENCODING_VALUE_ID_MAX + 1u,
++                                             LOOM_TYPE_ENCODING_VALUE_ID_MAX + 2u};
+   EXPECT_THROW(types.append_bound(source_type("Plane"), owner, overflowing_ids,
+                                   plane_storage, plane_types),
+                StatusError);
+diff --git a/loom/src/loom/ir/type_refs.c b/loom/src/loom/ir/type_refs.c
+index 65d4465..9245a9d 100644
+--- a/loom/src/loom/ir/type_refs.c
++++ b/loom/src/loom/ir/type_refs.c
+@@ -132,18 +132,15 @@ bool loom_type_shape_equal_after_value_remap(
+ static bool loom_type_encoding_equal_after_value_remap(
+     const loom_module_t* module, loom_type_t source_type,
+     loom_type_t target_type, const loom_type_value_remap_t* remap) {
+-  if (source_type.encoding_flags != target_type.encoding_flags) {
+-    return false;
+-  }
+   if (!loom_type_has_ssa_encoding(source_type)) {
+-    return source_type.encoding_id == target_type.encoding_id;
++    return loom_type_encoding_equals(source_type, target_type);
+   }
+-  loom_value_id_t remapped_value = loom_type_remap_value(
+-      module, remap, (loom_value_id_t)loom_type_encoding_value_id(source_type));
+-  if (remapped_value > UINT16_MAX) {
++  if (!loom_type_has_ssa_encoding(target_type)) {
+     return false;
+   }
+-  return (uint16_t)remapped_value == target_type.encoding_id;
++  loom_value_id_t remapped_value = loom_type_remap_value(
++      module, remap, (loom_value_id_t)loom_type_encoding_value_id(source_type));
++  return remapped_value == loom_type_encoding_value_id(target_type);
+ }
+ 
+ static bool loom_type_sequence_equal_after_value_remap(
+@@ -858,7 +855,9 @@ loom_type_hash_after_value_remap(const loom_module_t* module, loom_type_t type,
+   }
+   uint32_t hash = loom_structural_hash_initialize();
+   hash = loom_structural_hash_mix_u32(hash, type.header);
+-  hash = loom_structural_hash_mix_u16(hash, type.encoding_flags);
++  hash = loom_structural_hash_mix_u16(
++      hash, loom_type_has_ssa_encoding(type) ? LOOM_ENCODING_FLAG_SSA
++                                             : type.encoding_flags);
+ 
+   const loom_type_kind_t kind = loom_type_kind(type);
+   if (!loom_type_kind_is_valid(kind)) {
+diff --git a/loom/src/loom/ir/types.h b/loom/src/loom/ir/types.h
+index ca64c6b..3072247 100644
+--- a/loom/src/loom/ir/types.h
++++ b/loom/src/loom/ir/types.h
+@@ -399,10 +399,10 @@ enum loom_type_flags_e {
+ 
+ // Encoding flag bits for the encoding_flags field of loom_type_t.
+ //
+-// When LOOM_ENCODING_FLAG_SSA is set, encoding_id holds a value_id
+-// (uint16_t) referencing an encoding-typed SSA value instead of a
+-// module encoding table index. This enables dynamic encodings that
+-// propagate through function signatures as SSA values.
++// For an SSA attachment, encoding_id holds the low bits of a value ID and
++// the remaining bits sit above LOOM_ENCODING_FLAG_SSA in encoding_flags.
++// Shaped types with static encodings keep their original 16-bit table index.
++// Other kinds, including parameterized types, retain their existing payloads.
+ //
+ enum loom_encoding_flag_bits_e {
+   LOOM_ENCODING_FLAG_SSA = (1u << 0),
+@@ -429,7 +429,7 @@ typedef struct loom_type_t {
+ 
+   union {
+     // Shaped-type encoding table index (1-based, zero for no encoding), or
+-    // an SSA value ID when LOOM_ENCODING_FLAG_SSA is set.
++    // the low 16 bits of an SSA value ID when LOOM_ENCODING_FLAG_SSA is set.
+     uint16_t encoding_id;
+     // Generated family key for LOOM_TYPE_PARAMETERIZED; zero for unkeyed
+     // explicit descriptors. The descriptor still owns schema and lifetime.
+@@ -912,8 +912,23 @@ static inline bool loom_type_has_static_encoding(loom_type_t type) {
+ 
+ // Returns the SSA value_id for a dynamic encoding. Only valid when
+ // loom_type_has_ssa_encoding() returns true.
+-static inline uint16_t loom_type_encoding_value_id(loom_type_t type) {
+-  return type.encoding_id;
++static inline loom_value_id_t loom_type_encoding_value_id(loom_type_t type) {
++  return type.encoding_id |
++         ((loom_value_id_t)(type.encoding_flags >> 1) << 16);
++}
++
++// Leaves the static encoding namespace and the compact type row unchanged.
++#define LOOM_TYPE_ENCODING_VALUE_ID_MAX UINT32_C(0x7fffffff)
++static inline loom_encoding_flags_t loom_type_ssa_encoding_flags(
++    loom_value_id_t value_id) {
++  return (loom_encoding_flags_t)(((value_id >> 16) << 1) |
++                                 LOOM_ENCODING_FLAG_SSA);
++}
++static inline loom_type_t loom_type_with_ssa_encoding(
++    loom_type_t type, loom_value_id_t value_id) {
++  type.encoding_id = (uint16_t)value_id;
++  type.encoding_flags = loom_type_ssa_encoding_flags(value_id);
++  return type;
+ }
+ 
+ //===----------------------------------------------------------------------===//
+diff --git a/loom/src/loom/ir/value_replacement.c b/loom/src/loom/ir/value_replacement.c
+index d588010..5dd501e 100644
+--- a/loom/src/loom/ir/value_replacement.c
++++ b/loom/src/loom/ir/value_replacement.c
+@@ -151,17 +151,17 @@ loom_remap_leaf_type(loom_type_remap_context_t* context, loom_type_t* type,
+     const loom_value_id_t encoding = loom_type_encoding_value_id(*type);
+     loom_value_id_t remapped_encoding;
+     if (loom_remap_value(context, encoding, &remapped_encoding)) {
+-      if (remapped_encoding > UINT16_MAX) {
++      if (remapped_encoding > LOOM_TYPE_ENCODING_VALUE_ID_MAX) {
+         if (!loom_remap_is_lookup(context)) {
+           return iree_make_status(
+               IREE_STATUS_OUT_OF_RANGE,
+-              "cannot store value %%%u in a 16-bit SSA encoding reference",
++              "cannot store value %%%u in an SSA encoding reference",
+               (unsigned)remapped_encoding);
+         }
+         *out_representable = false;
+         return iree_ok_status();
+       }
+-      type->encoding_id = (uint16_t)remapped_encoding;
++      *type = loom_type_with_ssa_encoding(*type, remapped_encoding);
+       changed = true;
+     }
+   }
+diff --git a/loom/src/loom/ir/value_replacement_test.cc b/loom/src/loom/ir/value_replacement_test.cc
+index b28199b..21fac2b 100644
+--- a/loom/src/loom/ir/value_replacement_test.cc
++++ b/loom/src/loom/ir/value_replacement_test.cc
+@@ -686,7 +686,7 @@ TEST_F(ValueReplacementTest, RegisterPayloadAndExistingCanonicalResultSurvive) {
+   EXPECT_EQ(module_->types.count, count);
+ }
+ 
+-TEST_F(ValueReplacementTest, EncodingOverflowDoesNotChangeTheCarrier) {
++TEST_F(ValueReplacementTest, ReplacesEncodingAboveUint16) {
+   const auto old_encoding = Carrier(loom_type_encoding());
+   loom_value_id_t new_encoding = old_encoding;
+   while (new_encoding <= UINT16_MAX) {
+@@ -697,37 +697,12 @@ TEST_F(ValueReplacementTest, EncodingOverflowDoesNotChangeTheCarrier) {
+                                       loom_dim_pack_static(4), old_encoding);
+   original.encoding_flags = LOOM_ENCODING_FLAG_SSA;
+   const auto carrier = Carrier(original);
+-  IREE_EXPECT_STATUS_IS(
+-      IREE_STATUS_OUT_OF_RANGE,
+-      loom_module_replace_value_type_uses(module_, old_encoding, new_encoding));
+-  ExpectSame(loom_module_value_type(module_, carrier), original);
+-  ExpectDependencies(carrier, {old_encoding});
+-
+-  const loom_type_value_remap_t remap = {
+-      .source_values = &old_encoding,
+-      .target_values = &new_encoding,
+-      .count = 1,
+-  };
+-  ScopedLookup lookup(module_, &remap);
+-  bool equal = true;
+   IREE_ASSERT_OK(
+-      loom_type_remap_lookup_equal(&lookup.value, original, original, &equal));
+-  EXPECT_FALSE(equal);
+-  EXPECT_FALSE(lookup.value.state_initialized);
+-
+-  const auto prefix = Carrier(loom_type_none());
+-  const auto destination = Carrier(loom_type_none());
+-  const loom_value_id_t sources[] = {old_id_, carrier, old_encoding};
+-  const loom_value_id_t targets[] = {prefix, destination, new_encoding};
+-  IREE_EXPECT_STATUS_IS(
+-      IREE_STATUS_OUT_OF_RANGE,
+-      loom_module_assign_value_types(module_, sources, targets,
+-                                     IREE_ARRAYSIZE(sources)));
+-  ExpectSame(loom_module_value_type(module_, prefix),
+-             loom_type_scalar(LOOM_SCALAR_TYPE_INDEX));
+-  ExpectSame(loom_module_value_type(module_, destination), loom_type_none());
+-  ExpectDependencies(destination, {});
+-  ExpectDependencies(carrier, {old_encoding});
++      loom_module_replace_value_type_uses(module_, old_encoding, new_encoding));
++  const auto result = loom_module_value_type(module_, carrier);
++  EXPECT_TRUE(loom_type_has_ssa_encoding(result));
++  EXPECT_EQ(loom_type_encoding_value_id(result), new_encoding);
++  ExpectDependencies(carrier, {new_encoding});
+ }
+ 
+ TEST_F(ValueReplacementTest, PlainAndTinyTuplesNeedNoScratchBlocks) {
+diff --git a/loom/src/loom/ops/test/verify.c b/loom/src/loom/ops/test/verify.c
+index e832e65..f00bc13 100644
+--- a/loom/src/loom/ops/test/verify.c
++++ b/loom/src/loom/ops/test/verify.c
+@@ -129,15 +129,15 @@ static loom_value_id_t loom_test_map_callee_value_id(
+ static bool loom_test_signature_encoding_matches(
+     const loom_test_callee_signature_t* signature, const loom_op_t* call_op,
+     loom_type_t call_type, loom_type_t callee_type) {
+-  if (call_type.encoding_flags != callee_type.encoding_flags) {
+-    return false;
++  if (!loom_type_has_ssa_encoding(callee_type)) {
++    return loom_type_encoding_equals(call_type, callee_type);
+   }
+-  if (!iree_all_bits_set(callee_type.encoding_flags, LOOM_ENCODING_FLAG_SSA)) {
+-    return call_type.encoding_id == callee_type.encoding_id;
++  if (!loom_type_has_ssa_encoding(call_type)) {
++    return false;
+   }
+-  return call_type.encoding_id ==
+-         (uint16_t)loom_test_map_callee_value_id(signature, call_op,
+-                                                 callee_type.encoding_id);
++  return loom_type_encoding_value_id(call_type) ==
++         loom_test_map_callee_value_id(signature, call_op,
++                                       loom_type_encoding_value_id(callee_type));
+ }
+ 
+ static bool loom_test_signature_dim_matches(
+diff --git a/loom/src/loom/rewrite/remap_payload.c b/loom/src/loom/rewrite/remap_payload.c
+index 6b9fbdb..8fa390c 100644
+--- a/loom/src/loom/rewrite/remap_payload.c
++++ b/loom/src/loom/rewrite/remap_payload.c
+@@ -85,13 +85,13 @@ static iree_status_t loom_ir_remap_leaf_type(loom_ir_remap_t* remap,
+     loom_value_id_t target_value = LOOM_VALUE_ID_INVALID;
+     IREE_RETURN_IF_ERROR(loom_ir_remap_resolve_value(
+         remap, loom_type_encoding_value_id(source_type), &target_value));
+-    if (target_value > UINT16_MAX) {
++    if (target_value > LOOM_TYPE_ENCODING_VALUE_ID_MAX) {
+       return iree_make_status(
+           IREE_STATUS_OUT_OF_RANGE,
+-          "cannot store target value %%%u in a 16-bit SSA encoding reference",
++          "cannot store target value %%%u in an SSA encoding reference",
+           (unsigned)target_value);
+     }
+-    target_type.encoding_id = (uint16_t)target_value;
++    target_type = loom_type_with_ssa_encoding(target_type, target_value);
+   } else if (loom_type_has_static_encoding(source_type)) {
+     target_type.encoding_id = target_encoding_id;
+   }
+diff --git a/loom/src/loom/transforms/kernel/stage_loop_carried_fragments.c b/loom/src/loom/transforms/kernel/stage_loop_carried_fragments.c
+index df6a992..43194bd 100644
+--- a/loom/src/loom/transforms/kernel/stage_loop_carried_fragments.c
++++ b/loom/src/loom/transforms/kernel/stage_loop_carried_fragments.c
+@@ -802,8 +802,7 @@ static iree_status_t loom_stage_loop_carried_fragments_rewrite(
+         LOOM_TYPE_VIEW, loom_type_element_type(base->payload_type),
+         view_dimensions[1], view_dimensions[2], /*encoding_id=*/0);
+   }
+-  view_type.encoding_id = (uint16_t)layout_value;
+-  view_type.encoding_flags = LOOM_ENCODING_FLAG_SSA;
++  view_type = loom_type_with_ssa_encoding(view_type, layout_value);
+   loom_op_t* view_op = NULL;
+   // Building the result canonicalizes the type and clones rank-3 dimensions
+   // into the module arena before |view_dimensions| leaves scope.
+diff --git a/loom/src/loom/transforms/symbol/template_applicability.c b/loom/src/loom/transforms/symbol/template_applicability.c
+index ac23092..f5cb200 100644
+--- a/loom/src/loom/transforms/symbol/template_applicability.c
++++ b/loom/src/loom/transforms/symbol/template_applicability.c
+@@ -427,8 +427,12 @@ loom_decision_truth_t loom_template_applicability_evaluate_input(
+     const uint32_t expected = requirement->expected_is_argument
+                                   ? arguments[requirement->expected]
+                                   : (uint16_t)requirement->expected;
++    const bool has_ssa_encoding = loom_type_has_ssa_encoding(type);
++    const uint32_t encoding_id = has_ssa_encoding
++                                     ? loom_type_encoding_value_id(type)
++                                     : type.encoding_id;
+     return loom_template_input_match_encoding(
+-        module, type.encoding_id, loom_type_has_ssa_encoding(type), expected,
++        module, encoding_id, has_ssa_encoding, expected,
+         requirement->expected_is_argument, facts);
+   }
+   const loom_predicate_t predicate = loom_input_requirement_dimension_predicate(
+diff --git a/loom/src/loom/verify/verify_value_types.c b/loom/src/loom/verify/verify_value_types.c
+index 9aaff11..d0f26fa 100644
+--- a/loom/src/loom/verify/verify_value_types.c
++++ b/loom/src/loom/verify/verify_value_types.c
+@@ -449,7 +449,7 @@ static void loom_verify_encoding_ref(loom_verify_state_t* state,
+   if (!loom_type_has_ssa_encoding(type)) {
+     return;
+   }
+-  uint16_t encoding_value_id = loom_type_encoding_value_id(type);
++  loom_value_id_t encoding_value_id = loom_type_encoding_value_id(type);
+   if (encoding_value_id >= state->module->values.count) {
+     char name_buffer[64];
+     loom_diagnostic_param_t params[] = {

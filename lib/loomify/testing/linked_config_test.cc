@@ -1016,6 +1016,34 @@ protected:
     }
   }
 };
+TEST_P(LinkedConfigTest, PreservesEncodingReferencesAboveUint16) {
+  std::string source = "func.def @ordinary_values() {\n";
+  for (uint32_t i = 0; i <= UINT16_MAX; ++i) {
+    source += "  %v" + std::to_string(i) + " = index.constant 1 : index\n";
+  }
+  source += R"loom(
+  func.return
+}
+func.def public @encoded_view(%storage: buffer, %width: index) -> (f32) {
+  %zero = index.constant 0 : offset
+  %layout = encoding.layout.strided [%width, 1] : encoding<layout>
+  %view = buffer.view %storage[%zero] : buffer -> view<2x4xf32, %layout>
+  %value = view.load %view[1, 2] : view<2x4xf32, %layout> -> f32
+  func.return %value : f32
+}
+)loom";
+  const auto path = SaveVariant(source, "large-scoped-encoding");
+  ASSERT_FALSE(path.empty()) << parse_error;
+  loomc_module_t *raw = nullptr;
+  std::string error;
+  ASSERT_TRUE(hrx::loom::ReadLinkProduct(context.get(), workspace.get(), path,
+                                         &raw, &error, nullptr, nullptr))
+      << error;
+  Module reloaded(raw, loomc_module_release);
+  const auto text = Text(reloaded.get());
+  EXPECT_NE(text.find("view<2x4xf32, %layout>"), std::string::npos);
+}
+
 TEST_P(LinkedConfigTest, MatrixAllocationsAndActualRequests) {
   for (int rows : {1, 16, 17, 64, 65, 128, 129, 256, 257, 512}) {
     SCOPED_TRACE(rows);

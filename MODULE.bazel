@@ -16,6 +16,7 @@ git_override(
     patches = [
         "//build_tools:patches/hrx-unreachable-low-calls.patch",
         "//build_tools:patches/hrx-command-compile-cache.patch",
+        "//build_tools:patches/hrx-wide-ssa-encoding.patch",
     ],
     remote = "https://github.com/ROCm/hrx-system.git",
 )
