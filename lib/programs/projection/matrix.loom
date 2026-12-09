@@ -102,6 +102,50 @@ template.decl @llm.projection.prepare_canonical_prefix(%capacity: index, %input_
 
 template.decl @llm.projection.matrix(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
+kernel.decl @llm.platform.q8_integer_m256(%rows: index, %k: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %packed: buffer, %weight: buffer, %output: buffer)
+
+// The raw-Q8 integer path is qualified only where complete-boundary trials
+// beat the scaled-F16 incumbent. T256 admits K1024; larger buckets require
+// K2048, and N128 alignment excludes the measured N1088 hot regression.
+func.def pure inline @llm.projection.q8_integer_m256_shape(%rows: index, %k: index, %n: index, %tag: index) -> (i1) {
+  %zero = index.constant 0 : index
+  %q8 = index.constant 8 : index
+  %m256 = index.constant 256 : index
+  %k1024 = index.constant 1024 : index
+  %k2048 = index.constant 2048 : index
+  %n512 = index.constant 512 : index
+  %n128 = index.constant 128 : index
+  %format = index.cmp eq, %tag, %q8 : index
+  %row_remainder = index.rem %rows, %m256 : index
+  %rows_aligned = index.cmp eq, %row_remainder, %zero : index
+  %enough_rows = index.cmp uge, %rows, %m256 : index
+  %k_remainder = index.rem %k, %m256 : index
+  %k_aligned = index.cmp eq, %k_remainder, %zero : index
+  %enough_k = index.cmp uge, %k, %k1024 : index
+  %n_remainder = index.rem %n, %n128 : index
+  %n_aligned = index.cmp eq, %n_remainder, %zero : index
+  %enough_n = index.cmp uge, %n, %n512 : index
+  %is_t256 = index.cmp eq, %rows, %m256 : index
+  %large_k = index.cmp uge, %k, %k2048 : index
+  %bucket = scalar.ori %is_t256, %large_k : i1
+  %rows_ok = scalar.andi %enough_rows, %rows_aligned : i1
+  %k_ok = scalar.andi %enough_k, %k_aligned : i1
+  %n_ok = scalar.andi %enough_n, %n_aligned : i1
+  %shape0 = scalar.andi %rows_ok, %k_ok : i1
+  %shape1 = scalar.andi %shape0, %n_ok : i1
+  %shape = scalar.andi %shape1, %bucket : i1
+  %eligible = scalar.andi %format, %shape : i1
+  func.return %eligible : i1
+}
+
+template.decl @llm.platform.projection.q8_integer_m256_eligible(%rows: index, %k: index, %n: index, %tag: index) -> (i1)
+
+// Platforms without the raw integer product preserve the scaled-F16 route.
+template.def<@llm.platform.projection.q8_integer_m256_eligible> @llm_projection_q8_integer_m256_unavailable(%rows: index, %k: index, %n: index, %tag: index) -> (i1) {
+  %available = scalar.constant false : i1
+  template.return %available : i1
+}
+
 func.decl pure @llm.platform.projection.decode_rows_eligible(%C: index, %K: index, %N: index, %tag: index) -> (i1)
 
 template.decl @llm.platform.projection.decode_rows(%C: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
@@ -483,16 +527,27 @@ template.def<@llm.projection.matrix> @llm_projection_matrix_regular(%capacity: i
     %single_eligible = func.call pure @llm.projection.regular_eligible(%capacity, %input_width, %output_width, %tag) : (index, index, index, index) -> (i1)
     scf.if %single_eligible {
       %P = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)
-      %half = index.constant 2 : offset
-      %pair = index.constant 8 : offset
-      %origin = index.constant 0 : offset
-      %elements = index.mul %P, %input_width : index
-      %HB = index.scale %elements, %half : index, offset -> offset
-      %SB = index.scale %P, %pair : index, offset -> offset
-      %prepared = buffer.alloca<global> align(256) %HB : buffer
-      %scales = buffer.alloca<global> align(256) %SB : buffer
-      kernel.launch @llm.projection.prepare_scaled_f16[%capacity, %P, %input_width](%capacity, %P, %input_width, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
-      template.apply<@llm.projection.regular_store>(%capacity, %P, %input_width, %output_width, %tag, %weight_bytes, %count, %prepared, %scales, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      %integer_q8 = template.apply<@llm.platform.projection.q8_integer_m256_eligible>(%capacity, %input_width, %output_width, %tag) : (index, index, index, index) -> (i1)
+      scf.if %integer_q8 {
+        %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%input_width) : (index) -> (index)
+        %packet = index.constant 144 : offset
+        %groups = index.mul %capacity, %per_row : index
+        %packed_bytes = index.scale %groups, %packet : index, offset -> offset
+        %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
+        template.apply<@llm.projection.prepare_canonical_prefix>(%capacity, %input_width, %count, %input, %packed) : (index, index, buffer, buffer, buffer)
+        kernel.launch @llm.platform.q8_integer_m256[%capacity, %input_width, %output_width](%capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
+      } else {
+        %half = index.constant 2 : offset
+        %pair = index.constant 8 : offset
+        %origin = index.constant 0 : offset
+        %elements = index.mul %P, %input_width : index
+        %HB = index.scale %elements, %half : index, offset -> offset
+        %SB = index.scale %P, %pair : index, offset -> offset
+        %prepared = buffer.alloca<global> align(256) %HB : buffer
+        %scales = buffer.alloca<global> align(256) %SB : buffer
+        kernel.launch @llm.projection.prepare_scaled_f16[%capacity, %P, %input_width](%capacity, %P, %input_width, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+        template.apply<@llm.projection.regular_store>(%capacity, %P, %input_width, %output_width, %tag, %weight_bytes, %count, %prepared, %scales, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+      }
     } else {
       template.apply<@llm.projection.matrix_fallback>(%capacity, %input_width, %output_width, %tag, %weight_bytes, %count, %input, %weight, %output) : (index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
     }

@@ -657,6 +657,24 @@ std::vector<Input> Inputs() {
       dense_case(16, 64, 1, true);
     }
   }
+  // Raw Q8 integer-WMMA qualification and its measured fallback boundaries.
+  for (const auto &[name, rows, width, columns] :
+       std::vector<std::tuple<const char *, int, int, int>>{
+           {"dense_q8_integer_t256", 256, 1024, 1024},
+           {"dense_q8_integer_t512", 512, 2048, 1024},
+           {"dense_q8_integer_n64_control", 256, 2048, 1088},
+           {"dense_q8_integer_k_control", 512, 1024, 1024}}) {
+    Input v;
+    v.name = name;
+    v.tag = 8;
+    v.width = width;
+    v.rows = v.capacity = rows;
+    v.columns = columns;
+    v.bytes = columns * (width / 32) * 34;
+    v.matrix_route = true;
+    v.dense_arithmetic = 1;
+    cases.push_back(v);
+  }
   // Arithmetic permission belongs to the shared operation, not a model name.
   for (int columns : {17408, 17472}) {
     for (int arithmetic : {0, 1}) {
@@ -1114,13 +1132,22 @@ TEST_P(ProjectionMaterializationTest,
     const auto bytes = loomc_source_contents(printed.get());
     const std::string text(reinterpret_cast<const char *>(bytes.data),
                            bytes.data_length);
+    const bool integer_q8 = input.dense_arithmetic == 1 && input.tag == 8 &&
+                            input.rows >= 256 && input.rows % 256 == 0 &&
+                            input.width >= 1024 && input.width % 256 == 0 &&
+                            input.columns >= 512 && input.columns % 128 == 0 &&
+                            (input.rows == 256 || input.width >= 2048);
     const bool half = input.dense_arithmetic == 1 && input.rows > 16 &&
                       input.width % 256 == 0 && input.columns >= 64 &&
-                      input.columns % 64 == 0;
+                      input.columns % 64 == 0 && !integer_q8;
     EXPECT_EQ(text.find("kernel.launch @llm.platform." +
                         std::string("regular_projection.codec") +
                         std::to_string(input.tag) + "[") != std::string::npos,
               half)
+        << text;
+    EXPECT_EQ(text.find("kernel.launch @llm.platform.q8_integer_m256[") !=
+                  std::string::npos,
+              integer_q8)
         << text;
   }
   if (succeeded && input.gated_dense_route && !input.regular_pair) {

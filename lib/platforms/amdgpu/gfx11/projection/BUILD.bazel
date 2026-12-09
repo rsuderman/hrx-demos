@@ -39,6 +39,8 @@ filegroup(
         "q4k.loom",
         "q5k.loom",
         "q8.loom",
+        "q8_integer_m256.loom",
+        "integer_k32_accumulate_f32.loom",
         "scaled_f16.loom",
         "scaled_f16_contract.loom",
         "//lib/kernels/projection:storage_f16.loom",
