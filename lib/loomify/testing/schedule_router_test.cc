@@ -23,10 +23,10 @@ PlatformProfile OptionalProductsProfile(std::string_view selector) {
 }
 
 TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
-  constexpr std::string_view embedding =
-      "llm.platform.embedding.rms_q8_prefill";
   const std::vector<std::string_view> shared{
       "llm.platform.normalization.flat_scaled_f16_prefill",
+      "llm.platform.normalization.fused_q8_prefill",
+      "llm.platform.embedding.rms_q8_prefill",
       "llm.platform.projection.cooperative_raw_singleton",
       "llm.platform.projection.decode_rows_enabled",
       "llm.platform.attention.paged16.enabled",
@@ -48,35 +48,25 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
   };
   for (const auto &[capacity, binding] : cases) {
     auto expected = shared;
-    expected.insert(expected.begin() + 1, embedding);
     if (!binding.empty())
       expected.push_back(binding);
     expected.push_back("llm.platform.attention.llama_short_split");
     expected.push_back("llm.platform.attention.llama_fused_rope");
     EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx1151"), capacity}), expected);
     EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx11-generic"), capacity}),
-              (std::vector<std::string_view>{shared[5]}));
+              (std::vector<std::string_view>{
+                  "llm.platform.attention.wide_split_rows"}));
   }
-  EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx1151"), 512}),
-            (std::vector<std::string_view>{
-                shared[0],
-                embedding,
-                shared[1],
-                shared[2],
-                "llm.platform.projection.checked_gated_prefill",
-                "llm.platform.projection.donor_q4_prefill_shapes",
-                "llm.platform.projection.m256",
-                shared[3],
-                shared[4],
-                shared[5],
-                shared[6],
-                shared[7],
-                shared[8],
-                "llm.platform.attention.direct_flash2",
-                "llm.platform.attention.llama_short_split",
-                "llm.platform.attention.llama_direct_value_cache",
-                "llm.platform.attention.llama_fused_rope",
-            }));
+  auto full = shared;
+  full.insert(full.begin() + 5,
+              {"llm.platform.projection.checked_gated_prefill",
+               "llm.platform.projection.donor_q4_prefill_shapes",
+               "llm.platform.projection.m256"});
+  full.insert(full.end(), {"llm.platform.attention.direct_flash2",
+                           "llm.platform.attention.llama_short_split",
+                           "llm.platform.attention.llama_direct_value_cache",
+                           "llm.platform.attention.llama_fused_rope"});
+  EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx1151"), 512}), full);
 }
 
 TEST(ScheduleRouter, AddsH256Flash2ForGlobalGqa4And8Prefill) {

@@ -705,31 +705,60 @@ protected:
     loomc_target_profile_release(profile);
   }
   Module MaterializeGates(const model::ModelDescriptor &facts, uint64_t tokens,
-                          const char *provider) {
+                          const char *provider, bool enable_fused_q8 = false) {
     ConfigurationFacts configuration;
     std::string error;
     EXPECT_TRUE(DeriveConfiguration(facts, "immutable-gguf",
                                     {tokens, std::max<uint64_t>(tokens, 128)},
                                     &configuration, &error))
         << error;
+    const auto path = root + "/lib/architectures/qwen35/" + provider;
+    Module bound(nullptr, loomc_module_release);
+    if (enable_fused_q8) {
+      loomc_module_t *raw = nullptr;
+      if (!::hrx::loom::ReadLinkProduct(context, workspace, path, &raw, &error,
+                                        nullptr, nullptr)) {
+        ADD_FAILURE() << error;
+        return bound;
+      }
+      bound.reset(raw);
+      loomc_config_binding_t binding{
+          loomc_make_cstring_view(
+              "llm.platform.normalization.fused_q8_prefill"),
+          loomc_make_cstring_view("1")};
+      loomc_module_config_options_t options{};
+      options.config.bindings = &binding;
+      options.config.binding_count = 1;
+      loomc_result_t *result = nullptr;
+      const auto status = loomc_module_apply_config(
+          bound.get(), workspace, &options, loomc_allocator_system(), &result);
+      const bool applied =
+          Ok(status) && result && loomc_result_succeeded(result);
+      if (result)
+        loomc_result_release(result);
+      if (!applied) {
+        ADD_FAILURE() << "The mixed-packet capability could not be bound";
+        return Module(nullptr, loomc_module_release);
+      }
+    }
     loomc_module_t *module = nullptr;
     EXPECT_TRUE(LinkConfiguredProducts(
         context, workspace,
         configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
-        {root + "/lib/architectures/qwen35/" + provider,
-         root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
+        {path, root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
          root +
              "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
          root +
              "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
          root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
-        {"generated.qwen_epoch"}, true, &module, &error))
+        {"generated.qwen_epoch"}, true, &module, &error, nullptr, nullptr, {},
+        bound.get()))
         << error;
     return Module(module, loomc_module_release);
   }
   void InspectGdnGateInputs(loomc_module_t *module,
                             const model::ModelDescriptor &facts,
-                            uint64_t tokens = 3) {
+                            uint64_t tokens = 3, bool expect_fused_q8 = false) {
     loomc_module_t *raw = nullptr;
     ASSERT_TRUE(Ok(
         loomc_module_clone(module, workspace, loomc_allocator_system(), &raw)));
@@ -753,6 +782,7 @@ protected:
     std::set<loom_value_id_t> normalized_outputs;
     std::vector<const loom_op_t *> recurrences;
     size_t canonical_preparations = 0;
+    size_t fused_preparations = 0;
     Walk(loom_command_def_body(definition), [&](const loom_op_t *op) {
       if (!loom_kernel_launch_isa(op))
         return;
@@ -764,10 +794,19 @@ protected:
       if (kernel == "qwen38_rmsnorm_f32_prefill") {
         ASSERT_EQ(args.count, 5u);
         normalized_outputs.insert(args.values[4]);
+      } else if (kernel == "llm.rmsnorm.weighted_f32_q8_1_x4") {
+        ++canonical_preparations;
+        ++fused_preparations;
+        ASSERT_EQ(args.count, 7u);
+        normalized_outputs.insert(args.values[5]);
+        packed_inputs.emplace(args.values[6], args.values[5]);
       } else if (kernel == "ggml_quantize_q8_1_x4_f32") {
         ++canonical_preparations;
         ASSERT_EQ(args.count, 4u);
         packed_inputs.emplace(args.values[3], args.values[2]);
+      } else if (kernel == "ggml_quantize_q8_1_x4_counted_f32") {
+        ASSERT_EQ(args.count, 5u);
+        packed_inputs.emplace(args.values[4], args.values[3]);
       } else if (kernel == "qwen38_output_normalize_q8") {
         ASSERT_EQ(args.count, 5u);
         packed_inputs.emplace(args.values[4], args.values[2]);
@@ -792,8 +831,9 @@ protected:
       const bool raw = kernel == "llm.projection.f32_rows_kernel";
       const bool regular =
           kernel.find("llm.platform.regular_projection.codec") == 0;
+      const bool integer = kernel == "llm.platform.q5_integer_m256";
       if (args.count != (regular ? 9u : (raw ? 8u : 6u)) ||
-          (!raw && !regular && kernel.find("ggml_linear_") != 0))
+          (!raw && !regular && !integer && kernel.find("ggml_linear_") != 0))
         return;
       const size_t count_index = regular || raw ? 4u : 2u;
       const size_t input_index = regular || raw ? 5u : 3u;
@@ -838,9 +878,11 @@ protected:
         EXPECT_EQ(normalized_outputs.count(normalized), 1u) << name;
       }
       projections.emplace(
-          name, Projection{kernel, normalized, args.values[count_index],
-                           args.values[output_index], args.values[input_index],
-                           regular ? args.values[6] : LOOM_VALUE_ID_INVALID});
+          name,
+          Projection{kernel, normalized,
+                     integer ? LOOM_VALUE_ID_INVALID : args.values[count_index],
+                     args.values[output_index], args.values[input_index],
+                     regular ? args.values[6] : LOOM_VALUE_ID_INVALID});
     });
     size_t ordinal = 0;
     size_t expected_canonical_preparations = 0;
@@ -861,9 +903,20 @@ protected:
         EXPECT_EQ(
             qkv->second.kernel.find("llm.platform.regular_projection.codec"),
             0u);
-        EXPECT_EQ(
-            output->second.kernel.find("llm.platform.regular_projection.codec"),
-            0u);
+        if (output->second.kernel == "llm.platform.q5_integer_m256") {
+          EXPECT_EQ(tokens, 512u);
+          const auto role =
+              std::find_if(layer.tensors.begin(), layer.tensors.end(),
+                           [](const auto &tensor) {
+                             return tensor.role == "recurrent_output";
+                           });
+          ASSERT_NE(role, layer.tensors.end());
+          EXPECT_EQ(role->tensor.storage_type, 13u);
+        } else {
+          EXPECT_EQ(output->second.kernel.find(
+                        "llm.platform.regular_projection.codec"),
+                    0u);
+        }
         const auto gate = projections.find(prefix + "attn_gate.weight");
         ASSERT_NE(gate, projections.end());
         EXPECT_EQ(
@@ -891,6 +944,8 @@ protected:
         if (binding->tensor.storage_type == 0) {
           EXPECT_EQ(projection.kernel, "llm.projection.f32_rows_kernel");
           EXPECT_EQ(projection.count, recurrent.values[0]);
+        } else if (binding->tensor.storage_type == 8) {
+          EXPECT_EQ(projection.kernel, "ggml_linear_q8_0_q8_1_x4");
         } else {
           EXPECT_EQ(binding->tensor.storage_type, 13u);
           EXPECT_EQ(projection.kernel, "ggml_linear_q5k_q8_1_x4");
@@ -901,6 +956,8 @@ protected:
       }
     }
     EXPECT_EQ(ordinal, recurrences.size());
+    EXPECT_EQ(fused_preparations,
+              expect_fused_q8 ? expected_canonical_preparations : 0u);
     if (tokens > 16) {
       EXPECT_EQ(canonical_preparations, expected_canonical_preparations);
       for (const auto &layer : facts.layers) {
@@ -1222,6 +1279,20 @@ TEST_F(QwenModelTest, WideGdnUsesFlatInputsAndLogicalMatrixCapacity) {
         InspectGdnGateInputs(module.get(), facts, tokens);
         Compile(module.get());
       }
+    }
+  }
+}
+TEST_F(QwenModelTest, MixedGdnUsesOneF32AndCanonicalQ8Publication) {
+  for (const bool mixed_packets : {false, true}) {
+    const auto facts = testing::WithGdnGateFormats(
+        testing::QwenModelFacts(true), mixed_packets ? 8 : 0,
+        mixed_packets ? 8 : 0);
+    for (const char *provider :
+         {"implementation_text.loom", "implementation.loombc"}) {
+      SCOPED_TRACE(provider);
+      auto module = MaterializeGates(facts, 128, provider, true);
+      ASSERT_TRUE(module);
+      InspectGdnGateInputs(module.get(), facts, 128, mixed_packets);
     }
   }
 }

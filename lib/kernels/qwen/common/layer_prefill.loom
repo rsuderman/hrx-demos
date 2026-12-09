@@ -50,3 +50,61 @@ kernel.def export("qwen38_residual_add_f32_prefill") @qwen38_residual_add_f32_pr
   template.apply<@llm.residual_add_f32.row>(%hidden_size, %bounded_token_count, %token, %lhs, %rhs, %output) : (index, index, index, buffer, buffer, buffer)
   kernel.return
 }
+
+target.decl @llm.platform.target.wave32
+
+template.decl @llm.rmsnorm.row_inverse(%width: index, %divisor: f32, %rows: index, %row: index, %epsilon: f32, %input: view<[%rows]x[%width]xf32>) -> (f32)
+
+template.decl @ggml.quantize_q8_1_x4.cohort_values_policy(%slots: index, %slot: index, %native: i1, %mmq: i1, %publish: i1, %participates: i1, %groups: index, %group: index, %lane: index, %values: vector<4xf32>, %output: buffer)
+
+// One workgroup normalizes a logical row. Each wave publishes a complete
+// canonical Q8 packet from the same four values it stores to the F32 row.
+kernel.def target(@llm.platform.target.wave32) @llm.rmsnorm.weighted_f32_q8_1_x4(%rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %input: buffer, %gamma: buffer, %normalized: buffer, %packed: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 512)] : index
+  %width = index.assume %width_arg [range(%width_arg, 1024, 8192), multiple_of(%width_arg, 1024)] : index
+  %row_id = kernel.workgroup.id<x> : index
+  %row = index.assume %row_id [lt(%row_id, %rows)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
+  %zero = index.constant 0 : index
+  %four = index.constant 4 : index
+  %waves = index.constant 8 : index
+  %wave_size = index.constant 32 : index
+  %packet_width = index.constant 128 : index
+  %origin = index.constant 0 : offset
+  %width32 = index.cast %width : index to i32
+  %divisor = scalar.uitofp %width32 : i32 to f32
+  %x_buffer, %weight_buffer, %y_buffer, %q8_buffer = buffer.assume.noalias %input, %gamma, %normalized, %packed : buffer, buffer, buffer, buffer
+  %source = buffer.view %x_buffer[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %inverse = template.apply<@llm.rmsnorm.row_inverse>(%width, %divisor, %rows, %row, %epsilon, %source) : (index, f32, index, index, f32, view<[%rows]x[%width]xf32>) -> (f32)
+  %scale = vector.splat %inverse : vector<4xf32>
+  %weights = buffer.view %weight_buffer[%origin] : buffer -> view<[%width]xf32>
+  %out = buffer.view %y_buffer[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %wave = index.div %lane, %wave_size : index
+  %wave_lane = index.rem %lane, %wave_size : index
+  %word = index.mul %wave_lane, %four : index
+  %per_row = index.div %width, %packet_width : index
+  %row_packets = index.mul %row, %per_row : index
+  %groups = index.mul %rows, %per_row : index
+  %canonical = scalar.constant false : i1
+  %publish = scalar.constant true : i1
+  scf.for %base = [%zero to %per_row step %waves] {
+    %packet = index.add %base, %wave : index
+    %group = index.add %row_packets, %packet : index
+    %packet_start = index.mul %packet, %packet_width : index
+    %column0 = index.add %packet_start, %word : index
+    %column = index.assume %column0 [lt(%column0, %width)] : index
+    %values = vector.load %source[%row, %column] : view<[%rows]x[%width]xf32> -> vector<4xf32>
+    %gamma_values = vector.load %weights[%column] : view<[%width]xf32> -> vector<4xf32>
+    %rms = vector.mulf<nnan|ninf|nsz> %values, %scale : vector<4xf32>
+    %weighted = vector.mulf<nnan|ninf|nsz> %rms, %gamma_values : vector<4xf32>
+    vector.store %weighted, %out[%row, %column] : vector<4xf32>, view<[%rows]x[%width]xf32>
+    template.apply<@ggml.quantize_q8_1_x4.cohort_values_policy>(%waves, %wave, %canonical, %canonical, %publish, %publish, %groups, %group, %wave_lane, %weighted, %q8_buffer) : (index, index, i1, i1, i1, i1, index, index, index, vector<4xf32>, buffer)
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  kernel.return
+}

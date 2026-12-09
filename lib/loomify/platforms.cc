@@ -35,6 +35,7 @@ const std::array<PlatformProfile, 2> &RegisteredPlatforms() {
     tuned.selector = "amdgpu:gfx1151";
     tuned.capabilities.early_bindings = {
         {"llm.platform.normalization.flat_scaled_f16_prefill"},
+        {"llm.platform.normalization.fused_q8_prefill"},
         {"llm.platform.embedding.rms_q8_prefill"},
         {"llm.platform.projection.cooperative_raw_singleton"},
         {"llm.platform.projection.decode_rows_enabled"},

@@ -48,6 +48,10 @@ config.decl @qwen.model.qkv_capacity_bytes : index
 
 config.decl @loomify.model.rms_epsilon : f32
 
+config.def @llm.platform.normalization.fused_q8_prefill = 0 : %enabled: index where [range(%enabled, 0, 1)]
+
+kernel.decl @llm.rmsnorm.weighted_f32_q8_1_x4(%rows: index) launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %input: buffer, %gamma: buffer, %normalized: buffer, %packed: buffer)
+
 kernel.decl @qwen38_rmsnorm_f32_prefill(%token_count$33: index) launch(%token_count$34: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
 
 template.decl @llm.gdn.convolution(%capacity: index, %spans: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer)
@@ -157,13 +161,29 @@ command.def @qwen38_gdn_layer_prefill_body(%embedding_input: index, %token_count
     kernel.launch @llm.embedding.rms_q8[%token_count](%token_count, %ids, %embedding, %epsilon, %divisor, %attention_norm_weight, %residual, %normalized, %packed) : [index](index, buffer, view<[%bytes]xi8>, f32, f32, view<[%shape_hidden_size]xf32>, buffer, buffer, buffer)
     scf.yield %packed : buffer
   } else {
-    kernel.launch @qwen38_rmsnorm_f32_prefill[%token_count](%token_capacity, %epsilon, %residual, %attention_norm_weight, %normalized) : [index](index, f32, buffer, view<[%shape_hidden_size]xf32>, buffer)
+    %fused_q8_policy = config.get @llm.platform.normalization.fused_q8_prefill : index
+    %enabled = index.cmp ne, %fused_q8_policy, %zero : index
+    %qualified_width = index.constant 5120 : index
+    %width_ok = index.cmp eq, %hidden_size, %qualified_width : index
+    %platform_shape = scalar.andi %enabled, %width_ok : i1
+    %true = scalar.constant true : i1
+    %needs_q8 = scalar.xori %unpacked, %true : i1
+    %mixed_packets = scalar.andi %wide_matrix, %needs_q8 : i1
+    %fused_q8 = scalar.andi %platform_shape, %mixed_packets : i1
+    %ordinary_norm = scalar.xori %fused_q8, %true : i1
+    scf.if %ordinary_norm {
+      kernel.launch @qwen38_rmsnorm_f32_prefill[%token_count](%token_capacity, %epsilon, %residual, %attention_norm_weight, %normalized) : [index](index, f32, buffer, view<[%shape_hidden_size]xf32>, buffer)
+    }
     %input_packet = scf.if %unpacked -> (buffer) {
       // Raw narrow gates consume F32 directly; no consumer needs this packet.
       scf.yield %normalized : buffer
     } else {
       %packed = buffer.alloca<global> align(256) %hidden_q8_bytes : buffer
-      template.apply<@llm.projection.pack_input>(%canonical, %token_count, %token_capacity, %hidden_size, %zero, %fixed_count, %origin, %token_count_data, %normalized, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+      scf.if %fused_q8 {
+        kernel.launch @llm.rmsnorm.weighted_f32_q8_1_x4[%token_count](%token_count, %hidden_size, %epsilon, %residual, %attention_norm_weight, %normalized, %packed) : [index](index, index, f32, buffer, view<[%shape_hidden_size]xf32>, buffer, buffer)
+      } else {
+        template.apply<@llm.projection.pack_input>(%canonical, %token_count, %token_capacity, %hidden_size, %zero, %fixed_count, %origin, %token_count_data, %normalized, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+      }
       scf.yield %packed : buffer
     }
     scf.yield %input_packet : buffer
