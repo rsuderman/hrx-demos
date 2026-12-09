@@ -128,3 +128,18 @@ loom_provider_checks(
         "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )
+
+loom_provider_checks(
+    name = "ple_q8_lookup",
+    checks = ["ple_q8_lookup_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "ple_q8_lookup_provider",
+    provider_srcs = [
+        "//lib/architectures/qwen4exp:recurrent_packet.loom",
+        "//lib/kernels/projection:iq4_nl.loom",
+        "//lib/kernels/projection:q8_values.loom",
+        "//lib/kernels/qwen:ple_hash.loom",
+        "//lib/kernels/qwen:ple_lookup.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
+    ],
+)

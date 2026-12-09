@@ -40,8 +40,8 @@ struct Case {
 };
 std::vector<Case> Cases() {
   std::vector<Case> result;
-  for (int g : {12, 13})
-    for (int u : {12, 13})
+  for (int g : {8, 12, 13})
+    for (int u : {8, 12, 13})
       for (int d : {7, 8})
         result.push_back({1, g, u, d});
   for (int c : {17, 512}) {
@@ -65,7 +65,7 @@ std::vector<Case> Cases() {
     }
   for (int role = 0; role < 3; ++role) {
     Case x;
-    (role == 0 ? x.gate : role == 1 ? x.up : x.down) = role == 2 ? 12 : 8;
+    (role == 0 ? x.gate : role == 1 ? x.up : x.down) = role == 2 ? 12 : 9;
     x.accepted = false;
     result.push_back(x);
   }

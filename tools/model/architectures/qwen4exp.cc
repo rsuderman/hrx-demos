@@ -4,6 +4,7 @@
 #include "tools/model/model_descriptor_internal.h"
 #include <algorithm>
 #include <climits>
+#include <string_view>
 #include <unordered_set>
 
 namespace hrx::model {
@@ -66,11 +67,14 @@ ModelDescriptor Read(const GgufCatalog &catalog) {
   m.value_head_width = l.Int("attention.value_length");
   if (m.key_head_width != m.value_head_width)
     l.Fail("unequal attention head widths");
+  const auto auxiliary = l.Int("nextn_predict_layers", 0, false);
+  if (auxiliary > 1 || auxiliary >= m.stored_layer_count)
+    l.Fail("invalid Qwen4Exp next-token predictor tail");
+  const auto active_layers = m.stored_layer_count - auxiliary;
   for (const auto *key :
-       {"nextn_predict_layers", "attention.sliding_window",
-        "attention.logit_softcap", "attention.scale", "rope.scaling.type",
-        "expert_group_count", "expert_group_used_count",
-        "leading_dense_block_count"})
+       {"attention.sliding_window", "attention.logit_softcap",
+        "attention.scale", "rope.scaling.type", "expert_group_count",
+        "expert_group_used_count", "leading_dense_block_count"})
     l.Unsupported(key);
   if (const auto *causal = l.Field("attention.causal")) {
     const auto *value = std::get_if<bool>(&causal->scalar);
@@ -130,15 +134,16 @@ ModelDescriptor Read(const GgufCatalog &catalog) {
   const auto interval = l.Int("full_attention_interval");
   if (interval != 4)
     l.Fail("unsupported full-attention interval");
-  for (uint64_t i = 0; i < m.stored_layer_count; ++i)
+  for (uint64_t i = 0; i < active_layers; ++i)
     if (f.compression_ratios[i] != ((i + 1) % interval == 0 ? 4u : 0u))
       l.Fail("compression ratios disagree with layer schedule");
+  f.compression_ratios.resize(active_layers);
   const auto *ple_layers = l.Field("ple.layers");
   if (!ple_layers || ple_layers->element_count == 0 ||
-      ple_layers->element_count > m.stored_layer_count)
+      ple_layers->element_count > active_layers)
     l.Fail("missing or invalid PLE layers");
   f.ple_layers = Array(l, "ple.layers", ple_layers->element_count,
-                       m.stored_layer_count - 1, true);
+                       active_layers - 1, true);
   if (!std::is_sorted(f.ple_layers.begin(), f.ple_layers.end()) ||
       std::adjacent_find(f.ple_layers.begin(), f.ple_layers.end()) !=
           f.ple_layers.end())
@@ -193,7 +198,7 @@ ModelDescriptor Read(const GgufCatalog &catalog) {
   b.Bind(m.globals, "output_hc_down", "output_hc_down.weight", {R, rank}, {8});
   b.Bind(m.globals, "output_hc_up", "output_hc_up.weight", {rank, R}, {8});
   b.Bind(m.globals, "ple_embedding", "per_layer_token_embd.weight",
-         {f.ple_width, f.ple_table_rows}, {20});
+         {f.ple_width, f.ple_table_rows}, {8, 20});
   const auto qh = l.Int("attention.head_count"),
              kh = l.Int("attention.head_count_kv");
   if (qh % kh)
@@ -206,7 +211,8 @@ ModelDescriptor Read(const GgufCatalog &catalog) {
     d.kv_heads = kh;
     d.feed_forward_width = experts.feed_forward_width;
     d.rope_base = m.rope.base;
-    const bool sparse = f.compression_ratios[i] != 0;
+    const bool predictor = i >= active_layers;
+    const bool sparse = predictor || f.compression_ratios[i] != 0;
     d.kind = sparse ? LayerKind::kAttention : LayerKind::kGatedDeltaNet;
     if (sparse)
       d.attention_ordinal = attention++;
@@ -220,9 +226,9 @@ ModelDescriptor Read(const GgufCatalog &catalog) {
     bind("expert_router", "ffn_gate_inp.weight", {E, experts.expert_count},
          {0});
     bind("expert_gate", "ffn_gate_exps.weight",
-         {E, experts.feed_forward_width, experts.expert_count}, {12, 13});
+         {E, experts.feed_forward_width, experts.expert_count}, {8, 12, 13});
     bind("expert_up", "ffn_up_exps.weight",
-         {E, experts.feed_forward_width, experts.expert_count}, {12, 13});
+         {E, experts.feed_forward_width, experts.expert_count}, {8, 12, 13});
     bind("expert_down", "ffn_down_exps.weight",
          {experts.feed_forward_width, E, experts.expert_count}, {7, 8});
     bind("shared_gate", "ffn_gate_shexp.weight",
@@ -235,13 +241,24 @@ ModelDescriptor Read(const GgufCatalog &catalog) {
     for (const auto *branch : {"attn", "ffn"}) {
       const auto stem = std::string("hc_") + branch;
       bind((stem + "_norm").c_str(), (stem + "_norm.weight").c_str(), {R}, {0});
-      bind((stem + "_down").c_str(), (stem + "_down.weight").c_str(), {R, rank},
-           {8});
+      const auto down_inject = stem + "_down_inject";
+      const auto merged_name =
+          "blk." + std::to_string(i) + "." + down_inject + ".weight";
+      if (FindTensor(catalog, merged_name))
+        bind(down_inject.c_str(), (down_inject + ".weight").c_str(),
+             {R, rank + f.residual_streams}, {8});
+      else {
+        bind((stem + "_down").c_str(), (stem + "_down.weight").c_str(),
+             {R, rank}, {8});
+        bind((stem + "_inject").c_str(), (stem + "_inject.weight").c_str(),
+             {R, f.residual_streams}, {0});
+      }
       bind((stem + "_up").c_str(), (stem + "_up.weight").c_str(), {rank, R},
            {8});
-      bind((stem + "_inject").c_str(), (stem + "_inject.weight").c_str(),
-           {R, f.residual_streams}, {0});
     }
+    const auto has = [&](const char *suffix) {
+      return FindTensor(catalog, "blk." + std::to_string(i) + "." + suffix);
+    };
     if (sparse) {
       const auto Q = Product(qh, m.key_head_width),
                  K = Product(kh, m.key_head_width);
@@ -260,13 +277,23 @@ ModelDescriptor Read(const GgufCatalog &catalog) {
       bind("indexer_key_norm", "indexer.k_norm.weight", {f.indexer_key_width},
            {0});
     } else {
-      bind("recurrent_qkv", "attn_qkv.weight", {E, conv_width}, {8});
-      bind("recurrent_gate", "attn_gate.weight", {E, s.inner_width}, {8});
+      if (has("attn_qkv_gate.weight"))
+        bind("recurrent_qkv_gate", "attn_qkv_gate.weight",
+             {E, conv_width + s.inner_width}, {8});
+      else {
+        bind("recurrent_qkv", "attn_qkv.weight", {E, conv_width}, {8});
+        bind("recurrent_gate", "attn_gate.weight", {E, s.inner_width}, {8});
+      }
       bind("convolution", "ssm_conv1d.weight",
            {s.convolution_kernel, conv_width}, {0});
       bind("decay", "ssm_a", {s.value_heads}, {0});
-      bind("alpha", "ssm_alpha.weight", {E, s.value_heads}, {0});
-      bind("beta", "ssm_beta.weight", {E, s.value_heads}, {0});
+      if (has("ssm_beta_alpha.weight"))
+        bind("beta_alpha", "ssm_beta_alpha.weight",
+             {E, Product(2, s.value_heads)}, {8});
+      else {
+        bind("alpha", "ssm_alpha.weight", {E, s.value_heads}, {0});
+        bind("beta", "ssm_beta.weight", {E, s.value_heads}, {0});
+      }
       bind("dt_bias", "ssm_dt.bias", {s.value_heads}, {0});
       bind("recurrent_norm", "ssm_norm.weight", {s.state_width}, {0});
       bind("recurrent_output", "ssm_out.weight", {s.inner_width, E}, {8});
@@ -277,9 +304,19 @@ ModelDescriptor Read(const GgufCatalog &catalog) {
       bind("ple_norm_conv", "ple_norm_conv.weight", {R}, {0});
       bind("ple_norm_key", "ple_norm_key.weight", {R}, {0});
       bind("ple_norm_query", "ple_norm_query.weight", {R}, {0});
-      bind("ple_convolution", "ple_conv1d.weight", {f.ple_convolution, R}, {0});
+      bind("ple_convolution", "ple_conv1d.weight", {f.ple_convolution, R},
+           {0, 1});
     }
-    m.layers.push_back(std::move(d));
+    if (predictor) {
+      bind("nextn_projection", "nextn.eh_proj.weight", {Product(2, E), E}, {8});
+      bind("nextn_embedding_norm", "nextn.enorm.weight", {E}, {0});
+      bind("nextn_head_down", "nextn.hc_head_down.weight", {R, rank}, {8});
+      bind("nextn_head_norm", "nextn.hc_head_norm.weight", {R}, {0});
+      bind("nextn_head_up", "nextn.hc_head_up.weight", {rank, R}, {8});
+      bind("nextn_hidden_norm", "nextn.hnorm.weight", {R}, {0});
+    } else {
+      m.layers.push_back(std::move(d));
+    }
   }
   if (b.seen.size() != catalog.tensors.size())
     l.Fail("unbound qwen4exp tensor");
@@ -333,9 +370,19 @@ bool ResolveQwen4ExpVocabulary(FILE *file, const GgufCatalog &catalog,
       l.Fail("empty logical vocabulary");
     for (const auto *key :
          {"tokenizer.ggml.bos_token_id", "tokenizer.ggml.padding_token_id",
-          "tokenizer.ggml.eos_token_id"})
-      if (TokenId(l, key, out->vocabulary_size) >= logical)
-        l.Fail("declared special ID is padding");
+          "tokenizer.ggml.eos_token_id"}) {
+      if (std::string_view(key) == "tokenizer.ggml.bos_token_id" &&
+          !FindMetadata(catalog, key)) {
+        const auto *flag =
+            FindMetadata(catalog, "tokenizer.ggml.add_bos_token");
+        const auto *enabled = flag ? std::get_if<bool>(&flag->scalar) : nullptr;
+        if (enabled && !*enabled)
+          continue;
+      } else if (TokenId(l, key, out->vocabulary_size) < logical) {
+        continue;
+      }
+      l.Fail("missing special ID or declared special ID is padding");
+    }
     if (out->qwen4exp->ple_reset_id >= logical ||
         out->qwen4exp->ple_image_id >= logical)
       l.Fail("PLE special ID is padding");

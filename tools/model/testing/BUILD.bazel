@@ -171,3 +171,17 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+cc_test(
+    name = "qwen4exp_q8_facts_real_assets_test",
+    size = "small",
+    srcs = ["qwen4exp_q8_facts_test.cc"],
+    copts = _CXXOPTS,
+    tags = ["manual"],
+    deps = [
+        "//tools/model:model_descriptor",
+        "//lib/loomify:qwen4exp_configuration",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)

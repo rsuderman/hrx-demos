@@ -1,0 +1,58 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+config.def @loomify.model.token_capacity = 1 : index
+
+config.def @qwen4exp.model.ple_table_rows = 2 : index
+
+config.def @qwen4exp.model.ple_width = 128 : index
+
+config.def @qwen4exp.model.ple_embedding_tag = 8 : index
+
+kernel.decl @qwen4exp_ple_lookup() launch(%epoch: buffer, %ids: buffer, %weights: buffer, %output: buffer)
+
+kernel.def @ple_q8_clear_first_row() {
+  %one = index.constant 1 : index
+  %lanes = index.constant 136 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%weights: buffer) {
+  %offset = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %row = buffer.view %weights[%offset] : buffer -> view<136xi8>
+  %zero = scalar.constant 0 : i8
+  view.store %zero, %row[%lane] : i8, view<136xi8>
+  kernel.return
+}
+
+command.def @ple_q8_actual() launch(%epoch: buffer, %ids: buffer, %weights: buffer, %output: buffer) {
+  kernel.launch @ple_q8_clear_first_row(%weights) : (buffer)
+  kernel.launch @qwen4exp_ple_lookup(%epoch, %ids, %weights, %output) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @ple_q8_expected(%epoch: buffer, %ids: buffer, %weights: buffer, %output: buffer) {
+  %offset = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %extent = index.constant 2048 : index
+  %row = buffer.view %output[%offset] : buffer -> view<2048xi16>
+  // Q8_0 scale 0x0101 times code 1 rounds to BF16 0x3780.
+  %rounded = scalar.constant 14208 : i16
+  scf.for %element = [%zero to %extent step %one] {
+    view.store %rounded, %row[%element] : i16, view<2048xi16>
+  }
+  func.return
+}
+
+check.scenario @ple_q8_lookup {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(1) : tensor<3xi32>
+    %ids = check.generate.fill value(1) : tensor<16xi32>
+    %weights = check.generate.fill value(1) : tensor<272xi8>
+    %output = check.generate.fill value(-7) : tensor<2048xi16>
+    check.compare<@ple_q8_actual, @ple_q8_expected>(%epoch, %ids, %weights, %output) : (tensor<3xi32>, tensor<16xi32>, tensor<272xi8>, tensor<2048xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2048xi16>
+    }
+  }
+  check.return
+}

@@ -20,7 +20,21 @@ template.def<@llm.experts.bf16_extent> @llm_experts_bf16_exact_extent(%actual: i
 
 template.decl @llm.ffn.bf16_routed(%C: index, %gate_tag: index, %up_tag: index, %down_tag: index, %G: index, %U: index, %D: index, %count: view<3xi32>, %input: view<[%C]x2560xbf16>, %router: view<512x2560xf32>, %shared_gate: view<2560xf32>, %gate: view<[%G]xi8>, %up: view<[%U]xi8>, %down: view<[%D]xi8>, %shared_gate_weight: view<640x80x34xi8>, %shared_up_weight: view<640x80x34xi8>, %shared_down_weight: view<2560x20x34xi8>, %output: view<[%C]x2560xbf16>)
 
-template.def<@llm.ffn.bf16_routed> @llm_ffn_bf16_routed_512_top10(%C: index, %gate_tag: index, %up_tag: index, %down_tag: index, %G: index, %U: index, %D: index, %count: view<3xi32>, %input: view<[%C]x2560xbf16>, %router: view<512x2560xf32>, %shared_gate: view<2560xf32>, %gate: view<[%G]xi8>, %up: view<[%U]xi8>, %down: view<[%D]xi8>, %shared_gate_weight: view<640x80x34xi8>, %shared_up_weight: view<640x80x34xi8>, %shared_down_weight: view<2560x20x34xi8>, %output: view<[%C]x2560xbf16>) where [range(%C, 1, 512), range(%gate_tag, 12, 13), range(%up_tag, 12, 13), range(%down_tag, 7, 8)] {
+template.def<@llm.ffn.bf16_routed> @llm_ffn_bf16_routed_512_top10(%C: index, %gate_tag: index, %up_tag: index, %down_tag: index, %G: index, %U: index, %D: index, %count: view<3xi32>, %input: view<[%C]x2560xbf16>, %router: view<512x2560xf32>, %shared_gate: view<2560xf32>, %gate: view<[%G]xi8>, %up: view<[%U]xi8>, %down: view<[%D]xi8>, %shared_gate_weight: view<640x80x34xi8>, %shared_up_weight: view<640x80x34xi8>, %shared_down_weight: view<2560x20x34xi8>, %output: view<[%C]x2560xbf16>) where [range(%C, 1, 512), range(%gate_tag, 8, 13), range(%up_tag, 8, 13), range(%down_tag, 7, 8)] {
+  %supported = index.constant 1 : index
+  %unsupported = index.constant 0 : index
+  %gate_admitted = scf.lookup %gate_tag {
+    8 = (%supported),
+    12 = (%supported),
+    13 = (%supported)
+  } default(%unsupported) : index
+  %up_admitted = scf.lookup %up_tag {
+    8 = (%supported),
+    12 = (%supported),
+    13 = (%supported)
+  } default(%unsupported) : index
+  template.apply<@llm.experts.bf16_extent>(%gate_admitted, %supported) : (index, index)
+  template.apply<@llm.experts.bf16_extent>(%up_admitted, %supported) : (index, index)
   %model_width = index.constant 2560 : index
   %hidden_width = index.constant 640 : index
   %gate_rows = index.constant 327680 : index

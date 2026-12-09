@@ -1,6 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// IQ4_NL lookup for checkpoint n-gram features. Shared GGML carriers decode
+// Quantized lookup for checkpoint n-gram features. Shared GGML carriers decode
 // the original packed table into BF16 rows selected by the checkpoint hash
 // IDs.
 
@@ -14,12 +14,18 @@ config.decl @qwen4exp.model.ple_table_rows : %v: index where [range(%v, 1, 32000
 
 func.decl @ggml_iq4_nl_values(%weight: buffer, %origin: offset) -> (vector<32xf32>)
 
+config.decl @qwen4exp.model.ple_width : %width: index where [range(%width, 128, 160), multiple_of(%width, 32)]
+
+config.decl @qwen4exp.model.ple_embedding_tag : index
+
+func.decl @ggml.q8_0.values32(%weight: buffer, %origin: offset, %block: index) -> (vector<32xf32>)
+
 func.decl pure @qwen4exp_ple_row_origin(%row: index) -> (offset)
 
-// Each head selects one original 90-byte IQ4_NL row. The source hash owns
+// Each head selects one original quantized row. The source hash owns
 // valid row IDs; offset arithmetic preserves addresses throughout the table.
 // Only selected activations expand, with F32 scale application and BF16 output.
-kernel.def @qwen4exp_ple_lookup_iq4() {
+kernel.def @qwen4exp_ple_lookup() {
   %tokens = config.get @loomify.model.token_capacity : index
   %c1 = index.constant 1 : index
   %units = target.execution.unit.count : index
@@ -33,29 +39,40 @@ kernel.def @qwen4exp_ple_lookup_iq4() {
   %worker = kernel.workgroup.id<x> : index
   %workers = kernel.workgroup.count<x> : index
   %thread = kernel.workitem.id<x> : index
-  %blocks = index.constant 80 : index
+  %head_width = config.get @qwen4exp.model.ple_width : index
+  %width = index.constant 32 : index
+  %heads = index.constant 16 : index
+  %blocks_per_head = index.div %head_width, %width : index
+  %blocks = index.mul %heads, %blocks_per_head : index
+  %format = config.get @qwen4exp.model.ple_embedding_tag : index
+  %q8 = index.constant 8 : index
+  %is_q8 = index.cmp eq, %format, %q8 : index
   %is_block = index.cmp ult, %thread, %blocks : index
   scf.if %is_block {
-    %c5 = index.constant 5 : index
-    %width = index.constant 32 : index
-    %head = index.div %thread, %c5 : index
-    %block = index.rem %thread, %c5 : index
+    %head = index.div %thread, %blocks_per_head : index
+    %block = index.rem %thread, %blocks_per_head : index
     %channel = index.mul %block, %width : index
     %origin = index.constant 0 : offset
-    %row_bytes = index.constant 90 : offset
     %block_bytes = index.constant 18 : offset
     %id_view = buffer.view %ids[%origin] : buffer -> view<[%capacity]x16xi32>
-    %output_view = buffer.view %output[%origin] : buffer -> view<[%capacity]x16x160xbf16>
+    %output_view = buffer.view %output[%origin] : buffer -> view<[%capacity]x16x[%head_width]xbf16>
     scf.for %token = [%worker to %end step %workers] {
       %id_i32 = view.load %id_view[%token, %head] : view<[%capacity]x16xi32> -> i32
       %id_index = index.cast %id_i32 : i32 to index
       %table_rows = config.get @qwen4exp.model.ple_table_rows : index
       %id = index.assume %id_index [range(%id_index, 0, 320001535), lt(%id_index, %table_rows)] : index
       %row_origin = func.call pure @qwen4exp_ple_row_origin(%id) : (index) -> (offset)
-      %block_delta = index.scale %block, %block_bytes : index, offset -> offset
-      %block_origin = index.add %row_origin, %block_delta : offset
-      %packed = func.call @qwen4exp_ple_decode_iq4_block(%weight, %block_origin) : (buffer, offset) -> (vector<32xbf16>)
-      vector.store %packed, %output_view[%token, %head, %channel] : vector<32xbf16>, view<[%capacity]x16x160xbf16>
+      %packed = scf.if %is_q8 -> (vector<32xbf16>) {
+        %decoded = func.call @ggml.q8_0.values32(%weight, %row_origin, %block) : (buffer, offset, index) -> (vector<32xf32>)
+        %value = vector.fptrunc %decoded : vector<32xf32> to vector<32xbf16>
+        scf.yield %value : vector<32xbf16>
+      } else {
+        %block_delta = index.scale %block, %block_bytes : index, offset -> offset
+        %block_origin = index.add %row_origin, %block_delta : offset
+        %value = func.call @qwen4exp_ple_decode_iq4_block(%weight, %block_origin) : (buffer, offset) -> (vector<32xbf16>)
+        scf.yield %value : vector<32xbf16>
+      }
+      vector.store %packed, %output_view[%token, %head, %channel] : vector<32xbf16>, view<[%capacity]x16x[%head_width]xbf16>
     }
   }
   kernel.return

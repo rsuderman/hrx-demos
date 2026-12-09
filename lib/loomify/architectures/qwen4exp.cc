@@ -17,19 +17,24 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
   const auto &f = *m.qwen4exp;
   const auto &s = *m.ssm;
   const auto &e = *m.routed_experts;
-  if (m.embedding_width != 2560 || m.stored_layer_count != 48 ||
-      f.residual_streams != 4 || f.hyperconnection_rank != 320 ||
+  const auto width = m.embedding_width;
+  if ((width != 2048 && width != 2560) || m.layers.size() % 4 ||
+      f.residual_streams != 4 || f.hyperconnection_rank != width / 8 ||
       m.key_head_width != 256 || m.value_head_width != 256 ||
       m.rope.width != 64 || m.rope.base != 10000000 ||
       m.rope.sections != std::array<uint64_t, 4>{11, 11, 10, 0} ||
       float(m.rms_epsilon) != 1e-6f || f.indexer_heads != 4 ||
       f.indexer_key_width != 128 || f.indexer_top_k != 2048 ||
-      s.key_heads != 16 || s.value_heads != 48 || s.state_width != 128 ||
-      s.inner_width != 6144 || s.convolution_kernel != 4 ||
-      e.expert_count != 512 || e.experts_per_token != 10 ||
-      e.feed_forward_width != 640 || e.shared_feed_forward_width != 640 ||
+      s.key_heads != 16 || s.state_width != 128 ||
+      s.inner_width != s.value_heads * s.state_width ||
+      (s.value_heads != 32 && s.value_heads != 48) ||
+      s.convolution_kernel != 4 ||
+      (e.expert_count != 256 && e.expert_count != 512) ||
+      e.experts_per_token != (e.expert_count == 256 ? 8 : 10) ||
+      e.feed_forward_width != width / 4 ||
+      e.shared_feed_forward_width != e.feed_forward_width ||
       f.ple_layers != std::vector<uint64_t>{1} || f.ple_ngram != 3 ||
-      f.ple_heads_per_ngram != 8 || f.ple_width != 160 ||
+      f.ple_heads_per_ngram != 8 || f.ple_width != width / 16 ||
       f.ple_convolution != 4 || f.logical_vocabulary_size < 256 ||
       f.logical_vocabulary_size > 248320 || settings.context_capacity < 64 ||
       settings.context_capacity > 262144 || settings.context_capacity % 64)
@@ -39,7 +44,8 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
       !settings.token_capacity || settings.token_capacity > 512 ||
       settings.context_capacity < settings.token_capacity ||
       settings.context_capacity > m.training_context ||
-      m.layers.size() != m.stored_layer_count ||
+      m.layers.size() > m.stored_layer_count ||
+      m.stored_layer_count - m.layers.size() > 1 ||
       f.compression_ratios.size() != m.layers.size() || !f.residual_streams ||
       !f.hyperconnection_rank || !PositiveF32(m.rms_epsilon))
     return Fail(error, "invalid Qwen4Exp vocabulary/geometry/capacities");
@@ -87,17 +93,31 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
   };
   if (!bind(m.globals, {}))
     return false;
-  uint64_t expected = 6;
+  const auto *ple_embedding = Role(m.globals, "ple_embedding");
+  if (!ple_embedding ||
+      (ple_embedding->storage_type != 8 && ple_embedding->storage_type != 20))
+    return Fail(error, "invalid Qwen4Exp PLE embedding storage");
+  uint64_t expected = 6, attention_layers = 0, recurrent_layers = 0;
   for (size_t i = 0; i < m.layers.size(); ++i) {
     const auto &l = m.layers[i];
     const bool sparse = f.compression_ratios[i] != 0;
     if (sparse != (i % 4 == 3) ||
         f.compression_ratios[i] != (sparse ? 4u : 0u) ||
-        (sparse && (l.query_heads != 24 || l.kv_heads != 2)) || l.index != i ||
+        (sparse &&
+         (l.query_heads != (width == 2048 ? 16 : 24) || l.kv_heads != 2)) ||
+        l.index != i ||
         l.kind != (sparse ? model::LayerKind::kAttention
                           : model::LayerKind::kGatedDeltaNet))
       return Fail(error, "invalid Qwen4Exp layer order");
     expected += 16 + (sparse ? 10 : 9);
+    for (const auto *role : {"hc_attn_down_inject", "hc_ffn_down_inject",
+                             "recurrent_qkv_gate", "beta_alpha"})
+      if (Role(l.tensors, role))
+        --expected;
+    if (sparse)
+      ++attention_layers;
+    else
+      ++recurrent_layers;
     if (std::binary_search(f.ple_layers.begin(), f.ple_layers.end(), i))
       expected += 6;
     if (!bind(l.tensors, uint32_t(i)))
@@ -115,7 +135,7 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
       s.value_heads * s.state_width * s.state_width * 4 +
       (s.convolution_kernel - 1) * (2 * s.key_heads + s.value_heads) *
           s.state_width * 2;
-  const uint64_t ple_token_origin = 36 * gdn_layer_bytes;
+  const uint64_t ple_token_origin = recurrent_layers * gdn_layer_bytes;
   const uint64_t ple_conv_origin = ple_token_origin + 256;
   const uint64_t recurrent_bytes =
       ple_conv_origin + 9 * f.residual_streams * m.embedding_width * 2;
@@ -125,7 +145,7 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
       2 * 2 * m.key_head_width * 2 + f.indexer_key_width * 2 / 4;
   if (!Product(settings.context_capacity, qsa_token_bytes, &qsa_layer_bytes) ||
       !Sum(qsa_layer_bytes, 3 * f.indexer_key_width * 2, &qsa_layer_bytes) ||
-      !Product(12, qsa_layer_bytes, &qsa_bytes) ||
+      !Product(attention_layers, qsa_layer_bytes, &qsa_bytes) ||
       !Sum(256, recurrent_bytes, &qsa_origin) ||
       !Sum(qsa_origin, qsa_bytes, &tokens_origin) ||
       !Sum(tokens_origin, 2048, &progress_origin) ||
@@ -167,6 +187,7 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
            {"ple_ngram", f.ple_ngram},
            {"ple_heads_per_ngram", f.ple_heads_per_ngram},
            {"ple_width", f.ple_width},
+           {"ple_embedding_tag", ple_embedding->storage_type},
            {"ple_conv_kernel", f.ple_convolution},
            {"ple_reset_id", f.ple_reset_id},
            {"ple_image_id", f.ple_image_id},
