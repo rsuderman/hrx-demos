@@ -1,0 +1,42 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+kernel.decl @llm.projection.q6k_direct_f32(%rows: index, %columns: index) launch(%capacity: index, %width: index, %output_width: index, %accumulate: i1, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+template.decl @llm.projection.matrix(%capacity: index, %k: index, %n: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.matrix_residual(%attention: i1, %capacity: index, %k: index, %n: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
+
+template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: index, %row_limit: index, %width: index, %width_limit: index)
+
+config.decl @ggml.linear_q6k_q8_1_x4.token_capacity : %value: index where [range(%value, 1, 2048)]
+
+config.decl @ggml.linear_q6k_q8_1_x4.output_capacity : %value: index where [range(%value, 1, 262208)]
+
+template.decl @llm.platform.projection.q6k_direct_f32(%capacity: index, %k: index, %n: index, %tag: index, %bytes: index, %accumulate: i1, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.def<@llm.platform.projection.q6k_direct_f32> @llm_platform_q6k_direct_f32(%capacity: index, %k: index, %n: index, %tag: index, %bytes: index, %accumulate: i1, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer) {
+  %row_size = template.apply<@ggml.qk.row_bytes>(%tag, %k) : (index, index) -> (offset)
+  %row_bytes = index.cast %row_size : offset to index
+  %expected = index.mul %n, %row_bytes : index
+  %rows_limit = config.get @ggml.linear_q6k_q8_1_x4.token_capacity : index
+  %width_limit = config.get @ggml.linear_q6k_q8_1_x4.output_capacity : index
+  template.apply<@llm.projection.contract>(%bytes, %expected, %capacity, %rows_limit, %n, %width_limit) : (index, index, index, index, index, index)
+  kernel.launch @llm.projection.q6k_direct_f32[%capacity, %n](%capacity, %k, %n, %accumulate, %count, %input, %weight, %output) : [index, index](index, index, index, i1, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
+// Direct F32 wins for short batches in this aligned window. The standalone
+// and residual schedules keep the packed projection outside the measured domain.
+template.def<@llm.projection.matrix> priority(20) @llm_platform_q6k_direct_matrix(%capacity: index, %k: index, %n: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%tag, 14), eq(%capacity, 2), range(%k, 3584, 4096), multiple_of(%k, 512), range(%n, 2560, 3072), multiple_of(%n, 512)] {
+  %accumulate = scalar.constant false : i1
+  template.apply<@llm.platform.projection.q6k_direct_f32>(%capacity, %k, %n, %tag, %bytes, %accumulate, %count, %input, %weight, %output) : (index, index, index, index, index, i1, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.projection.matrix_residual> priority(20) @llm_platform_q6k_direct_residual(%attention: i1, %capacity: index, %k: index, %n: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer) where [eq(%tag, 14), eq(%capacity, 2), range(%k, 3584, 4096), multiple_of(%k, 512), range(%n, 2560, 3072), multiple_of(%n, 512)] {
+  %accumulate = scalar.constant true : i1
+  template.apply<@llm.platform.projection.q6k_direct_f32>(%capacity, %k, %n, %tag, %bytes, %accumulate, %count, %input, %weight, %output) : (index, index, index, index, index, i1, buffer, buffer, view<[%bytes]xi8>, buffer)
+  template.return
+}

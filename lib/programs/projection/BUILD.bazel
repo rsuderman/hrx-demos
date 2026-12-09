@@ -76,6 +76,7 @@ filegroup(
         "//lib/kernels/projection:q5_1.loom",
         "//lib/kernels/projection:q5k.loom",
         "//lib/kernels/projection:q5k_codec.loom",
+        "//lib/kernels/embedding:q6k_rows.loom",
         "//lib/kernels/projection:q6k.loom",
         "//lib/kernels/projection:q6k_canonical.loom",
         "//lib/kernels/projection:residual.loom",

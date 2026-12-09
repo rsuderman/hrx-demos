@@ -238,6 +238,7 @@ _PUBLIC_BUILDER_PLATFORM_DATA = [
     "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
     "//lib/platforms/amdgpu/gfx11:attention_h256_flash2_implementation",
     "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
+    "//lib/platforms/amdgpu/gfx11/projection:direct_f32_implementation",
     "//lib/platforms/amdgpu/gfx11/projection:implementation",
 ]
 
@@ -438,6 +439,7 @@ cc_binary(
         "//lib/architectures/qwen2:implementation",
         "//lib/architectures/qwen2vl:implementation",
         "//lib/architectures/qwen3vl:implementation",
+        "//lib/platforms/amdgpu/gfx11/projection:direct_f32_implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
         "//lib/architectures/flint:implementation",
         "//lib/architectures/llama:implementation",
@@ -474,6 +476,7 @@ cc_binary(
         "//lib/architectures/qwen35moe:block_fixture",
         "//lib/architectures/lfm3:layer_fixture",
         "//lib/architectures/spark2_5:layer_fixture",
+        "//lib/platforms/amdgpu/gfx11/projection:direct_f32_implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
     ],
@@ -552,6 +555,7 @@ cc_test(
         "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/platforms/amdgpu/gfx11:attention_h256_config.loom",
         "//lib/platforms/amdgpu/gfx11:attention_h256_schedule.loom",
+        "//lib/platforms/amdgpu/gfx11/projection:direct_f32_implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation_text",
         "//lib/platforms/amdgpu/gfx11/projection:q4k.loom",

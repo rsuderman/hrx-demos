@@ -8,7 +8,10 @@ filegroup(
     name = "all_sources",
     srcs = glob(
         ["*.loom"],
-        exclude = ["singleton_gemv.loom"],
+        exclude = [
+            "direct_f32.loom",
+            "singleton_gemv.loom",
+        ],
     ),
 )
 

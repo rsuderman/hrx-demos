@@ -1,0 +1,116 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+target.decl @llm.platform.target.wave64
+
+template.decl @ggml.q6k.f32_vector4(%w: buffer, %row: offset, %block: index, %g: index, %packet: index) -> (vector<4xf32>)
+
+kernel.def target(@llm.platform.target.wave64) @llm.projection.q6k_direct_f32(%t: index, %n: index) {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %wave = target.subgroup.size : index
+  %pairs = index.div %n, %two : index
+  kernel.launch.config workgroups(%pairs, %t, %one) workgroup_size(%wave, %one, %one) : index
+} launch(%t: index, %k: index, %n: index, %accum: i1, %count: buffer, %x: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %eight = index.constant 8 : index
+  %sixteen = index.constant 16 : index
+  %thirty_two = index.constant 32 : index
+  %block_width = index.constant 256 : index
+  %block_bytes = index.constant 210 : offset
+  %origin = index.constant 0 : offset
+  %fzero = scalar.constant 0.0 : f32
+  %vzero = vector.splatf 0.0 : vector<4xf32>
+  %wave = target.subgroup.size : index
+  // Each 16-lane cohort covers one 256-element GGUF block.
+  %cohorts = index.div %wave, %sixteen : index
+  %lane = kernel.subgroup.lane.id : index
+  %cohort = index.div %lane, %sixteen : index
+  %local = index.rem %lane, %sixteen : index
+  %half = index.div %local, %eight : index
+  %packet = index.rem %local, %eight : index
+  %group_base = index.mul %half, %four : index
+  %token0 = kernel.workgroup.id<y> : index
+  %token = index.assume %token0 [lt(%token0, %t)] : index
+  %pair = kernel.workgroup.id<x> : index
+  %col0 = index.mul %pair, %two : index
+  %col1 = index.add %col0, %one : index
+  %left = index.assume %col0 [lt(%col0, %n)] : index
+  %right = index.assume %col1 [lt(%col1, %n)] : index
+  %blocks = index.div %k, %block_width : index
+  %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset
+  %weight0 = index.scale %left, %row_bytes : index, offset -> offset
+  %weight1 = index.scale %right, %row_bytes : index, offset -> offset
+  %counts = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %active32 = view.load %counts[%zero] : view<3xi32> -> i32
+  %active = index.cast %active32 : i32 to index
+  %within_prefix = index.cmp ult, %token, %active : index
+  %valid_count = index.cmp ule, %active, %t : index
+  %live = scf.if %accum -> (i1) {
+    %update = scalar.andi %within_prefix, %valid_count : i1
+    scf.yield %update : i1
+  } else {
+    scf.yield %within_prefix : i1
+  }
+  scf.if %live {
+    %inputs = buffer.view %x[%origin] : buffer -> view<[%t]x[%blocks]x256xf32>
+    %part0, %part1 = scf.for %base = [%zero to %blocks step %cohorts](%total0 = %fzero : f32, %total1 = %fzero : f32) -> (f32, f32) {
+      %block0 = index.add %base, %cohort : index
+      %valid = index.cmp ult, %block0, %blocks : index
+      %partial0, %partial1 = scf.if %valid -> (f32, f32) {
+        %block = index.assume %block0 [lt(%block0, %blocks)] : index
+        %v0, %v1 = scf.for %part = [%zero to %four step %one](%sum0 = %vzero : vector<4xf32>, %sum1 = %vzero : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>) unroll {
+          %g = index.add %group_base, %part : index
+          %i = index.mul %g, %thirty_two : index
+          %element = index.madd %packet, %four, %i : index
+          // Share each F32 activation packet across the two output channels.
+          %a = vector.load %inputs[%token, %block, %element] : view<[%t]x[%blocks]x256xf32> -> vector<4xf32>
+          %w0 = template.apply<@ggml.q6k.f32_vector4>(%w, %weight0, %block, %g, %packet) : (buffer, offset, index, index, index) -> (vector<4xf32>)
+          %w1 = template.apply<@ggml.q6k.f32_vector4>(%w, %weight1, %block, %g, %packet) : (buffer, offset, index, index, index) -> (vector<4xf32>)
+          %next0 = vector.fmaf %a, %w0, %sum0 : vector<4xf32>
+          %next1 = vector.fmaf %a, %w1, %sum1 : vector<4xf32>
+          scf.yield %next0, %next1 : vector<4xf32>, vector<4xf32>
+        }
+        %d0 = vector.reduce<addf> %v0, %fzero : vector<4xf32>, f32
+        %d1 = vector.reduce<addf> %v1, %fzero : vector<4xf32>, f32
+        scf.yield %d0, %d1 : f32, f32
+      } else {
+        scf.yield %fzero, %fzero : f32, f32
+      }
+      %updated0 = scalar.addf<reassoc|nnan|ninf|nsz> %total0, %partial0 : f32
+      %updated1 = scalar.addf<reassoc|nnan|ninf|nsz> %total1, %partial1 : f32
+      scf.yield %updated0, %updated1 : f32, f32
+    }
+    %sum0 = kernel.subgroup.reduce<addf> %part0 : f32
+    %sum1 = kernel.subgroup.reduce<addf> %part1 : f32
+    %first = index.cmp eq, %lane, %zero : index
+    scf.if %first {
+      %output = buffer.view %out[%origin] : buffer -> view<[%t]x[%n]xf32>
+      %res0, %res1 = scf.if %accum -> (f32, f32) {
+        %r0 = view.load %output[%token, %left] : view<[%t]x[%n]xf32> -> f32
+        %r1 = view.load %output[%token, %right] : view<[%t]x[%n]xf32> -> f32
+        %y0 = scalar.addf %r0, %sum0 : f32
+        %y1 = scalar.addf %r1, %sum1 : f32
+        scf.yield %y0, %y1 : f32, f32
+      } else {
+        scf.yield %sum0, %sum1 : f32, f32
+      }
+      view.store %res0, %output[%token, %left] : f32, view<[%t]x[%n]xf32>
+      view.store %res1, %output[%token, %right] : f32, view<[%t]x[%n]xf32>
+    }
+  } else {
+    // The packed standalone path publishes zero for inactive rows.
+    %replace = scalar.constant false : i1
+    %plain = scalar.cmpi eq, %accum, %replace : i1
+    %first = index.cmp eq, %lane, %zero : index
+    %clear = scalar.andi %plain, %first : i1
+    scf.if %clear {
+      %output = buffer.view %out[%origin] : buffer -> view<[%t]x[%n]xf32>
+      view.store %fzero, %output[%token, %left] : f32, view<[%t]x[%n]xf32>
+      view.store %fzero, %output[%token, %right] : f32, view<[%t]x[%n]xf32>
+    }
+  }
+  kernel.return
+}

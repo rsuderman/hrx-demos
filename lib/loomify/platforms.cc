@@ -33,6 +33,7 @@ const std::array<PlatformProfile, 2> &RegisteredPlatforms() {
     };
     auto tuned = generic;
     tuned.selector = "amdgpu:gfx1151";
+    tuned.products.push_back(resources::kGfx11DirectF32Projection);
     tuned.capabilities.early_bindings = {
         {"llm.platform.normalization.flat_scaled_f16_prefill"},
         {"llm.platform.normalization.fused_q8_prefill"},

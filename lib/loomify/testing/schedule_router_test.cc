@@ -70,6 +70,19 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
   EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx1151"), 512}), full);
 }
 
+TEST(ScheduleRouter, SelectsDirectF32ProjectionForTheQualifiedProfile) {
+  model::ModelDescriptor model;
+  const auto includes_direct_projection = [&](std::string_view selector) {
+    const auto plan =
+        PlanSchedules(model, {*SelectPlatform(selector), 512}, 4096, true, {});
+    const std::set<std::string_view> products(plan.products.begin(),
+                                              plan.products.end());
+    return products.count(resources::kGfx11DirectF32Projection) != 0;
+  };
+  EXPECT_TRUE(includes_direct_projection("amdgpu:gfx1151"));
+  EXPECT_FALSE(includes_direct_projection("amdgpu:gfx11-generic"));
+}
+
 TEST(ScheduleRouter, AddsH256Flash2ForGlobalGqa4And8Prefill) {
   model::ModelDescriptor model;
   model.key_head_width = model.value_head_width = 256;

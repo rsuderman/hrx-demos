@@ -87,6 +87,14 @@ loom_merge(
     srcs = [":q8_sources"],
 )
 
+loom_merge(
+    name = "direct_f32_implementation",
+    srcs = [
+        "direct_f32.loom",
+        "//lib/kernels/projection:direct_f32.loom",
+    ],
+)
+
 # Explicit raw policy consumers compose this alongside the shared sources.
 filegroup(
     name = "raw_f16_sources",
