@@ -14,7 +14,7 @@ kernel.decl @llm.experts.bf16_router(%capacity: index) launch(%capacity_arg: ind
 
 kernel.decl @llm.routing.softmax_top10(%capacity: index) launch(%capacity_arg: index, %count: buffer, %logits: buffer, %ids: buffer, %weights: buffer)
 
-kernel.decl @llm.experts.bf16_project(%capacity: index, %gate_tag$15: index, %up_tag$16: index, %gated$17: i1, %shared$18: i1) launch(%capacity_arg: index, %gate_tag$20: index, %up_tag$21: index, %gated$22: i1, %shared$23: i1, %count: buffer, %input: buffer, %ids: buffer, %gate_weight: buffer, %up_weight: buffer, %output: buffer)
+kernel.decl @llm.experts.bf16_project(%capacity: index, %gate_tag$15: index, %up_tag$16: index, %gated$17: i1, %shared$18: i1, %live_count: view<3xi32>) launch(%capacity_arg: index, %gate_tag$20: index, %up_tag$21: index, %gated$22: i1, %shared$23: i1, %count: buffer, %input: buffer, %ids: buffer, %gate_weight: buffer, %up_weight: buffer, %output: buffer)
 
 kernel.decl @llm.experts.bf16_combine(%capacity: index) launch(%capacity_arg: index, %count: buffer, %experts: buffer, %weights: buffer, %shared: buffer, %gate: buffer, %output: buffer)
 
@@ -99,10 +99,10 @@ template.def<@llm.ffn.bf16_routed> @llm_ffn_bf16_routed(%C: index, %E: index, %F
   %q8 = index.constant 8 : index
   kernel.launch @llm.experts.bf16_router[%C](%C, %count, %input, %router, %shared_gate, %logits, %shared_gate_values) : [index](index, view<3xi32>, view<[%C]x[%E]xbf16>, view<[%N]x[%E]xf32>, view<[%E]xf32>, buffer, buffer)
   kernel.launch @llm.routing.softmax_top10[%C](%C, %count, %logits, %ids, %weights) : [index](index, view<3xi32>, buffer, buffer, buffer)
-  kernel.launch @llm.experts.bf16_project[%C, %gate_tag, %up_tag, %yes, %no](%C, %gate_tag, %up_tag, %yes, %no, %count, %input, %ids, %gate, %up, %hidden) : [index, index, index, i1, i1](index, index, index, i1, i1, view<3xi32>, view<[%C]x[%E]xbf16>, buffer, view<[%G]xi8>, view<[%U]xi8>, buffer)
-  kernel.launch @llm.experts.bf16_project[%C, %down_tag, %down_tag, %no, %no](%C, %down_tag, %down_tag, %no, %no, %count, %hidden, %ids, %down, %down, %down_values) : [index, index, index, i1, i1](index, index, index, i1, i1, view<3xi32>, buffer, buffer, view<[%D]xi8>, view<[%D]xi8>, buffer)
-  kernel.launch @llm.experts.bf16_project[%C, %q8, %q8, %yes, %yes](%C, %q8, %q8, %yes, %yes, %count, %input, %ids, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index, index, index, i1, i1](index, index, index, i1, i1, view<3xi32>, view<[%C]x[%E]xbf16>, buffer, view<[%F]x[%EB]x34xi8>, view<[%F]x[%EB]x34xi8>, buffer)
-  kernel.launch @llm.experts.bf16_project[%C, %q8, %q8, %no, %yes](%C, %q8, %q8, %no, %yes, %count, %shared_hidden, %ids, %shared_down_weight, %shared_down_weight, %shared_values) : [index, index, index, i1, i1](index, index, index, i1, i1, view<3xi32>, buffer, buffer, view<[%E]x[%FB]x34xi8>, view<[%E]x[%FB]x34xi8>, buffer)
+  kernel.launch @llm.experts.bf16_project[%C, %gate_tag, %up_tag, %yes, %no, %count](%C, %gate_tag, %up_tag, %yes, %no, %count, %input, %ids, %gate, %up, %hidden) : [index, index, index, i1, i1, view<3xi32>](index, index, index, i1, i1, view<3xi32>, view<[%C]x[%E]xbf16>, buffer, view<[%G]xi8>, view<[%U]xi8>, buffer)
+  kernel.launch @llm.experts.bf16_project[%C, %down_tag, %down_tag, %no, %no, %count](%C, %down_tag, %down_tag, %no, %no, %count, %hidden, %ids, %down, %down, %down_values) : [index, index, index, i1, i1, view<3xi32>](index, index, index, i1, i1, view<3xi32>, buffer, buffer, view<[%D]xi8>, view<[%D]xi8>, buffer)
+  kernel.launch @llm.experts.bf16_project[%C, %q8, %q8, %yes, %yes, %count](%C, %q8, %q8, %yes, %yes, %count, %input, %ids, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index, index, index, i1, i1, view<3xi32>](index, index, index, i1, i1, view<3xi32>, view<[%C]x[%E]xbf16>, buffer, view<[%F]x[%EB]x34xi8>, view<[%F]x[%EB]x34xi8>, buffer)
+  kernel.launch @llm.experts.bf16_project[%C, %q8, %q8, %no, %yes, %count](%C, %q8, %q8, %no, %yes, %count, %shared_hidden, %ids, %shared_down_weight, %shared_down_weight, %shared_values) : [index, index, index, i1, i1, view<3xi32>](index, index, index, i1, i1, view<3xi32>, buffer, buffer, view<[%E]x[%FB]x34xi8>, view<[%E]x[%FB]x34xi8>, buffer)
   kernel.launch @llm.experts.bf16_combine[%C](%C, %count, %down_values, %weights, %shared_values, %shared_gate_values, %output) : [index](index, view<3xi32>, buffer, buffer, buffer, buffer, view<[%C]x[%E]xbf16>)
   template.return
 }
