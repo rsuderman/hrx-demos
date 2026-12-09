@@ -41,3 +41,106 @@ kernel.def target(@llm.platform.target.wave32) export("ggml_linear_q8_0_q8_1_x4"
   func.call @ggml_block32_q8_1_x4_project(%tag, %weight_row_bytes, %token_capacity, %output_capacity, %token_count, %bounded_input_size, %output_size, %q8_input, %weight, %output) : (index, offset, index, index, index, index, index, buffer, buffer, buffer)
   kernel.return
 }
+
+// A short canonical-Q8 batch shares each raw Q8_0 weight row across up to
+// eight tokens. One wave owns an output column and reduces all K blocks.
+kernel.def target(@llm.platform.target.wave32) export("llm.projection.q8_short_batch") @llm.projection.q8_short_batch(%token_count: index, %input_size: index, %output_size: index) {
+  %one = index.constant 1 : index
+  %wave = index.constant 32 : index
+  kernel.launch.config workgroups(%output_size, %one, %one) workgroup_size(%wave, %one, %one) : index
+} launch(%token_count: index, %input_size: index, %output_size: index, %input: buffer, %weight: buffer, %output: buffer) {
+  %k = index.assume %input_size [range(%input_size, 256, 32768), multiple_of(%input_size, 256)] : index
+  %rows = index.assume %output_size [range(%output_size, 512, 262208)] : index
+  %tokens = index.assume %token_count [range(%token_count, 2, 8)] : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %lane = kernel.subgroup.lane.id : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %c128 = index.constant 128 : index
+  %c512 = index.constant 512 : index
+  %two_bytes = index.constant 2 : offset
+  %block_bytes = index.constant 34 : offset
+  %activation_group_bytes = index.constant 144 : offset
+  %activation_header_bytes = index.constant 16 : offset
+  %integer_zero = vector.splati 0 : vector<4xi32>
+  %scalar_zero = scalar.constant 0 : i32
+  %initial = vector.splatf 0.0 : vector<8xf32>
+  %weight_blocks = index.div %k, %c32 : index
+  %weight_row_bytes = index.scale %weight_blocks, %block_bytes : index, offset -> offset
+  %weight_row = index.scale %row, %weight_row_bytes : index, offset -> offset
+  %activation_groups = index.div %k, %c128 : index
+  %activation_row_bytes = index.scale %activation_groups, %activation_group_bytes : index, offset -> offset
+  %lane_k = index.mul %lane, %c16 : index
+  %packet = index.rem %lane_k, %c32 : index
+  %lane_sum = scf.for %base = [%c0 to %k step %c512](%acc = %initial : vector<8xf32>) -> (vector<8xf32>) {
+    %ki0 = index.add %base, %lane_k : index
+    %active = index.cmp ult, %ki0, %k : index
+    %next = scf.if %active -> (vector<8xf32>) {
+      %ki = index.assume %ki0 [lt(%ki0, %k), multiple_of(%ki0, 16)] : index
+      %block = index.div %ki, %c32 : index
+      %block_offset = index.scale %block, %block_bytes : index, offset -> offset
+      %scale_offset = index.add %weight_row, %block_offset : offset
+      %payload_offset = index.add %scale_offset, %two_bytes : offset
+      %scale_view = buffer.view %weight[%scale_offset] : buffer -> view<1xf16>
+      %weight_view = buffer.view %weight[%payload_offset] : buffer -> view<32xi8>
+      %half_scale = view.load %scale_view[%c0] : view<1xf16> -> f16
+      %scale = scalar.extf %half_scale : f16 to f32
+      %packed_weight = vector.load %weight_view[%packet] : view<32xi8> -> vector<16xi8>
+      %activation_group = index.div %ki, %c128 : index
+      %activation_group_base = index.scale %activation_group, %activation_group_bytes : index, offset -> offset
+      %activation_index = index.rem %ki, %c128 : index
+      %activation_block = index.rem %block, %c4 : index
+      %scale_index = index.mul %activation_block, %c2 : index
+      %sums = scf.for %slot = [%c0 to %c8 step %c1](%partial = %acc : vector<8xf32>) -> (vector<8xf32>) unroll schedule(linear) {
+        %valid = index.cmp ult, %slot, %tokens : index
+        %updated = scf.if %valid -> (vector<8xf32>) {
+          %token = index.assume %slot [lt(%slot, %tokens)] : index
+          %activation_row = index.scale %token, %activation_row_bytes : index, offset -> offset
+          %activation_base = index.add %activation_row, %activation_group_base : offset
+          %activation_payload = index.add %activation_base, %activation_header_bytes : offset
+          %activation_view = buffer.view %input[%activation_payload] : buffer -> view<128xi8>
+          %metadata = buffer.view %input[%activation_base] : buffer -> view<8xf16>
+          %activation_codes = vector.load %activation_view[%activation_index] : view<128xi8> -> vector<16xi8>
+          %input_half_scale = view.load %metadata[%scale_index] : view<8xf16> -> f16
+          %input_scale = scalar.extf %input_half_scale : f16 to f32
+          %dot_pair = vector.dot4i<s8s8> %packed_weight, %activation_codes, %integer_zero : vector<16xi8>, vector<16xi8>, vector<4xi32>
+          %dot_integer = vector.reduce<addi> %dot_pair, %scalar_zero : vector<4xi32>, i32
+          %dot = scalar.sitofp %dot_integer : i32 to f32
+          %product_scale = scalar.mulf %scale, %input_scale : f32
+          %old = vector.extract %partial[%slot] : vector<8xf32> -> f32
+          %value = scalar.fmaf %product_scale, %dot, %old : f32
+          %inserted = vector.insert %value into %partial[%slot] : f32, vector<8xf32>
+          scf.yield %inserted : vector<8xf32>
+        } else {
+          scf.yield %partial : vector<8xf32>
+        }
+        scf.yield %updated : vector<8xf32>
+      }
+      scf.yield %sums : vector<8xf32>
+    } else {
+      scf.yield %acc : vector<8xf32>
+    }
+    scf.yield %next : vector<8xf32>
+  }
+  %leader = index.cmp eq, %lane, %c0 : index
+  %zero_offset = index.constant 0 : offset
+  %result = buffer.view %output[%zero_offset] : buffer -> view<[%tokens]x[%rows]xf32>
+  scf.for %slot = [%c0 to %c8 step %c1] unroll schedule(linear) {
+    %valid = index.cmp ult, %slot, %tokens : index
+    scf.if %valid {
+      %token = index.assume %slot [lt(%slot, %tokens)] : index
+      %sum = vector.extract %lane_sum[%slot] : vector<8xf32> -> f32
+      %total = kernel.subgroup.reduce<addf> %sum : f32
+      scf.if %leader {
+        view.store %total, %result[%token, %row] : f32, view<[%tokens]x[%rows]xf32>
+      }
+    }
+  }
+  kernel.return
+}

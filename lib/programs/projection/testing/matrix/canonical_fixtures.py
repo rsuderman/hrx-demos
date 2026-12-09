@@ -232,6 +232,13 @@ def emit(destination, tails=False):
         for tag in (6, 13)
         for t, a in ((1, 1), (17, 0), (17, 1), (17, 17), (64, 1))
     ]
+    # Q8 short-batch schedule boundaries: minimum, partial-active interior,
+    # and maximum. Existing T1, narrow-N, and non-K256 cases remain fallbacks.
+    cases += [
+        (8, 2, 2, 1024, 512),
+        (8, 5, 3, 1024, 1024),
+        (8, 8, 8, 1024, 1024),
+    ]
     if tails:
         out.extend(counted_packets())
         cases = [
