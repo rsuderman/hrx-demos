@@ -84,3 +84,67 @@ kernel.def export("qwen38_token_embedding_q4k_f32_prefill") @qwen38_token_embedd
   template.apply<@llm.token_embedding_q4k_f32.row>(%hidden, %row_bytes, %token_id_i32, %output_byte_offset, %weight, %output) : (index, index, i32, offset, buffer, buffer)
   kernel.return
 }
+
+target.decl @llm.platform.target.tuned_wave32
+
+template.decl @llm.rmsnorm.row_inverse(%hidden: index, %divisor: f32, %rows: index, %row: index, %epsilon: f32, %input: view<[%rows]x[%hidden]xf32>) -> (f32)
+
+template.decl @ggml.quantize_q8_1_x4.cohort_values_policy(%slots: index, %slot: index, %native: i1, %mmq: i1, %publish: i1, %participates: i1, %groups: index, %group: index, %lane: index, %values: vector<4xf32>, %output: buffer)
+
+// Retain the ordinary embedding residual while supplying the first consumer's
+// weighted RMS row and canonical Q8 packet from the same decoded data.
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.embedding.rms_q8(%launch_rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%launch_rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %ids: buffer, %weight: buffer, %epsilon: f32, %divisor: f32, %gamma: buffer, %residual: buffer, %normalized: buffer, %packed: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %eight = index.constant 8 : index
+  %wave = index.constant 32 : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %row_bytes = config.get @qwen.model.embedding_row_bytes : index
+  %packet_width = index.constant 128 : index
+  %stripe_width = index.constant 1024 : index
+  %origin = index.constant 0 : offset
+  %word_bytes = index.constant 4 : offset
+  %four = index.constant 4 : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %thread = kernel.workitem.id<x> : index
+  %column = index.mul %thread, %four : index
+  %byte_count = index.scale %hidden, %word_bytes : index, offset -> offset
+  %local = buffer.alloca<workgroup> align(16) %byte_count : buffer
+  %id_view = buffer.view %ids[%origin] : buffer -> view<[%rows]xi32>
+  %id = view.load %id_view[%row] : view<[%rows]xi32> -> i32
+  template.apply<@llm.embedding.q6k.row>(%one, %hidden, %row_bytes, %id, %origin, %weight, %local) : (index, index, index, i32, offset, buffer, buffer)
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %matrix = buffer.view %local[%origin] : buffer -> view<[%one]x[%hidden]xf32>
+  %inverse = template.apply<@llm.rmsnorm.row_inverse>(%hidden, %divisor, %one, %zero, %epsilon, %matrix) : (index, f32, index, index, f32, view<[%one]x[%hidden]xf32>) -> (f32)
+  %inverse_vector = vector.splat %inverse : vector<4xf32>
+  %scratch = buffer.view %local[%origin] : buffer -> view<[%hidden]xf32>
+  %gamma_view = buffer.view %gamma[%origin] : buffer -> view<[%hidden]xf32>
+  %residual_view = buffer.view %residual[%origin] : buffer -> view<[%rows]x[%hidden]xf32>
+  %normalized_view = buffer.view %normalized[%origin] : buffer -> view<[%rows]x[%hidden]xf32>
+  %groups_per_row = index.div %hidden, %packet_width : index
+  %groups = index.mul %rows, %groups_per_row : index
+  %row_group = index.mul %row, %groups_per_row : index
+  %slot = index.div %thread, %wave : index
+  %lane = index.rem %thread, %wave : index
+  %estimate = scalar.constant false : i1
+  %publish = scalar.constant true : i1
+  scf.for %stripe = [%zero to %hidden step %stripe_width] {
+    %channel = index.add %stripe, %column : index
+    %values = vector.load %scratch[%channel] : view<[%hidden]xf32> -> vector<4xf32>
+    %gamma_values = vector.load %gamma_view[%channel] : view<[%hidden]xf32> -> vector<4xf32>
+    %scaled = vector.mulf %values, %inverse_vector : vector<4xf32>
+    %weighted = vector.mulf %scaled, %gamma_values : vector<4xf32>
+    vector.store %values, %residual_view[%row, %channel] : vector<4xf32>, view<[%rows]x[%hidden]xf32>
+    vector.store %weighted, %normalized_view[%row, %channel] : vector<4xf32>, view<[%rows]x[%hidden]xf32>
+    %packet = index.div %channel, %packet_width : index
+    %group = index.add %row_group, %packet : index
+    template.apply<@ggml.quantize_q8_1_x4.cohort_values_policy>(%eight, %slot, %estimate, %estimate, %publish, %publish, %groups, %group, %lane, %weighted, %packed) : (index, index, i1, i1, i1, i1, index, index, index, vector<4xf32>, buffer)
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  kernel.return
+}

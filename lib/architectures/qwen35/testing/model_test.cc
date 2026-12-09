@@ -17,6 +17,7 @@
 #include "loomc/compile.h"
 #include "loomc/interop.h"
 #include "loomc/link.h"
+#include "loomc/module_config.h"
 #include "loomc/pass.h"
 #include "loomc/source.h"
 #include "loomc/target/amdgpu.h"
@@ -966,6 +967,83 @@ TEST_F(QwenModelTest, PreparedSingletonEvaluatorCompilesWithSelectedProducts) {
     Compile(module.get(), "qwen_prepared_probe");
   }
 }
+TEST_F(QwenModelTest, FusedEmbeddingFeedsOnlyTheFirstPrefillLayer) {
+  for (const bool large : {false, true}) {
+    const uint32_t gate_format = large ? 8 : 13;
+    auto facts = testing::WithGdnGateFormats(testing::QwenModelFacts(large),
+                                             gate_format, gate_format);
+    ConfigurationFacts configuration;
+    std::string error;
+    ASSERT_TRUE(DeriveConfiguration(facts, "fixture", {128, 1024},
+                                    &configuration, &error))
+        << error;
+    for (const char *form :
+         {"implementation.loombc", "implementation_text.loom"}) {
+      SCOPED_TRACE(form);
+      const std::string path = root + "/lib/architectures/qwen35/" + form;
+      auto provider = Load(path);
+      ASSERT_TRUE(provider);
+      loomc_config_binding_t binding{
+          loomc_make_cstring_view("llm.platform.embedding.rms_q8_prefill"),
+          loomc_make_cstring_view("1")};
+      loomc_module_config_options_t options{};
+      options.config.bindings = &binding;
+      options.config.binding_count = 1;
+      loomc_result_t *result = nullptr;
+      ASSERT_TRUE(
+          Ok(loomc_module_apply_config(provider.get(), workspace, &options,
+                                       loomc_allocator_system(), &result)));
+      ASSERT_TRUE(result && loomc_result_succeeded(result))
+          << Diagnostics(result);
+      loomc_result_release(result);
+      loomc_module_t *raw = nullptr;
+      ASSERT_TRUE(LinkConfiguredProducts(
+          context, workspace, configuration.source + testing::StopFacts({}),
+          {path, root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
+           root +
+               "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
+           root +
+               "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
+           root +
+               "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
+          {"generated.qwen_epoch", "generated.qwen_decode_epoch"}, true, &raw,
+          &error, nullptr, nullptr, {}, provider.get()))
+          << error;
+      Module module(raw, loomc_module_release);
+      ASSERT_TRUE(module);
+      loomc_module_interop_view_t view{};
+      result = nullptr;
+      ASSERT_TRUE(Ok(loomc_module_get_interop_view(
+          module.get(), loomc_allocator_system(), &view, &result)));
+      ASSERT_TRUE(result && loomc_result_succeeded(result))
+          << Diagnostics(result);
+      loomc_result_release(result);
+      for (const char *name :
+           {"generated.qwen_epoch", "generated.qwen_decode_epoch"}) {
+        const auto *def = Definition(view.module, name);
+        ASSERT_TRUE(def && loom_command_def_isa(def));
+        size_t fused = 0;
+        size_t separate = 0;
+        Walk(loom_command_def_body(def), [&](const loom_op_t *op) {
+          if (!loom_kernel_launch_isa(op))
+            return;
+          const auto key = Text(
+              view.module, view.module->symbols
+                               .entries[loom_kernel_launch_callee(op).symbol_id]
+                               .name_id);
+          fused += key == "llm.embedding.rms_q8";
+          separate += key == (large ? "qwen38_token_embedding_q4k_f32_prefill"
+                                    : "qwen38_token_embedding_q6k_f16_prefill");
+        });
+        const bool fused_prefill =
+            !large && std::string_view(name) == "generated.qwen_epoch";
+        EXPECT_EQ(fused, fused_prefill ? 1u : 0u);
+        EXPECT_EQ(separate, fused_prefill ? 0u : 1u);
+      }
+    }
+  }
+}
+
 TEST_F(QwenModelTest, NormalAndDecodeRootsShareOneModelBody) {
   for (const bool large : {false, true}) {
     const auto facts = testing::QwenModelFacts(large);

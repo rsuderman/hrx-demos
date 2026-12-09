@@ -78,7 +78,15 @@ template.decl @llm.embedding.gather_f32(%rows: index, %hidden: index, %vocabular
 
 command.decl @qwen38_gdn_layer_prefill(%tokens: index, %schedule: index, %layer: index, %ordinal: index, %verification: index, %spans: index) launch(%parameters: buffer, %residual: buffer, %state: buffer, %epoch: buffer, %capture: buffer, %rows: buffer)
 
+command.decl @qwen38_gdn_embedded_prefill(%tokens: index, %schedule: index, %layer: index, %ordinal: index, %verification: index, %spans: index) launch(%parameters: buffer, %residual: buffer, %state: buffer, %epoch: buffer, %capture: buffer, %rows: buffer, %ids: buffer)
+
 command.decl @qwen38_attention_layer_prefill(%tokens: index, %schedule: index, %layer: index, %ordinal: index, %verification: index, %spans: index) launch(%parameters: buffer, %residual: buffer, %state: buffer, %epoch: buffer, %attended: buffer, %rows: buffer)
+
+config.def @llm.platform.embedding.rms_q8_prefill = 0 : %enabled: index where [range(%enabled, 0, 1)]
+
+func.decl pure @loomify.config.gdn_projections(%ordinal: index) -> (index, index, index, index, index, index, index, index, index, index)
+
+func.decl pure @llm.projection.raw_tag(%tag: index) -> (i1)
 
 command.decl @loomify.qwen.head(%tokens: index, %outputs: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %selected_ids: buffer)
 
@@ -97,23 +105,65 @@ command.def @loomify.qwen.model(%tokens: index) launch(%parameters: buffer, %res
   template.apply<@loomify.qwen.model_layout>(%hidden, %head, %qh, %kh, %vocabulary, %state_width, %key_heads, %value_heads, %taps) : (index, index, index, index, index, index, index, index, index)
   %output_tag = config.get @loomify.model.output_tag : index
   template.apply<@loomify.qwen.output_encoding>(%output_tag) : (index)
-  %embedding_bytes = config.get @loomify.model.embedding_weight_bytes : index
-  %embedding = command.parameter %parameters, "token_embd.weight" : view<[%embedding_bytes]xi8>
   %embedding_tag = config.get @loomify.model.embedding_tag : index
   template.apply<@loomify.qwen.embedding_encoding>(%embedding_tag) : (index)
-  %q4 = index.constant 12 : index
-  %embedding_q4 = index.cmp eq, %embedding_tag, %q4 : index
-  scf.if %embedding_q4 {
-    kernel.launch @qwen38_token_embedding_q4k_f32_prefill[%tokens](%input, %embedding, %residual) : [index](buffer, view<[%embedding_bytes]xi8>, buffer)
-  } else {
-    %q6 = index.constant 14 : index
-    %embedding_q6 = index.cmp eq, %embedding_tag, %q6 : index
-    scf.if %embedding_q6 {
-      kernel.launch @qwen38_token_embedding_q6k_f16_prefill[%tokens](%input, %embedding, %residual) : [index](buffer, view<[%embedding_bytes]xi8>, buffer)
+  %platform = config.get @llm.platform.embedding.rms_q8_prefill : index
+  %platform_ok = index.cmp eq, %platform, %one : index
+  %p128 = index.constant 128 : index
+  %p512 = index.constant 512 : index
+  %rows_remainder = index.rem %tokens, %p128 : index
+  %rows_aligned = index.cmp eq, %rows_remainder, %zero : index
+  %rows_min = index.cmp uge, %tokens, %p128 : index
+  %rows_max = index.cmp ule, %tokens, %p512 : index
+  %rows_in_range = scalar.andi %rows_min, %rows_max : i1
+  %rows_ok = scalar.andi %rows_aligned, %rows_in_range : i1
+  %q6_tag = index.constant 14 : index
+  %fused_width = index.constant 1024 : index
+  %is_q6 = index.cmp eq, %embedding_tag, %q6_tag : index
+  %width_ok = index.cmp eq, %hidden, %fused_width : index
+  %codec_ok = scalar.andi %is_q6, %width_ok : i1
+  %available = scalar.andi %platform_ok, %rows_ok : i1
+  %geometry_ok = scalar.andi %available, %codec_ok : i1
+  %fused = scf.if %geometry_ok -> (i1) {
+    %first_kind, %first_layer, %first_ordinal = func.call pure @loomify.config.layer_route(%zero) : (index) -> (index, index, index)
+    %first_gdn = index.cmp ne, %first_kind, %zero : index
+    %packet_needed = scf.if %first_gdn -> (i1) {
+      // A quantized narrow consumer always uses the first layer's Q8 packet.
+      %qkv, %gate, %alpha, %beta, %output, %qkv_bytes, %gate_bytes, %alpha_bytes, %beta_bytes, %output_bytes = func.call pure @loomify.config.gdn_projections(%first_ordinal) : (index) -> (index, index, index, index, index, index, index, index, index, index)
+      %alpha_raw = func.call pure @llm.projection.raw_tag(%alpha) : (index) -> (i1)
+      %beta_raw = func.call pure @llm.projection.raw_tag(%beta) : (index) -> (i1)
+      %both_raw = scalar.andi %alpha_raw, %beta_raw : i1
+      %disabled = scalar.constant false : i1
+      %quantized_gate = scalar.cmpi eq, %both_raw, %disabled : i1
+      scf.yield %quantized_gate : i1
     } else {
-      %origin = index.constant 0 : offset
-      %embedding_output = buffer.view %residual[%origin] : buffer -> view<[%tokens]x[%hidden]xf32>
-      template.apply<@llm.embedding.gather_f32>(%tokens, %hidden, %vocabulary, %embedding_tag, %embedding_bytes, %input, %embedding, %embedding_output) : (index, index, index, index, index, buffer, view<[%embedding_bytes]xi8>, view<[%tokens]x[%hidden]xf32>)
+      %disabled = scalar.constant false : i1
+      scf.yield %disabled : i1
+    }
+    scf.yield %packet_needed : i1
+  } else {
+    %disabled = scalar.constant false : i1
+    scf.yield %disabled : i1
+  }
+  %disabled = scalar.constant false : i1
+  %separate = scalar.cmpi eq, %fused, %disabled : i1
+  scf.if %separate {
+    %embedding_bytes = config.get @loomify.model.embedding_weight_bytes : index
+    %embedding = command.parameter %parameters, "token_embd.weight" : view<[%embedding_bytes]xi8>
+    %q4 = index.constant 12 : index
+    %embedding_q4 = index.cmp eq, %embedding_tag, %q4 : index
+    scf.if %embedding_q4 {
+      kernel.launch @qwen38_token_embedding_q4k_f32_prefill[%tokens](%input, %embedding, %residual) : [index](buffer, view<[%embedding_bytes]xi8>, buffer)
+    } else {
+      %q6 = index.constant 14 : index
+      %embedding_q6 = index.cmp eq, %embedding_tag, %q6 : index
+      scf.if %embedding_q6 {
+        kernel.launch @qwen38_token_embedding_q6k_f16_prefill[%tokens](%input, %embedding, %residual) : [index](buffer, view<[%embedding_bytes]xi8>, buffer)
+      } else {
+        %origin = index.constant 0 : offset
+        %embedding_output = buffer.view %residual[%origin] : buffer -> view<[%tokens]x[%hidden]xf32>
+        template.apply<@llm.embedding.gather_f32>(%tokens, %hidden, %vocabulary, %embedding_tag, %embedding_bytes, %input, %embedding, %embedding_output) : (index, index, index, index, index, buffer, view<[%embedding_bytes]xi8>, view<[%tokens]x[%hidden]xf32>)
+      }
     }
   }
   // Each complete layer finishes before the next one reuses this scratch.
@@ -129,7 +179,13 @@ command.def @loomify.qwen.model(%tokens: index) launch(%parameters: buffer, %res
     scf.if %attention {
       command.launch @qwen38_attention_layer_prefill[%tokens, %tokens, %original, %ordinal, %zero, %one](%parameters, %residual, %resident_arena, %epoch, %attended, %rows) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer)
     } else {
-      command.launch @qwen38_gdn_layer_prefill[%tokens, %tokens, %original, %ordinal, %zero, %one](%parameters, %residual, %resident_arena, %epoch, %capture, %rows) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer)
+      %first = index.cmp eq, %slot, %zero : index
+      %embed_here = scalar.andi %first, %fused : i1
+      scf.if %embed_here {
+        command.launch @qwen38_gdn_embedded_prefill[%tokens, %tokens, %original, %ordinal, %zero, %one](%parameters, %residual, %resident_arena, %epoch, %capture, %rows, %input) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+      } else {
+        command.launch @qwen38_gdn_layer_prefill[%tokens, %tokens, %original, %ordinal, %zero, %one](%parameters, %residual, %resident_arena, %epoch, %capture, %rows) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer)
+      }
     }
   }
   command.launch @loomify.qwen.head[%tokens, %one](%parameters, %residual, %epoch, %selected_ids) : [index, index](buffer, buffer, buffer, buffer)

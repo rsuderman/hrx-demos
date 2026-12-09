@@ -23,6 +23,8 @@ PlatformProfile OptionalProductsProfile(std::string_view selector) {
 }
 
 TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
+  constexpr std::string_view embedding =
+      "llm.platform.embedding.rms_q8_prefill";
   const std::vector<std::string_view> shared{
       "llm.platform.normalization.flat_scaled_f16_prefill",
       "llm.platform.projection.cooperative_raw_singleton",
@@ -46,6 +48,7 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
   };
   for (const auto &[capacity, binding] : cases) {
     auto expected = shared;
+    expected.insert(expected.begin() + 1, embedding);
     if (!binding.empty())
       expected.push_back(binding);
     expected.push_back("llm.platform.attention.llama_short_split");
@@ -57,6 +60,7 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
   EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx1151"), 512}),
             (std::vector<std::string_view>{
                 shared[0],
+                embedding,
                 shared[1],
                 shared[2],
                 "llm.platform.projection.checked_gated_prefill",

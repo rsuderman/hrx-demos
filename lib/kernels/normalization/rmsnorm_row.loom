@@ -2,17 +2,13 @@
 // SPDX-License-Identifier: MIT
 // Curated from loom-pipeline/llm/qwen/kernels/qwen38/layer_decode.loom; independently maintained by Loomify.
 
-template.decl @llm.rmsnorm.row_core(%hidden_size0: index, %element_count_f32: f32, %input_row_count: index, %input_row: index, %output_origin: offset, %output_is_f16: i1, %epsilon: f32, %weighted: i1, %input: buffer, %weight: buffer, %output: buffer)
+template.decl @llm.rmsnorm.row_inverse(%hidden_size: index, %element_count_f32: f32, %input_row_count: index, %input_row: index, %epsilon: f32, %input_view: view<[%input_row_count]x[%hidden_size]xf32>) -> (f32)
 
-template.def<@llm.rmsnorm.row_core> device @llm_rmsnorm_row_core(%hidden_size0: index, %element_count_f32: f32, %input_row_count: index, %input_row: index, %output_origin: offset, %output_is_f16: i1, %epsilon: f32, %weighted: i1, %input: buffer, %weight: buffer, %output: buffer) {
-  %hidden_size = index.assume %hidden_size0 [range(%hidden_size0, 1, 32768)] : index
+template.def<@llm.rmsnorm.row_inverse> device @llm_rmsnorm_row_inverse(%hidden_size: index, %element_count_f32: f32, %input_row_count: index, %input_row: index, %epsilon: f32, %input_view: view<[%input_row_count]x[%hidden_size]xf32>) -> (f32) {
   %lane0 = kernel.workitem.id<x> : index
   %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
   %workgroup_size = index.constant 256 : index
-  %c0_offset = index.constant 0 : offset
   %c0_f32 = scalar.constant 0.0 : f32
-  %input_noalias, %output_noalias = buffer.assume.noalias %input, %output : buffer, buffer
-  %input_view = buffer.view %input_noalias[%c0_offset] : buffer -> view<[%input_row_count]x[%hidden_size]xf32>
   %thread_sum = scf.for %element = [%lane to %hidden_size step %workgroup_size](%partial_sum = %c0_f32 : f32) -> (f32) {
     %input_value = view.load %input_view[%input_row, %element] : view<[%input_row_count]x[%hidden_size]xf32> -> f32
     %square = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %input_value, %input_value : f32
@@ -23,6 +19,20 @@ template.def<@llm.rmsnorm.row_core> device @llm_rmsnorm_row_core(%hidden_size0: 
   %mean = scalar.divf<nnan|ninf|nsz|arcp> %sum, %element_count_f32 : f32
   %biased_mean = scalar.addf<nnan|ninf|nsz> %mean, %epsilon : f32
   %inverse_rms = scalar.rsqrtf<nnan|ninf|nsz|afn> %biased_mean : f32
+  template.return %inverse_rms : f32
+}
+
+template.decl @llm.rmsnorm.row_core(%hidden_size0: index, %element_count_f32: f32, %input_row_count: index, %input_row: index, %output_origin: offset, %output_is_f16: i1, %epsilon: f32, %weighted: i1, %input: buffer, %weight: buffer, %output: buffer)
+
+template.def<@llm.rmsnorm.row_core> device @llm_rmsnorm_row_core(%hidden_size0: index, %element_count_f32: f32, %input_row_count: index, %input_row: index, %output_origin: offset, %output_is_f16: i1, %epsilon: f32, %weighted: i1, %input: buffer, %weight: buffer, %output: buffer) {
+  %hidden_size = index.assume %hidden_size0 [range(%hidden_size0, 1, 32768)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
+  %workgroup_size = index.constant 256 : index
+  %c0_offset = index.constant 0 : offset
+  %input_noalias, %output_noalias = buffer.assume.noalias %input, %output : buffer, buffer
+  %input_view = buffer.view %input_noalias[%c0_offset] : buffer -> view<[%input_row_count]x[%hidden_size]xf32>
+  %inverse_rms = template.apply<@llm.rmsnorm.row_inverse>(%hidden_size, %element_count_f32, %input_row_count, %input_row, %epsilon, %input_view) : (index, f32, index, index, f32, view<[%input_row_count]x[%hidden_size]xf32>) -> (f32)
   scf.for %element = [%lane to %hidden_size step %workgroup_size] {
     %input_value = view.load %input_view[%input_row, %element] : view<[%input_row_count]x[%hidden_size]xf32> -> f32
     %normalized = scalar.mulf<nnan|ninf|nsz> %input_value, %inverse_rms : f32

@@ -69,7 +69,25 @@ template.def<@llm.gdn.recurrence> @gdn_recurrence_spans(%C: index, %spans: index
   template.return
 }
 
+config.decl @loomify.model.embedding_weight_bytes : index
+
+config.decl @qwen.model.hidden_divisor : f32
+
+kernel.decl @llm.embedding.rms_q8(%launch_rows: index) launch(%rows: index, %ids: buffer, %embedding: buffer, %epsilon: f32, %divisor: f32, %gamma: buffer, %residual: buffer, %normalized: buffer, %packed: buffer)
+
 command.def public @qwen38_gdn_layer_prefill(%token_count: index, %schedule_token_count: index, %layer: index, %gdn_ordinal: index, %verification_depth: index, %span_capacity: index) launch(%parameters: buffer, %residual: buffer, %gdn_state: buffer, %token_count_data: buffer, %transition_capture: buffer, %rows: buffer) where [range(%token_count, 1, 512), range(%schedule_token_count, 1, 512), range(%layer, 0, 63), range(%gdn_ordinal, 0, 47), eq(%verification_depth, 0), range(%span_capacity, 1, 64)] {
+  %source = index.constant 0 : index
+  command.launch @qwen38_gdn_layer_prefill_body[%source, %token_count, %schedule_token_count, %layer, %gdn_ordinal, %verification_depth, %span_capacity](%parameters, %residual, %gdn_state, %token_count_data, %transition_capture, %rows, %rows) : [index, index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @qwen38_gdn_embedded_prefill(%token_count: index, %schedule_token_count: index, %layer: index, %gdn_ordinal: index, %verification_depth: index, %span_capacity: index) launch(%parameters: buffer, %residual: buffer, %gdn_state: buffer, %token_count_data: buffer, %transition_capture: buffer, %rows: buffer, %ids: buffer) where [range(%token_count, 1, 512), range(%schedule_token_count, 1, 512), range(%layer, 0, 63), range(%gdn_ordinal, 0, 47), eq(%verification_depth, 0), range(%span_capacity, 1, 64)] {
+  %source = index.constant 1 : index
+  command.launch @qwen38_gdn_layer_prefill_body[%source, %token_count, %schedule_token_count, %layer, %gdn_ordinal, %verification_depth, %span_capacity](%parameters, %residual, %gdn_state, %token_count_data, %transition_capture, %rows, %ids) : [index, index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @qwen38_gdn_layer_prefill_body(%embedding_input: index, %token_count: index, %schedule_token_count: index, %layer: index, %gdn_ordinal: index, %verification_depth: index, %span_capacity: index) launch(%parameters: buffer, %residual: buffer, %gdn_state: buffer, %token_count_data: buffer, %transition_capture: buffer, %rows: buffer, %ids: buffer) where [range(%embedding_input, 0, 1), range(%token_count, 1, 512), range(%schedule_token_count, 1, 512), range(%layer, 0, 63), range(%gdn_ordinal, 0, 47), eq(%verification_depth, 0), range(%span_capacity, 1, 64)] {
   %qkv_tag, %gate_tag, %alpha_tag, %beta_tag, %output_tag, %shape_gdn_qkv_weight_bytes, %shape_gdn_gate_weight_bytes, %shape_gdn_alpha_weight_bytes, %shape_gdn_beta_weight_bytes, %shape_projection_weight_bytes = func.call pure @loomify.config.gdn_projections(%gdn_ordinal) : (index) -> (index, index, index, index, index, index, index, index, index, index)
   %canonical = index.constant 1 : index
   %zero = index.constant 0 : index
@@ -123,7 +141,6 @@ command.def public @qwen38_gdn_layer_prefill(%token_count: index, %schedule_toke
   %qk_inverse_norm = buffer.alloca<global> align(256) %qk_norm_bytes : buffer
   %raw_gdn = buffer.alloca<global> align(256) %gdn_bytes : buffer
   %attention_output = buffer.alloca<global> align(256) %hidden_bytes : buffer
-  kernel.launch @qwen38_rmsnorm_f32_prefill[%token_count](%token_capacity, %epsilon, %residual, %attention_norm_weight, %normalized) : [index](index, f32, buffer, view<[%shape_hidden_size]xf32>, buffer)
   %qkv_matrix = func.call pure @llm.projection.regular_eligible(%token_count, %hidden_size, %qkv_size, %qkv_tag) : (index, index, index, index) -> (i1)
   %z_matrix = func.call pure @llm.projection.regular_eligible(%token_count, %hidden_size, %gdn_size, %gate_tag) : (index, index, index, index) -> (i1)
   %alpha_raw = func.call pure @llm.projection.raw_tag(%alpha_tag) : (index) -> (i1)
@@ -131,13 +148,25 @@ command.def public @qwen38_gdn_layer_prefill(%token_count: index, %schedule_toke
   %raw_gates = scalar.andi %alpha_raw, %beta_raw : i1
   %wide_matrix = scalar.andi %qkv_matrix, %z_matrix : i1
   %unpacked = scalar.andi %raw_gates, %wide_matrix : i1
-  %normalized_q8 = scf.if %unpacked -> (buffer) {
-    // Raw narrow gates consume F32 directly; no consumer needs this packet.
-    scf.yield %normalized : buffer
-  } else {
+  %fused = index.cmp ne, %embedding_input, %zero : index
+  %normalized_q8 = scf.if %fused -> (buffer) {
+    %bytes = config.get @loomify.model.embedding_weight_bytes : index
+    %divisor = config.get @qwen.model.hidden_divisor : f32
+    %embedding = command.parameter %parameters, "token_embd.weight" : view<[%bytes]xi8>
     %packed = buffer.alloca<global> align(256) %hidden_q8_bytes : buffer
-    template.apply<@llm.projection.pack_input>(%canonical, %token_count, %token_capacity, %hidden_size, %zero, %fixed_count, %origin, %token_count_data, %normalized, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+    kernel.launch @llm.embedding.rms_q8[%token_count](%token_count, %ids, %embedding, %epsilon, %divisor, %attention_norm_weight, %residual, %normalized, %packed) : [index](index, buffer, view<[%bytes]xi8>, f32, f32, view<[%shape_hidden_size]xf32>, buffer, buffer, buffer)
     scf.yield %packed : buffer
+  } else {
+    kernel.launch @qwen38_rmsnorm_f32_prefill[%token_count](%token_capacity, %epsilon, %residual, %attention_norm_weight, %normalized) : [index](index, f32, buffer, view<[%shape_hidden_size]xf32>, buffer)
+    %input_packet = scf.if %unpacked -> (buffer) {
+      // Raw narrow gates consume F32 directly; no consumer needs this packet.
+      scf.yield %normalized : buffer
+    } else {
+      %packed = buffer.alloca<global> align(256) %hidden_q8_bytes : buffer
+      template.apply<@llm.projection.pack_input>(%canonical, %token_count, %token_capacity, %hidden_size, %zero, %fixed_count, %origin, %token_count_data, %normalized, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
+      scf.yield %packed : buffer
+    }
+    scf.yield %input_packet : buffer
   }
   %any_matrix = scalar.ori %qkv_matrix, %z_matrix : i1
   scf.if %any_matrix {
