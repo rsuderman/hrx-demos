@@ -55,12 +55,12 @@ func.def readonly inline @attention_h256_flash2_full_span(%epoch: buffer, %token
 
 kernel.def target(@llm.platform.target.wave32) @attention_h256_flash2(%tokens: index, %epoch_for_grid: buffer) {
   %one = index.constant 1 : index
-  %two = index.constant 2 : index
+  %heads_per_workgroup = index.constant 4 : index
   %sixteen = index.constant 16 : index
   %threads = index.constant 256 : index
   %zero = index.constant 0 : index
-  %kv_heads = config.get @loomify.model.kv_heads : index
-  %head_groups = index.mul %kv_heads, %two : index
+  %query_heads = config.get @loomify.model.query_heads : index
+  %head_groups = index.div %query_heads, %heads_per_workgroup : index
   %tiles = index.div %tokens, %sixteen : index
   %eligible = func.call readonly @attention_h256_flash2_full_span(%epoch_for_grid, %tokens) : (buffer, index) -> (i1)
   %groups = scf.select %eligible, %tiles, %zero : index
@@ -95,10 +95,14 @@ kernel.def target(@llm.platform.target.wave32) @attention_h256_flash2(%tokens: i
   %tile_count = index.div %tokens, %c16 : index
   %tile_id = kernel.workgroup.id<x> : index
   %tile = index.assume %tile_id [lt(%tile_id, %tile_count)] : index
-  %kv_id = kernel.workgroup.id<y> : index
-  %kv_value = index.div %kv_id, %c2 : index
+  // Four query heads share a K/V tile. GQA8 assigns two workgroups to
+  // each K/V head, while GQA4 assigns one.
+  %heads_per_workgroup = index.constant 4 : index
+  %head_groups = index.div %query_heads, %heads_per_workgroup : index
+  %groups_per_kv = index.div %head_groups, %kv_heads : index
+  %head_group = kernel.workgroup.id<y> : index
+  %kv_value = index.div %head_group, %groups_per_kv : index
   %kv = index.assume %kv_value [range(%kv_value, 0, 3), lt(%kv_value, %kv_heads)] : index
-  %hgroup = index.rem %kv_id, %c2 : index
   %first_token = index.mul %tile, %c16 : index
   %control_origin, %unused_begin, %row = func.call @qwen38_span_binding(%epoch, %c0) : (buffer, index) -> (offset, index, index)
   %span = buffer.view %epoch[%control_origin] : buffer -> view<5xi32>
@@ -128,10 +132,7 @@ kernel.def target(@llm.platform.target.wave32) @attention_h256_flash2(%tokens: i
   %rounded = index.add %key_count, %c32 : index
   %less = index.sub %rounded, %c1 : index
   %key_tiles = index.div %less, %c32 : index
-  %group = index.constant 8 : index
-  %heads_per_workgroup = index.constant 4 : index
-  %head_first = index.madd %kv, %group, %head_in_group : index
-  %head_value = index.madd %hgroup, %heads_per_workgroup, %head_first : index
+  %head_value = index.madd %head_group, %heads_per_workgroup, %head_in_group : index
   %head = index.assume %head_value [range(%head_value, 0, 31), lt(%head_value, %query_heads)] : index
   %chalf = index.constant 128 : index
   %dim_base = index.mul %dim_half, %chalf : index
@@ -345,16 +346,19 @@ template.def<@llm.attention.decode_qwen> priority(20) @attention_h256_flash2_pre
   %width = config.get @loomify.model.query_size : index
   %stride = config.get @qwen.model.kv_plane_token_bytes : index
   %head_size = index.constant 256 : index
-  %group_size = index.constant 8 : index
+  %eight = index.constant 8 : index
   %one = index.constant 1 : index
   %two = index.constant 2 : index
   %four = index.constant 4 : index
-  %expected_heads = index.mul %kh, %group_size : index
+  %gqa4_heads = index.mul %kh, %four : index
+  %gqa8_heads = index.mul %kh, %eight : index
   %expected_width = index.mul %qh, %head_size : index
   %kv_width = index.mul %kh, %head_size : index
   %expected_stride = index.mul %kv_width, %two : index
   %head_ok = index.cmp eq, %h, %head_size : index
-  %group_ok = index.cmp eq, %qh, %expected_heads : index
+  %gqa4 = index.cmp eq, %qh, %gqa4_heads : index
+  %gqa8 = index.cmp eq, %qh, %gqa8_heads : index
+  %group_ok = scalar.ori %gqa4, %gqa8 : i1
   %positive = index.cmp uge, %kh, %one : index
   %bounded = index.cmp ule, %kh, %four : index
   %head_count_ok = scalar.andi %positive, %bounded : i1

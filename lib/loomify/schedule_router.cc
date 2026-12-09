@@ -93,7 +93,8 @@ bool HasH256Flash2(const model::ModelDescriptor &model, ScheduleFacts facts,
         return layer.kind == model::LayerKind::kAttention &&
                layer.attention_window == 0 && key == 256 && value == key &&
                layer.kv_heads >= 1 && layer.kv_heads <= 4 &&
-               layer.query_heads == 8 * layer.kv_heads;
+               (layer.query_heads == 4 * layer.kv_heads ||
+                layer.query_heads == 8 * layer.kv_heads);
       });
 }
 
