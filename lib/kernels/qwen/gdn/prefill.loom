@@ -45,6 +45,8 @@ config.decl @qwen.model.gdn_value_heads : index
 
 template.decl @qwen38.gdn_conv_prepare_prefill.body(%publish_history: i1, %head: index, %thread: index, %token_count_data: buffer, %l2_epsilon: f32, %qkv_input: buffer, %conv_weight: buffer, %conv_history: buffer, %qkv_silu: buffer, %qk_inverse_norm: buffer, %control_origin: offset, %token_begin: index, %history_origin: offset, %next_history_origin: offset)
 
+template.decl @qwen38.gdn_conv_prepare_tile.body(%tiled: i1, %tile: index, %publish_history: i1, %head: index, %thread: index, %token_count_data: buffer, %l2_epsilon: f32, %qkv_input: buffer, %conv_weight: buffer, %conv_history: buffer, %qkv_silu: buffer, %qk_inverse_norm: buffer, %control_origin: offset, %token_begin: index, %history_origin: offset, %next_history_origin: offset)
+
 template.decl @qwen38.gdn_norm_gate_prefill.body(%output_is_f16: i1, %head0: index, %token0: index, %lane0: index, %token_count: index, %rms_epsilon: f32, %raw_output: buffer, %norm_weight: buffer, %z: buffer, %output: buffer)
 
 template.decl @qwen38.gdn_recurrent_prefill_x4.body(%publish_state: i1, %value_head: index, %column_tile: index, %lane: index, %token_count_data: buffer, %qkv_silu: buffer, %qk_inverse_norm: buffer, %alpha: buffer, %beta: buffer, %ssm_a: buffer, %dt_bias: buffer, %state: buffer, %raw_output: buffer, %control_origin: offset, %token_begin: index, %state_origin: offset, %next_state_origin: offset)
@@ -83,7 +85,34 @@ func.def inline @qwen38_gdn_conv_step(%current: f32, %history0: f32, %history1: 
 // Read and write origins may match or name disjoint slots of the same slab.
 // Each destination is exclusive for the whole cohort, including all readers
 // of an immutable source. The final store publishes directly from registers.
-template.def<@qwen38.gdn_conv_prepare_prefill.body> device @qwen38_gdn_conv_prepare_prefill_body(%publish_history: i1, %head: index, %thread: index, %token_count_data: buffer, %l2_epsilon: f32, %qkv_input: buffer, %conv_weight: buffer, %conv_history: buffer, %qkv_silu: buffer, %qk_inverse_norm: buffer, %control_origin: offset, %token_begin: index, %history_origin: offset, %next_history_origin: offset) {
+func.def inline @qwen38_gdn_window_history(%from_input: i1, %start: index, %channel: index, %tokens: index, %width: index, %history_size: index, %input: view<[%tokens]x[%width]xf32>, %history: view<[%history_size]xf32>) -> (f32, f32, f32) {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %three = index.constant 3 : index
+  %h0, %h1, %h2 = scf.if %from_input -> (f32, f32, f32) {
+    %p0_raw = index.sub %start, %three : index
+    %p0 = index.assume %p0_raw [lt(%p0_raw, %tokens)] : index
+    %p1_raw = index.sub %start, %two : index
+    %p1 = index.assume %p1_raw [lt(%p1_raw, %tokens)] : index
+    %p2_raw = index.sub %start, %one : index
+    %p2 = index.assume %p2_raw [lt(%p2_raw, %tokens)] : index
+    %a = view.load %input[%p0, %channel] : view<[%tokens]x[%width]xf32> -> f32
+    %b = view.load %input[%p1, %channel] : view<[%tokens]x[%width]xf32> -> f32
+    %c = view.load %input[%p2, %channel] : view<[%tokens]x[%width]xf32> -> f32
+    scf.yield %a, %b, %c : f32, f32, f32
+  } else {
+    %p0 = index.mul %channel, %three : index
+    %p1 = index.add %p0, %one : index
+    %p2 = index.add %p0, %two : index
+    %a = view.load %history[%p0] : view<[%history_size]xf32> -> f32
+    %b = view.load %history[%p1] : view<[%history_size]xf32> -> f32
+    %c = view.load %history[%p2] : view<[%history_size]xf32> -> f32
+    scf.yield %a, %b, %c : f32, f32, f32
+  }
+  func.return %h0, %h1, %h2 : f32, f32, f32
+}
+
+template.def<@qwen38.gdn_conv_prepare_tile.body> device @qwen38_gdn_conv_prepare_tile_body(%tiled: i1, %tile: index, %publish_history: i1, %head: index, %thread: index, %token_count_data: buffer, %l2_epsilon: f32, %qkv_input: buffer, %conv_weight: buffer, %conv_history: buffer, %qkv_silu: buffer, %qk_inverse_norm: buffer, %control_origin: offset, %token_begin: index, %history_origin: offset, %next_history_origin: offset) {
   %shape_gdn_inverse_row_bytes = config.get @qwen.model.gdn_inverse_row_bytes : index
   %shape_gdn_qkv_size = config.get @qwen.model.gdn_qkv_size : index
   %shape_gdn_qk_norm_elements = config.get @qwen.model.gdn_qk_norm_elements : index
@@ -94,8 +123,20 @@ template.def<@qwen38.gdn_conv_prepare_prefill.body> device @qwen38_gdn_conv_prep
   %token_count_view = buffer.view %token_count_data[%control_origin] : buffer -> view<1xi32>
   %token_count_i32 = view.load %token_count_view[%token_count_index] : view<1xi32> -> i32
   %token_count0 = index.cast %token_count_i32 : i32 to index
-  %bounded_token_count = index.assume %token_count0 [range(%token_count0, 1, 512)] : index
+  %bounded_token_count = scf.if %tiled -> (index) {
+    %full = index.constant 512 : index
+    scf.yield %full : index
+  } else {
+    %count = index.assume %token_count0 [range(%token_count0, 1, 512)] : index
+    scf.yield %count : index
+  }
   %c0 = index.constant 0 : index
+  %tile_size = index.constant 16 : index
+  %tile_begin = index.mul %tile, %tile_size : index
+  %tile_end = index.add %tile_begin, %tile_size : index
+  %begin = scf.select %tiled, %tile_begin, %c0 : index
+  %end = scf.select %tiled, %tile_end, %bounded_token_count : index
+  %from_input = index.cmp ugt, %begin, %c0 : index
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
   %c3 = config.get @qwen.model.gdn_history_values : index
@@ -153,15 +194,9 @@ template.def<@qwen38.gdn_conv_prepare_prefill.body> device @qwen38_gdn_conv_prep
   %v1_history_base = index.mul %safe_value1_channel, %c3 : index
   %v1_history1_index = index.add %v1_history_base, %c1 : index
   %v1_history2_index = index.add %v1_history_base, %c2 : index
-  %qk_history0 = view.load %history_view[%qk_history_base] : view<[%shape_gdn_history_elements]xf32> -> f32
-  %qk_history1 = view.load %history_view[%qk_history1_index] : view<[%shape_gdn_history_elements]xf32> -> f32
-  %qk_history2 = view.load %history_view[%qk_history2_index] : view<[%shape_gdn_history_elements]xf32> -> f32
-  %v0_history0 = view.load %history_view[%v0_history_base] : view<[%shape_gdn_history_elements]xf32> -> f32
-  %v0_history1 = view.load %history_view[%v0_history1_index] : view<[%shape_gdn_history_elements]xf32> -> f32
-  %v0_history2 = view.load %history_view[%v0_history2_index] : view<[%shape_gdn_history_elements]xf32> -> f32
-  %v1_history0 = view.load %history_view[%v1_history_base] : view<[%shape_gdn_history_elements]xf32> -> f32
-  %v1_history1 = view.load %history_view[%v1_history1_index] : view<[%shape_gdn_history_elements]xf32> -> f32
-  %v1_history2 = view.load %history_view[%v1_history2_index] : view<[%shape_gdn_history_elements]xf32> -> f32
+  %qk_history0, %qk_history1, %qk_history2 = func.call @qwen38_gdn_window_history(%from_input, %begin, %q_or_k_channel, %bounded_token_count, %shape_gdn_qkv_size, %shape_gdn_history_elements, %input_view, %history_view) : (i1, index, index, index, index, index, view<[%bounded_token_count]x[%shape_gdn_qkv_size]xf32>, view<[%shape_gdn_history_elements]xf32>) -> (f32, f32, f32)
+  %v0_history0, %v0_history1, %v0_history2 = func.call @qwen38_gdn_window_history(%from_input, %begin, %value0_channel, %bounded_token_count, %shape_gdn_qkv_size, %shape_gdn_history_elements, %input_view, %history_view) : (i1, index, index, index, index, index, view<[%bounded_token_count]x[%shape_gdn_qkv_size]xf32>, view<[%shape_gdn_history_elements]xf32>) -> (f32, f32, f32)
+  %v1_history0, %v1_history1, %v1_history2 = func.call @qwen38_gdn_window_history(%from_input, %begin, %safe_value1_channel, %bounded_token_count, %shape_gdn_qkv_size, %shape_gdn_history_elements, %input_view, %history_view) : (i1, index, index, index, index, index, view<[%bounded_token_count]x[%shape_gdn_qkv_size]xf32>, view<[%shape_gdn_history_elements]xf32>) -> (f32, f32, f32)
 
   %qk_weight_base = index.mul %q_or_k_channel, %c4 : index
   %qk_weight1_index = index.add %qk_weight_base, %c1 : index
@@ -188,7 +223,8 @@ template.def<@qwen38.gdn_conv_prepare_prefill.body> device @qwen38_gdn_conv_prep
   %v1_weight2 = view.load %weight_view[%v1_weight2_index] : view<[%shape_gdn_conv_elements]xf32> -> f32
   %v1_weight3 = view.load %weight_view[%v1_weight3_index] : view<[%shape_gdn_conv_elements]xf32> -> f32
 
-  %final_qk_history0, %final_qk_history1, %final_qk_history2, %final_v0_history0, %final_v0_history1, %final_v0_history2, %final_v1_history0, %final_v1_history1, %final_v1_history2 = scf.for %token = [%c0 to %bounded_token_count step %c1](%old_qk_history0 = %qk_history0 : f32, %old_qk_history1 = %qk_history1 : f32, %old_qk_history2 = %qk_history2 : f32, %old_v0_history0 = %v0_history0 : f32, %old_v0_history1 = %v0_history1 : f32, %old_v0_history2 = %v0_history2 : f32, %old_v1_history0 = %v1_history0 : f32, %old_v1_history1 = %v1_history1 : f32, %old_v1_history2 = %v1_history2 : f32) -> (f32, f32, f32, f32, f32, f32, f32, f32, f32) {
+  %final_qk_history0, %final_qk_history1, %final_qk_history2, %final_v0_history0, %final_v0_history1, %final_v0_history2, %final_v1_history0, %final_v1_history1, %final_v1_history2 = scf.for %token0 = [%begin to %end step %c1](%old_qk_history0 = %qk_history0 : f32, %old_qk_history1 = %qk_history1 : f32, %old_qk_history2 = %qk_history2 : f32, %old_v0_history0 = %v0_history0 : f32, %old_v0_history1 = %v0_history1 : f32, %old_v0_history2 = %v0_history2 : f32, %old_v1_history0 = %v1_history0 : f32, %old_v1_history1 = %v1_history1 : f32, %old_v1_history2 = %v1_history2 : f32) -> (f32, f32, f32, f32, f32, f32, f32, f32, f32) {
+    %token = index.assume %token0 [lt(%token0, %bounded_token_count)] : index
     %qk_current = view.load %input_view[%token, %q_or_k_channel] : view<[%bounded_token_count]x[%shape_gdn_qkv_size]xf32> -> f32
     %qk_value, %next_qk_history0, %next_qk_history1, %next_qk_history2 = func.call @qwen38_gdn_conv_step(%qk_current, %old_qk_history0, %old_qk_history1, %old_qk_history2, %qk_weight0, %qk_weight1, %qk_weight2, %qk_weight3) : (f32, f32, f32, f32, f32, f32, f32, f32) -> (f32, f32, f32, f32)
     view.store %qk_value, %output_view[%token, %q_or_k_channel] : f32, view<[%bounded_token_count]x[%shape_gdn_qkv_size]xf32>
@@ -228,20 +264,45 @@ template.def<@qwen38.gdn_conv_prepare_prefill.body> device @qwen38_gdn_conv_prep
 
   scf.if %publish_history {
     %next_history_view = buffer.view %conv_history[%next_history_origin] : buffer -> view<[%shape_gdn_history_elements]xf32>
-    view.store %final_qk_history0, %next_history_view[%qk_history_base] : f32, view<[%shape_gdn_history_elements]xf32>
-    view.store %final_qk_history1, %next_history_view[%qk_history1_index] : f32, view<[%shape_gdn_history_elements]xf32>
-    view.store %final_qk_history2, %next_history_view[%qk_history2_index] : f32, view<[%shape_gdn_history_elements]xf32>
+    %publish_qk0, %publish_qk1, %publish_qk2 = scf.if %tiled -> (f32, f32, f32) {
+      %qk_tail0, %qk_tail1, %qk_tail2 = func.call @qwen38_gdn_window_history(%tiled, %bounded_token_count, %q_or_k_channel, %bounded_token_count, %shape_gdn_qkv_size, %shape_gdn_history_elements, %input_view, %history_view) : (i1, index, index, index, index, index, view<[%bounded_token_count]x[%shape_gdn_qkv_size]xf32>, view<[%shape_gdn_history_elements]xf32>) -> (f32, f32, f32)
+      scf.yield %qk_tail0, %qk_tail1, %qk_tail2 : f32, f32, f32
+    } else {
+      scf.yield %final_qk_history0, %final_qk_history1, %final_qk_history2 : f32, f32, f32
+    }
+    view.store %publish_qk0, %next_history_view[%qk_history_base] : f32, view<[%shape_gdn_history_elements]xf32>
+    view.store %publish_qk1, %next_history_view[%qk_history1_index] : f32, view<[%shape_gdn_history_elements]xf32>
+    view.store %publish_qk2, %next_history_view[%qk_history2_index] : f32, view<[%shape_gdn_history_elements]xf32>
+    %publish_v00, %publish_v01, %publish_v02 = scf.if %tiled -> (f32, f32, f32) {
+      %v0_tail0, %v0_tail1, %v0_tail2 = func.call @qwen38_gdn_window_history(%tiled, %bounded_token_count, %value0_channel, %bounded_token_count, %shape_gdn_qkv_size, %shape_gdn_history_elements, %input_view, %history_view) : (i1, index, index, index, index, index, view<[%bounded_token_count]x[%shape_gdn_qkv_size]xf32>, view<[%shape_gdn_history_elements]xf32>) -> (f32, f32, f32)
+      scf.yield %v0_tail0, %v0_tail1, %v0_tail2 : f32, f32, f32
+    } else {
+      scf.yield %final_v0_history0, %final_v0_history1, %final_v0_history2 : f32, f32, f32
+    }
     scf.if %has_value0 {
-      view.store %final_v0_history0, %next_history_view[%v0_history_base] : f32, view<[%shape_gdn_history_elements]xf32>
-      view.store %final_v0_history1, %next_history_view[%v0_history1_index] : f32, view<[%shape_gdn_history_elements]xf32>
-      view.store %final_v0_history2, %next_history_view[%v0_history2_index] : f32, view<[%shape_gdn_history_elements]xf32>
+      view.store %publish_v00, %next_history_view[%v0_history_base] : f32, view<[%shape_gdn_history_elements]xf32>
+      view.store %publish_v01, %next_history_view[%v0_history1_index] : f32, view<[%shape_gdn_history_elements]xf32>
+      view.store %publish_v02, %next_history_view[%v0_history2_index] : f32, view<[%shape_gdn_history_elements]xf32>
+    }
+    %publish_v10, %publish_v11, %publish_v12 = scf.if %tiled -> (f32, f32, f32) {
+      %v1_tail0, %v1_tail1, %v1_tail2 = func.call @qwen38_gdn_window_history(%tiled, %bounded_token_count, %safe_value1_channel, %bounded_token_count, %shape_gdn_qkv_size, %shape_gdn_history_elements, %input_view, %history_view) : (i1, index, index, index, index, index, view<[%bounded_token_count]x[%shape_gdn_qkv_size]xf32>, view<[%shape_gdn_history_elements]xf32>) -> (f32, f32, f32)
+      scf.yield %v1_tail0, %v1_tail1, %v1_tail2 : f32, f32, f32
+    } else {
+      scf.yield %final_v1_history0, %final_v1_history1, %final_v1_history2 : f32, f32, f32
     }
     scf.if %has_value1 {
-      view.store %final_v1_history0, %next_history_view[%v1_history_base] : f32, view<[%shape_gdn_history_elements]xf32>
-      view.store %final_v1_history1, %next_history_view[%v1_history1_index] : f32, view<[%shape_gdn_history_elements]xf32>
-      view.store %final_v1_history2, %next_history_view[%v1_history2_index] : f32, view<[%shape_gdn_history_elements]xf32>
+      view.store %publish_v10, %next_history_view[%v1_history_base] : f32, view<[%shape_gdn_history_elements]xf32>
+      view.store %publish_v11, %next_history_view[%v1_history1_index] : f32, view<[%shape_gdn_history_elements]xf32>
+      view.store %publish_v12, %next_history_view[%v1_history2_index] : f32, view<[%shape_gdn_history_elements]xf32>
     }
   }
+  template.return
+}
+
+template.def<@qwen38.gdn_conv_prepare_prefill.body> device @qwen38_gdn_conv_prepare_prefill_body(%publish_history: i1, %head: index, %thread: index, %token_count_data: buffer, %l2_epsilon: f32, %qkv_input: buffer, %conv_weight: buffer, %conv_history: buffer, %qkv_silu: buffer, %qk_inverse_norm: buffer, %control_origin: offset, %token_begin: index, %history_origin: offset, %next_history_origin: offset) {
+  %tiled = scalar.constant false : i1
+  %tile = index.constant 0 : index
+  template.apply<@qwen38.gdn_conv_prepare_tile.body>(%tiled, %tile, %publish_history, %head, %thread, %token_count_data, %l2_epsilon, %qkv_input, %conv_weight, %conv_history, %qkv_silu, %qk_inverse_norm, %control_origin, %token_begin, %history_origin, %next_history_origin) : (i1, index, i1, index, index, buffer, f32, buffer, buffer, buffer, buffer, buffer, offset, index, offset, offset)
   template.return
 }
 

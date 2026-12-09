@@ -163,3 +163,64 @@ template.def<@llm.gdn.recurrence> priority(20) @gdn_recurrence_long_span(%C: ind
   kernel.launch @gdn_recurrent_short_tail[%epoch](%epoch, %rows, %layer_origin, %qkv, %inverse_norm, %alpha, %beta, %a, %bias, %state, %output) : [buffer](buffer, buffer, offset, buffer, buffer, buffer, buffer, view<[%heads]xf32>, view<[%heads]xf32>, buffer, buffer)
   template.return
 }
+
+func.def readonly inline @gdn_full_conv_eligible(%epoch: buffer) -> (i1) {
+  %zero = index.constant 0 : offset
+  %control = buffer.view %epoch[%zero] : buffer -> view<6xi32>
+  %spans = view.load %control[1] : view<6xi32> -> i32
+  %count = view.load %control[3] : view<6xi32> -> i32
+  %begin = view.load %control[5] : view<6xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %one = scalar.constant 1 : i32
+  %capacity = scalar.constant 512 : i32
+  %single = scalar.cmpi eq, %spans, %one : i32
+  %full = scalar.cmpi eq, %count, %capacity : i32
+  %initial_row = scalar.cmpi eq, %begin, %zero32 : i32
+  %single_full = scalar.andi %single, %full : i1
+  %eligible = scalar.andi %single_full, %initial_row : i1
+  func.return %eligible : i1
+}
+
+func.decl @qwen38_span_active(%epoch: buffer, %span: index) -> (i1)
+
+template.decl @qwen38.gdn_conv_prepare_tile.body(%tiled: i1, %tile: index, %publish: i1, %head: index, %thread: index, %epoch: buffer, %epsilon: f32, %qkv: buffer, %weight: buffer, %state: buffer, %output: buffer, %inverse_norm: buffer, %control: offset, %token_begin: index, %anchor: offset, %writer: offset)
+
+template.decl @llm.gdn.convolution(%capacity: index, %spans: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer)
+
+kernel.def @gdn_conv_full_or_partial(%epoch_for_grid: buffer) {
+  %heads = index.constant 16 : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  %tile_count = index.constant 32 : index
+  %full = func.call readonly @gdn_full_conv_eligible(%epoch_for_grid) : (buffer) -> (i1)
+  %groups = scf.select %full, %tile_count, %one : index
+  %bounded = index.assume %groups [range(%groups, 1, 32)] : index
+  kernel.launch.config workgroups(%heads, %bounded, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: buffer, %state: buffer, %output: buffer, %inverse_norm: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %groups = kernel.workgroup.count<y> : index
+  %tiled = index.cmp ugt, %groups, %one : index
+  %active = func.call @qwen38_span_active(%epoch, %zero) : (buffer, index) -> (i1)
+  scf.if %active {
+    %tile0 = kernel.workgroup.id<y> : index
+    %tile = index.assume %tile0 [range(%tile0, 0, 31)] : index
+    %head0 = kernel.workgroup.id<x> : index
+    %head = index.assume %head0 [range(%head0, 0, 15)] : index
+    %thread0 = kernel.workitem.id<x> : index
+    %thread = index.assume %thread0 [range(%thread0, 0, 255)] : index
+    %control, %begin, %row = func.call @qwen38_span_binding(%epoch, %zero) : (buffer, index) -> (offset, index, index)
+    %anchor, %writer, %first = func.call @qwen38_row_gdn_binding(%epoch, %control, %rows, %row, %layer_origin) : (buffer, offset, buffer, index, offset) -> (offset, offset, i1)
+    %read = scf.select %first, %anchor, %writer : offset
+    // Tile zero is the sole reader of incoming history and the sole
+    // publisher. Other tiles seed their recurrence directly from raw QKV.
+    %publish = index.cmp eq, %tile, %zero : index
+    template.apply<@qwen38.gdn_conv_prepare_tile.body>(%tiled, %tile, %publish, %head, %thread, %epoch, %epsilon, %qkv, %weight, %state, %output, %inverse_norm, %control, %begin, %read, %writer) : (i1, index, i1, index, index, buffer, f32, buffer, buffer, buffer, buffer, buffer, offset, index, offset, offset)
+  }
+  kernel.return
+}
+
+template.def<@llm.gdn.convolution> priority(20) @gdn_convolution_full_span(%capacity: index, %spans: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer) where [eq(%capacity, 512), eq(%spans, 1), range(%weight_elements, 32768, 40960), multiple_of(%weight_elements, 512)] {
+  kernel.launch @gdn_conv_full_or_partial[%epoch](%epoch, %rows, %layer_origin, %epsilon, %qkv, %weight, %state, %output, %inverse_norm) : [buffer](buffer, buffer, offset, f32, buffer, view<[%weight_elements]xf32>, buffer, buffer, buffer)
+  template.return
+}
