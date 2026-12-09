@@ -1178,8 +1178,16 @@ kernel.def @{name}.advance() {{
                 f"  %next = index.constant 64 : index\n  %reset = index.constant 0 : index\n  %yes = scalar.constant 1 : i32\n  %no = scalar.constant 0 : i32\n  func.call @{name}.step(%next,%yes,%epoch,%cache) : (index,i32,buffer,buffer)\n  func.call @{name}.step(%reset,%no,%epoch,%cache) : (index,i32,buffer,buffer)\n"
             )
         o.append("  func.return\n}\n")
+        shared_h128 = (
+            gqa4_region and gqa in (4, 7, 8) and R >= 64 and C <= 32768 and 4 <= kh <= 8
+        )
         donor_selected = (
-            (gqa2_region or h64_gqa7_region or (h64_gqa4_region and gqa == 4))
+            (
+                shared_h128
+                or gqa2_region
+                or h64_gqa7_region
+                or (h64_gqa4_region and gqa == 4)
+            )
             and active == R
             and 0 <= base <= C - R
             and 32 <= R <= 512

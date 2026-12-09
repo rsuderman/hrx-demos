@@ -1774,6 +1774,35 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.loomfun_f
   kernel.return
 }
 
+// Shared H128 Flash2 leaves require a complete tile and resident history.
+func.def public pure inline @llm.attention.flash2_h128_geometry(%rows: index, %kh: index, %capacity: index, %pool: index, %scale: f32) -> (i1) {
+  %zero = index.constant 0 : index
+  %tile = index.constant 16 : index
+  %minimum_rows = index.constant 64 : index
+  %maximum_context = index.constant 32768 : index
+  %maximum_pool = index.constant 1048576 : index
+  %four = index.constant 4 : index
+  %eight = index.constant 8 : index
+  %standard_scale = scalar.constant 0.088388347648318447 : f32
+  %remainder = index.rem %rows, %tile : index
+  %whole_tiles = index.cmp eq, %remainder, %zero : index
+  %enough_rows = index.cmp uge, %rows, %minimum_rows : index
+  %context_bound = index.cmp ule, %capacity, %maximum_context : index
+  %resident = index.cmp uge, %pool, %capacity : index
+  %pool_bound = index.cmp ule, %pool, %maximum_pool : index
+  %heads_min = index.cmp uge, %kh, %four : index
+  %heads_max = index.cmp ule, %kh, %eight : index
+  %scale_fit = scalar.cmpf oeq, %scale, %standard_scale : f32
+  %tiles_fit = scalar.andi %whole_tiles, %enough_rows : i1
+  %heads_fit = scalar.andi %heads_min, %heads_max : i1
+  %limits = scalar.andi %context_bound, %pool_bound : i1
+  %storage = scalar.andi %resident, %limits : i1
+  %shape = scalar.andi %tiles_fit, %heads_fit : i1
+  %math = scalar.andi %shape, %scale_fit : i1
+  %eligible = scalar.andi %math, %storage : i1
+  func.return %eligible : i1
+}
+
 func.def public pure inline @llm.attention.flash2_paired_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %scale: f32, %stride: offset) -> (i1) {
   %zero = index.constant 0 : index
   %one = index.constant 1 : index

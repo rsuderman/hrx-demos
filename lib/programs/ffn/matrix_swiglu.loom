@@ -99,7 +99,7 @@ kernel.decl @llm.platform.paired_projection(%gt$206: index, %ut$207: index, %C$2
 
 kernel.decl @llm.platform.paired_projection.donor_m256(%rows: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer)
 
-kernel.decl @llm.platform.q4k_scaled_f16_add_residual(%rows: index, %k: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %residual: buffer)
+template.decl @llm.projection.q4k_residual_store(%rows: index, %padded: index, %k: index, %n: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %residual: buffer)
 
 template.decl @llm.platform.projection.q6k_residual_store(%rows: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %residual: buffer)
 
@@ -134,7 +134,7 @@ template.def<@llm.ffn.matrix_swiglu_input> @llm_ffn_matrix_swiglu_input(%input_k
     %q4 = index.constant 12 : index
     %down_q4 = index.cmp eq, %dt, %q4 : index
     scf.if %down_q4 {
-      kernel.launch @llm.platform.q4k_scaled_f16_add_residual[%rows, %ffn, %hidden](%rows, %ffn, %hidden, %count, %packet, %factors, %down, %residual) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%db]xi8>, buffer)
+      template.apply<@llm.projection.q4k_residual_store>(%rows, %rows, %ffn, %hidden, %db, %count, %packet, %factors, %down, %residual) : (index, index, index, index, index, buffer, buffer, buffer, view<[%db]xi8>, buffer)
     } else {
       template.apply<@llm.platform.projection.q6k_residual_store>(%rows, %ffn, %hidden, %db, %count, %packet, %factors, %down, %residual) : (index, index, index, index, buffer, buffer, buffer, view<[%db]xi8>, buffer)
     }

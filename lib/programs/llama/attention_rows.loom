@@ -1,8 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Llama packet/precision adapter around shared singleton split attention.
-template.decl @llm.platform.attention.direct_flash2_enabled() -> (i1)
-
 config.def @llm.platform.attention.llama_short_split = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
 kernel.decl @llama32_attention_rows(%token_capacity0: index) launch(%layer0: index, %cache_base: offset, %control_kind: index, %control_origin: offset, %token_begin: index, %map_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
@@ -128,23 +126,10 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
   scf.if %eligible {
     // Active>=17 implies native's original query_count>16. Short/invalid
     // packets keep native; workload-derived permission affects only grids.
-    %donor_rows = index.constant 512 : index
-    %donor_heads = index.constant 8 : index
-    %donor_layout = index.constant 4096 : index
-    %enabled = template.apply<@llm.platform.attention.direct_flash2_enabled>() : () -> (i1)
-    %rows_fit = index.cmp eq, %rows, %donor_rows : index
-    %heads_fit = index.cmp eq, %kh, %donor_heads : index
-    %capacity_fit = index.cmp eq, %capacity, %donor_layout : index
-    %pool_fit = index.cmp eq, %pool, %donor_layout : index
-    %donor_scale = scalar.constant 0.088388347648318447 : f32
-    %scale_fit = scalar.cmpf oeq, %scale, %donor_scale : f32
-    %rows_heads_fit = scalar.andi %rows_fit, %heads_fit : i1
-    %layout_fit = scalar.andi %capacity_fit, %pool_fit : i1
-    %packet_fit = scalar.andi %layout_fit, %rows_heads_fit : i1
-    %math_fit = scalar.andi %scale_fit, %four_ok : i1
-    %contract_fit = scalar.andi %packet_fit, %math_fit : i1
-    %incumbent_donor_shape = scalar.andi %contract_fit, %enabled : i1
-    %donor_shape = scalar.ori %incumbent_donor_shape, %paired_donor_shape : i1
+    %flash_geometry = func.call pure @llm.attention.flash2_h128_geometry(%rows, %kh, %capacity, %pool, %scale) : (index, index, index, index, f32) -> (i1)
+    %gqa4_h128 = scalar.andi %gqa4, %large : i1
+    %flash_shape = scalar.andi %gqa4_h128, %flash_geometry : i1
+    %donor_shape = scalar.ori %flash_shape, %paired_donor_shape : i1
     %minimum_active = scf.select %paired_donor_shape, %rows, %minimum : index
     %allow_continuation = scalar.constant true : i1
     %scalar_rows, %bulk_heads, %donor_grid = scf.if %small -> (index, index, index) {
@@ -180,8 +165,8 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
           kernel.launch @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
         } else {
           kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk[%rows, %bulk_heads, %prefix_limit](%rows, %kh, %prefix_limit, %capacity, %pool, %scale, %row_stride, %ko, %vo, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended) : [index, index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
-          scf.if %donor_shape {
-            kernel.launch @llm.platform.attention.loomfun_flash2_h128_gqa4[%rows, %donor_grid](%rows, %capacity, %pool, %row_stride, %ko, %vo, %map_origin, %control_origin, %control, %map, %query, %cache, %attended) : [index, index](index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+          scf.if %flash_shape {
+            kernel.launch @llm.platform.attention.flash2_h128_gqa4[%rows, %donor_grid](%rows, %kh, %capacity, %pool, %row_stride, %ko, %vo, %map_origin, %control_origin, %control, %map, %query, %cache, %attended) : [index, index](index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
           }
         }
       }
@@ -192,7 +177,9 @@ template.def<@loomify.llama.attend_rows> priority(20) @loomify_llama_attend_pref
   template.return
 }
 
-kernel.decl @llm.platform.attention.loomfun_flash2_h128_gqa4(%tokens: index, %heads: index) launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer)
+func.decl pure @llm.attention.flash2_h128_geometry(%rows: index, %kh: index, %capacity: index, %pool: index, %scale: f32) -> (i1)
+
+kernel.decl @llm.platform.attention.flash2_h128_gqa4(%tokens: index, %heads: index) launch(%tokens_arg: index, %kh: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer)
 
 func.decl readonly @llm.attention.flash_prefill_donor_counts(%C: index, %KH: index, %capacity: index, %minimum_active: index, %minimum_position: index, %co: offset, %control: buffer, %direct_shape: i1, %allow_continuation: i1) -> (index, index, index)
 

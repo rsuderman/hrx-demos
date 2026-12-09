@@ -101,6 +101,8 @@ template.def<@llm.decoder.attend_h64> priority(31) @llm_decoder_attend_h64_group
 
 // Structural ordinary admission reuses the shared backend's existing literal leaves.
 // Physical residency is conservatively global; smaller pools retain native.
+func.decl pure @llm.attention.flash2_h128_geometry(%rows: index, %kh: index, %capacity: index, %pool: index, %scale: f32) -> (i1)
+
 kernel.decl @llm.platform.attention.flash2_h128_gqa4(%tokens$365: index, %heads: index) launch(%tokens$368: index, %kv_heads: index, %context: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %cache: buffer, %output: buffer)
 
 kernel.decl @llm.platform.attention.flash2_h128_gqa7(%tokens$365: index, %heads: index) launch(%tokens$368: index, %kv_heads: index, %context: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %cache: buffer, %output: buffer)
@@ -174,28 +176,10 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
     %gqa4_donor_shape = scalar.andi %gqa4_contract, %enabled : i1
     // The shared body handles continuations with a complete 16-row tile.
     // The counted launch keeps the precise evaluator for partial packets.
-    %tile_rows = index.constant 16 : index
-    %minimum_flash_rows = index.constant 64 : index
-    %maximum_context = index.constant 32768 : index
-    %max_pool = index.constant 1048576 : index
-    %remainder = index.rem %rows, %tile_rows : index
-    %whole_tiles = index.cmp eq, %remainder, %zero : index
-    %enough_rows = index.cmp uge, %rows, %minimum_flash_rows : index
-    %context_bound = index.cmp ule, %capacity, %maximum_context : index
-    %resident = index.cmp uge, %pool, %capacity : index
-    %pool_bound = index.cmp ule, %pool, %max_pool : index
-    %heads_min = index.cmp uge, %kh, %four : index
-    %heads_max = index.cmp ule, %kh, %eight : index
+    %flash_geometry = func.call pure @llm.attention.flash2_h128_geometry(%rows, %kh, %capacity, %pool, %scale) : (index, index, index, index, f32) -> (i1)
     %gqa78 = scalar.ori %gqa7, %gqa8 : i1
     %flash_group = scalar.ori %gqa4, %gqa78 : i1
-    %enough = scalar.andi %enough_rows, %whole_tiles : i1
-    %bounded = scalar.andi %context_bound, %pool_bound : i1
-    %domain = scalar.andi %enough, %bounded : i1
-    %head_bounds = scalar.andi %heads_min, %heads_max : i1
-    %heads_ok = scalar.andi %head_bounds, %flash_group : i1
-    %math = scalar.andi %heads_ok, %scale_fit : i1
-    %shape_ready = scalar.andi %domain, %math : i1
-    %resident_ready = scalar.andi %shape_ready, %resident : i1
+    %resident_ready = scalar.andi %flash_geometry, %flash_group : i1
     %yes = scalar.constant true : i1
     %outside_legacy = scalar.xori %gqa4_donor_shape, %yes : i1
     %shared_flash_shape = scalar.andi %resident_ready, %outside_legacy : i1

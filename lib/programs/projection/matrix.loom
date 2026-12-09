@@ -333,6 +333,27 @@ func.def pure inline @llm.projection.q4_m256_eligible(%rows: index, %padded: ind
 
 kernel.decl @llm.platform.q4k_scaled_f16_add_residual(%rows: index, %k: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %residual: buffer)
 
+template.decl @llm.projection.q4k_residual_store(%rows: index, %padded: index, %k: index, %n: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %residual: buffer)
+
+template.def<@llm.projection.q4k_residual_store> @llm_projection_q4k_residual_store(%rows: index, %padded: index, %k: index, %n: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %residual: buffer) {
+  %zero = index.constant 0 : index
+  %tile = index.constant 128 : index
+  %remainder = index.rem %n, %tile : index
+  %columns_fit = index.cmp eq, %remainder, %zero : index
+  %enabled = template.apply<@llm.platform.projection.m256_enabled>() : () -> (i1)
+  %shape = func.call pure @llm.projection.q4_m256_eligible(%rows, %padded, %k, %n) : (index, index, index, index) -> (i1)
+  %aligned = scalar.andi %shape, %columns_fit : i1
+  %donor = scalar.andi %enabled, %aligned : i1
+  scf.if %donor {
+    %full, %fallback = func.call readonly @llm.projection.q4_donor_full_rows(%rows, %count) : (index, buffer) -> (index, index)
+    kernel.launch @llm.platform.q4k_donor_m256_residual[%full, %n](%rows, %k, %n, %input, %scales, %weight, %residual) : [index, index](index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+    kernel.launch @llm.platform.q4k_scaled_f16_add_residual[%fallback, %k, %n](%rows, %k, %n, %count, %input, %scales, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+  } else {
+    kernel.launch @llm.platform.q4k_scaled_f16_add_residual[%rows, %k, %n](%rows, %k, %n, %count, %input, %scales, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+  }
+  template.return
+}
+
 template.decl @llm.platform.projection.q6k_residual_store(%rows: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %residual: buffer)
 
 kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %source: buffer, %residual: buffer)
@@ -464,16 +485,7 @@ template.def<@llm.projection.matrix_residual> @llm_projection_matrix_residual(%a
       %q4k_q6k_aligned = scalar.andi %rows_aligned, %format : i1
       scf.if %q4k_q6k_aligned {
         scf.if %is_q4 {
-          %enabled = template.apply<@llm.platform.projection.m256_enabled>() : () -> (i1)
-          %shape = func.call pure @llm.projection.q4_m256_eligible(%capacity, %padded, %k, %n) : (index, index, index, index) -> (i1)
-          %donor = scalar.andi %enabled, %shape : i1
-          scf.if %donor {
-            %full, %fallback = func.call readonly @llm.projection.q4_donor_full_rows(%capacity, %count) : (index, buffer) -> (index, index)
-            kernel.launch @llm.platform.q4k_donor_m256_residual[%full, %n](%capacity, %k, %n, %prepared, %scales, %weight, %residual) : [index, index](index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
-            kernel.launch @llm.platform.q4k_scaled_f16_add_residual[%fallback, %k, %n](%capacity, %k, %n, %count, %prepared, %scales, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
-          } else {
-            kernel.launch @llm.platform.q4k_scaled_f16_add_residual[%capacity, %k, %n](%capacity, %k, %n, %count, %prepared, %scales, %weight, %residual) : [index, index, index](index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
-          }
+          template.apply<@llm.projection.q4k_residual_store>(%capacity, %padded, %k, %n, %weight_bytes, %count, %prepared, %scales, %weight, %residual) : (index, index, index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
         } else {
           template.apply<@llm.platform.projection.q6k_residual_store>(%capacity, %k, %n, %weight_bytes, %count, %prepared, %scales, %weight, %residual) : (index, index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
         }

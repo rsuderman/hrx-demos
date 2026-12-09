@@ -2410,6 +2410,7 @@ TEST_P(LinkedConfigTest, LlamaPrefillPreservesFreshPrecisionAndFallback) {
     int rows, phase, capacity, heads;
     bool bulk;
     int width = 128;
+    bool flash2 = false;
   };
   for (const auto c : {Case{17, 0, 1024, 24, true},
                        {32, 0, 512, 24, true},
@@ -2417,7 +2418,12 @@ TEST_P(LinkedConfigTest, LlamaPrefillPreservesFreshPrecisionAndFallback) {
                        {16, 0, 512, 24, false},
                        {32, 1, 512, 24, false},
                        {1, 0, 4096, 24, false},
+                       {1, 0, 2560, 32, false},
                        {32, 0, 512, 32, true},
+                       {64, 0, 1024, 32, true, 128, true},
+                       {65, 0, 1024, 32, true},
+                       {512, 0, 2560, 32, true, 128, true},
+                       {512, 0, 4096, 32, true, 128, true},
                        {32, 0, 512, 16, false},
                        {17, 0, 512, 32, true, 64},
                        {16, 0, 512, 32, false, 64},
@@ -2488,6 +2494,10 @@ TEST_P(LinkedConfigTest, LlamaPrefillPreservesFreshPrecisionAndFallback) {
         R"(\[[^\n]*?\]\([^,]+, [^,]+, (%[^, ]+),)");
     std::smatch match;
     EXPECT_EQ(std::regex_search(text, match, call), c.bulk);
+    EXPECT_EQ(
+        text.find("kernel.launch @llm.platform.attention.flash2_h128_gqa4[") !=
+            std::string::npos,
+        c.flash2);
     if (c.bulk) {
       ASSERT_EQ(match.size(), 2u);
       EXPECT_NE(text.find(match[1].str() + " = index.constant 256 : index"),
