@@ -8,6 +8,7 @@ filegroup(
     name = "hyperconnection_sources",
     srcs = [
         "hyperconnection.loom",
+        ":projection_sources",
         "//lib/kernels/qwen:hyperconnection.loom",
         "//lib/kernels/projection:bf16_q8.loom",
         "//lib/kernels/projection:q8_values.loom",

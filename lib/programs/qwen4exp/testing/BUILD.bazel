@@ -11,6 +11,7 @@ loom_provider_checks(
     provider_srcs = [
         "config.loom",
         "//lib/programs/qwen4exp:hyperconnection_sources",
+        "//lib/platforms/amdgpu/gfx11/projection:sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )

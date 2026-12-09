@@ -125,7 +125,7 @@ func.decl pure @qwen4exp.config.recurrent_qkv_gate(%layer: index) -> (index, ind
 
 func.decl pure @qwen4exp.config.value(%layer: index) -> (index, index)
 
-command.decl @qwen4exp_hyperconnection(%packed: i1) launch(%count: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %injection_weight: buffer, %injection: buffer, %mixed: buffer)
+command.decl @qwen4exp_hyperconnection(%packed: i1, %prefill: i1) launch(%count: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %injection_weight: buffer, %injection: buffer, %mixed: buffer)
 
 command.decl @qwen4exp_hyperconnection_combine() launch(%count: buffer, %residual: buffer, %projected: buffer, %injection: buffer, %output: buffer)
 
@@ -242,7 +242,7 @@ command.def @qwen4exp_gdn(%layer: index, %origin: offset) launch(%parameters: bu
   command.return
 }
 
-command.def @qwen4exp_hc_attn(%layer: index) launch(%parameters: buffer, %epoch: buffer, %residual: buffer, %injection: buffer, %mixed: buffer) {
+command.def @qwen4exp_hc_attn(%layer: index, %prefill: i1) launch(%parameters: buffer, %epoch: buffer, %residual: buffer, %injection: buffer, %mixed: buffer) {
   %zero = index.constant 0 : index
   %yes = scalar.constant true : i1
   %no = scalar.constant false : i1
@@ -257,7 +257,7 @@ command.def @qwen4exp_hc_attn(%layer: index) launch(%parameters: buffer, %epoch:
   scf.if %packed {
     %both = command.parameter %parameters, "blk.{}.hc_attn_down_inject.weight"[%layer] : view<[%packed_bytes]xi8>
     %both_base = command.parameter.base %both : view<[%packed_bytes]xi8> -> buffer
-    command.launch @qwen4exp_hyperconnection[%yes](%epoch, %residual, %norm_base, %both_base, %up_base, %both_base, %injection, %mixed) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_hyperconnection[%yes, %prefill](%epoch, %residual, %norm_base, %both_base, %up_base, %both_base, %injection, %mixed) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   } else {
     %down_tag, %down_bytes = func.call pure @qwen4exp.config.hc_attn_down(%layer) : (index) -> (index, index)
     %down = command.parameter %parameters, "blk.{}.hc_attn_down.weight"[%layer] : view<[%down_bytes]xi8>
@@ -265,12 +265,12 @@ command.def @qwen4exp_hc_attn(%layer: index) launch(%parameters: buffer, %epoch:
     %iw_tag, %iw_bytes = func.call pure @qwen4exp.config.hc_attn_inject(%layer) : (index) -> (index, index)
     %iw = command.parameter %parameters, "blk.{}.hc_attn_inject.weight"[%layer] : view<[%iw_bytes]xi8>
     %iw_base = command.parameter.base %iw : view<[%iw_bytes]xi8> -> buffer
-    command.launch @qwen4exp_hyperconnection[%no](%epoch, %residual, %norm_base, %down_base, %up_base, %iw_base, %injection, %mixed) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_hyperconnection[%no, %prefill](%epoch, %residual, %norm_base, %down_base, %up_base, %iw_base, %injection, %mixed) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   command.return
 }
 
-command.def @qwen4exp_hc_ffn(%layer: index) launch(%parameters: buffer, %epoch: buffer, %residual: buffer, %injection: buffer, %mixed: buffer) {
+command.def @qwen4exp_hc_ffn(%layer: index, %prefill: i1) launch(%parameters: buffer, %epoch: buffer, %residual: buffer, %injection: buffer, %mixed: buffer) {
   %zero = index.constant 0 : index
   %yes = scalar.constant true : i1
   %no = scalar.constant false : i1
@@ -285,7 +285,7 @@ command.def @qwen4exp_hc_ffn(%layer: index) launch(%parameters: buffer, %epoch: 
   scf.if %packed {
     %both = command.parameter %parameters, "blk.{}.hc_ffn_down_inject.weight"[%layer] : view<[%packed_bytes]xi8>
     %both_base = command.parameter.base %both : view<[%packed_bytes]xi8> -> buffer
-    command.launch @qwen4exp_hyperconnection[%yes](%epoch, %residual, %norm_base, %both_base, %up_base, %both_base, %injection, %mixed) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_hyperconnection[%yes, %prefill](%epoch, %residual, %norm_base, %both_base, %up_base, %both_base, %injection, %mixed) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   } else {
     %down_tag, %down_bytes = func.call pure @qwen4exp.config.hc_ffn_down(%layer) : (index) -> (index, index)
     %down = command.parameter %parameters, "blk.{}.hc_ffn_down.weight"[%layer] : view<[%down_bytes]xi8>
@@ -293,7 +293,7 @@ command.def @qwen4exp_hc_ffn(%layer: index) launch(%parameters: buffer, %epoch: 
     %iw_tag, %iw_bytes = func.call pure @qwen4exp.config.hc_ffn_inject(%layer) : (index) -> (index, index)
     %iw = command.parameter %parameters, "blk.{}.hc_ffn_inject.weight"[%layer] : view<[%iw_bytes]xi8>
     %iw_base = command.parameter.base %iw : view<[%iw_bytes]xi8> -> buffer
-    command.launch @qwen4exp_hyperconnection[%no](%epoch, %residual, %norm_base, %down_base, %up_base, %iw_base, %injection, %mixed) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_hyperconnection[%no, %prefill](%epoch, %residual, %norm_base, %down_base, %up_base, %iw_base, %injection, %mixed) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   command.return
 }
@@ -392,11 +392,11 @@ command.def @qwen4exp_apply_ple(%layer: index) launch(%parameters: buffer, %epoc
   command.return
 }
 
-command.def @qwen4exp_mixer(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %injection: buffer, %mixed: buffer, %projected: buffer, %output: buffer) {
+command.def @qwen4exp_mixer(%layer: index, %prefill: i1) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %injection: buffer, %mixed: buffer, %projected: buffer, %output: buffer) {
   %kind, %qsa, %gdn, %compression = func.call pure @qwen4exp.config.layer_kind(%layer) : (index) -> (index, index, index, index)
   %zero = index.constant 0 : index
   %attention = index.cmp ne, %kind, %zero : index
-  command.launch @qwen4exp_hc_attn[%layer](%parameters, %epoch, %residual, %injection, %mixed) : [index](buffer, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_hc_attn[%layer, %prefill](%parameters, %epoch, %residual, %injection, %mixed) : [index, i1](buffer, buffer, buffer, buffer, buffer)
   scf.if %attention {
     %bytes = config.get @qwen4exp.model.qsa_layer_state_bytes : i64
     %stride = index.cast %bytes : i64 to offset
@@ -439,11 +439,11 @@ command.def @qwen4exp_model(%prefill: i1) launch(%parameters: buffer, %residual:
     scf.if %has_ple {
       %ple_updated = buffer.alloca<global> align(256) %wide_bytes : buffer
       command.launch @qwen4exp_apply_ple[%layer](%parameters, %epoch, %rows, %state, %input_ids, %residual, %ple_updated) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-      command.launch @qwen4exp_mixer[%layer](%parameters, %ple_updated, %epoch, %rows, %state, %injection, %mixed, %projected, %attention) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+      command.launch @qwen4exp_mixer[%layer, %prefill](%parameters, %ple_updated, %epoch, %rows, %state, %injection, %mixed, %projected, %attention) : [index, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
     } else {
-      command.launch @qwen4exp_mixer[%layer](%parameters, %residual, %epoch, %rows, %state, %injection, %mixed, %projected, %attention) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+      command.launch @qwen4exp_mixer[%layer, %prefill](%parameters, %residual, %epoch, %rows, %state, %injection, %mixed, %projected, %attention) : [index, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
     }
-    command.launch @qwen4exp_hc_ffn[%layer](%parameters, %epoch, %attention, %injection, %mixed) : [index](buffer, buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_hc_ffn[%layer, %prefill](%parameters, %epoch, %attention, %injection, %mixed) : [index, i1](buffer, buffer, buffer, buffer, buffer)
     command.launch @qwen4exp_feed_forward[%layer, %prefill](%parameters, %epoch, %mixed, %projected) : [index, i1](buffer, buffer, buffer, buffer)
     command.launch @qwen4exp_hyperconnection_combine(%epoch, %attention, %projected, %injection, %residual) : (buffer, buffer, buffer, buffer, buffer)
   }

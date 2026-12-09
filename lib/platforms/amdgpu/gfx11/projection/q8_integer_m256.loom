@@ -24,6 +24,14 @@ template.def<@llm.platform.projection.q8_integer_m256_eligible> priority(10) @ll
   template.return %eligible : i1
 }
 
+template.decl @llm.platform.projection.q8_integer_m256_tile(%rows: index, %k: index, %n: index) -> (i1)
+
+// Raw kernel tile limits for callers with their own epilogue.
+template.def<@llm.platform.projection.q8_integer_m256_tile> priority(10) @llm_gfx11_q8_integer_m256_tile(%rows: index, %k: index, %n: index) -> (i1) where [range(%rows, 256, 2048), multiple_of(%rows, 256), range(%k, 256, 32768), multiple_of(%k, 256), range(%n, 64, 262144), multiple_of(%n, 64)] {
+  %available = scalar.constant true : i1
+  template.return %available : i1
+}
+
 config.decl @ggml.mul_mat_q5_k_q8_plane.input_size : %value: index where [range(%value, 256, 32768), multiple_of(%value, 256)]
 
 config.decl @ggml.mul_mat_q5_k_q8_plane.output_size : %value: index where [range(%value, 1, 262144)]

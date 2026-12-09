@@ -75,6 +75,54 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_normalize(%neural_en
   kernel.return
 }
 
+func.def pure inline @qwen4exp_hc_down_silu(%sum: f32) -> (bf16) {
+  %quarter = scalar.constant 0.25 : f32
+  %one = scalar.constant 1.0 : f32
+  %scaled = scalar.mulf %sum, %quarter : f32
+  %negative = scalar.negf %scaled : f32
+  %exponential = scalar.expf<afn> %negative : f32
+  %denominator = scalar.addf %one, %exponential : f32
+  %activated = scalar.divf %scaled, %denominator : f32
+  %packed = scalar.fptrunc %activated : f32 to bf16
+  func.return %packed : bf16
+}
+
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_down_activate(%active_rows: index) {
+  %rank = config.get @qwen4exp.model.hyperconnection_rank : index
+  %threads = index.constant 64 : index
+  %one = index.constant 1 : index
+  %tail = index.constant 63 : index
+  %rounded = index.add %rank, %tail : index
+  %groups = index.div %rounded, %threads : index
+  kernel.launch.config workgroups(%groups, %active_rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity: index, %result_arg: buffer, %correction_arg: buffer, %output_arg: buffer) {
+  %result, %correction, %output = buffer.assume.noalias %result_arg, %correction_arg, %output_arg : buffer, buffer, buffer
+  %rows = index.assume %capacity [range(%capacity, 1, 32768)] : index
+  %rank = config.get @qwen4exp.model.hyperconnection_rank : index
+  %origin = index.constant 0 : offset
+  %result_view = buffer.view %result[%origin] : buffer -> view<[%rows]x[%rank]xf32>
+  %correction_view = buffer.view %correction[%origin] : buffer -> view<[%rows]x[%rank]xf32>
+  %output_view = buffer.view %output[%origin] : buffer -> view<[%rows]x[%rank]xbf16>
+  %row$118 = kernel.workgroup.id<y> : index
+  %group = kernel.workgroup.id<x> : index
+  %thread = kernel.workitem.id<x> : index
+  %threads = index.constant 64 : index
+  %channel$122 = index.madd %group, %threads, %thread : index
+  %active_row = index.cmp ult, %row$118, %rows : index
+  %active_channel = index.cmp ult, %channel$122, %rank : index
+  %live = scalar.andi %active_row, %active_channel : i1
+  scf.if %live {
+    %row = index.assume %row$118 [lt(%row$118, %rows)] : index
+    %channel = index.assume %channel$122 [lt(%channel$122, %rank)] : index
+    %main = view.load %result_view[%row, %channel] : view<[%rows]x[%rank]xf32> -> f32
+    %extra = view.load %correction_view[%row, %channel] : view<[%rows]x[%rank]xf32> -> f32
+    %sum = scalar.addf %main, %extra : f32
+    %packed = func.call pure @qwen4exp_hc_down_silu(%sum) : (f32) -> (bf16)
+    view.store %packed, %output_view[%row, %channel] : bf16, view<[%rows]x[%rank]xbf16>
+  }
+  kernel.return
+}
+
 kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_down(%active_rows: index) {
   %rank = config.get @qwen4exp.model.hyperconnection_rank : index
   %rows_per_group = index.constant 4 : index
@@ -120,14 +168,7 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_down(%active_rows: i
         %live = index.cmp ult, %token, %end : index
         scf.if %live {
           %sum = vector.extract %sums[%ordinal] : vector<[%batch]xf32> -> f32
-          %quarter = scalar.constant 0.25 : f32
-          %c1_f32 = scalar.constant 1.0 : f32
-          %scaled = scalar.mulf %sum, %quarter : f32
-          %negative = scalar.negf %scaled : f32
-          %exponential = scalar.expf<afn> %negative : f32
-          %denominator = scalar.addf %c1_f32, %exponential : f32
-          %activated = scalar.divf %scaled, %denominator : f32
-          %packed = scalar.fptrunc %activated : f32 to bf16
+          %packed = func.call pure @qwen4exp_hc_down_silu(%sum) : (f32) -> (bf16)
           view.store %packed, %result[%token, %row] : bf16, view<[%tokens]x[%rank]xbf16>
         }
       }
@@ -236,6 +277,70 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_up_mix(%neural_enabl
         }
       }
     }
+  }
+  kernel.return
+}
+
+func.def inline @qwen4exp_hc_mix_product(%row: index, %column: index, %rows: index, %columns: index, %normalized: buffer, %result: buffer, %correction: buffer) -> (f32) {
+  %origin = index.constant 0 : offset
+  %main_view = buffer.view %result[%origin] : buffer -> view<[%rows]x[%columns]xf32>
+  %correction_view = buffer.view %correction[%origin] : buffer -> view<[%rows]x[%columns]xf32>
+  %normalized_view = buffer.view %normalized[%origin] : buffer -> view<[%rows]x[%columns]xbf16>
+  %main = view.load %main_view[%row, %column] : view<[%rows]x[%columns]xf32> -> f32
+  %extra = view.load %correction_view[%row, %column] : view<[%rows]x[%columns]xf32> -> f32
+  %dot = scalar.addf %main, %extra : f32
+  %one = scalar.constant 1.0 : f32
+  %negative = scalar.negf %dot : f32
+  %exponential = scalar.expf<afn> %negative : f32
+  %denominator = scalar.addf %one, %exponential : f32
+  %gate = scalar.divf %one, %denominator : f32
+  %stored = view.load %normalized_view[%row, %column] : view<[%rows]x[%columns]xbf16> -> bf16
+  %value = scalar.extf %stored : bf16 to f32
+  %contribution = scalar.mulf %gate, %value : f32
+  func.return %contribution : f32
+}
+
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_up_mix_products(%row_capacity: index) {
+  %width = config.get @loomify.model.hidden_size : index
+  %threads = index.constant 128 : index
+  %tail = index.constant 127 : index
+  %rounded = index.add %width, %tail : index
+  %groups = index.div %rounded, %threads : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %row_capacity, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity: index, %normalized_arg: buffer, %result_arg: buffer, %correction_arg: buffer, %mixed_arg: buffer) {
+  %normalized, %result, %correction, %mixed = buffer.assume.noalias %normalized_arg, %result_arg, %correction_arg, %mixed_arg : buffer, buffer, buffer, buffer
+  %rows = index.assume %capacity [range(%capacity, 1, 32768)] : index
+  %width = config.get @loomify.model.hidden_size : index
+  %threads = index.constant 128 : index
+  %group = kernel.workgroup.id<x> : index
+  %thread = kernel.workitem.id<x> : index
+  %feature$321 = index.madd %group, %threads, %thread : index
+  %row$322 = kernel.workgroup.id<y> : index
+  %row_live = index.cmp ult, %row$322, %rows : index
+  %feature_live = index.cmp ult, %feature$321, %width : index
+  %live = scalar.andi %row_live, %feature_live : i1
+  scf.if %live {
+    %row = index.assume %row$322 [lt(%row$322, %rows)] : index
+    %feature = index.assume %feature$321 [lt(%feature$321, %width)] : index
+    %four = index.constant 4 : index
+    %columns = index.mul %width, %four : index
+    %wave1 = index.add %feature, %width : index
+    %wave2 = index.add %wave1, %width : index
+    %wave3 = index.add %wave2, %width : index
+    %a = func.call @qwen4exp_hc_mix_product(%row, %feature, %rows, %columns, %normalized, %result, %correction) : (index, index, index, index, buffer, buffer, buffer) -> (f32)
+    %b = func.call @qwen4exp_hc_mix_product(%row, %wave1, %rows, %columns, %normalized, %result, %correction) : (index, index, index, index, buffer, buffer, buffer) -> (f32)
+    %c = func.call @qwen4exp_hc_mix_product(%row, %wave2, %rows, %columns, %normalized, %result, %correction) : (index, index, index, index, buffer, buffer, buffer) -> (f32)
+    %d = func.call @qwen4exp_hc_mix_product(%row, %wave3, %rows, %columns, %normalized, %result, %correction) : (index, index, index, index, buffer, buffer, buffer) -> (f32)
+    %left = scalar.addf %a, %b : f32
+    %right = scalar.addf %c, %d : f32
+    %sum = scalar.addf %left, %right : f32
+    %quarter = scalar.constant 0.25 : f32
+    %mean = scalar.mulf %sum, %quarter : f32
+    %packed = scalar.fptrunc %mean : f32 to bf16
+    %origin = index.constant 0 : offset
+    %output = buffer.view %mixed[%origin] : buffer -> view<[%rows]x[%width]xbf16>
+    view.store %packed, %output[%row, %feature] : bf16, view<[%rows]x[%width]xbf16>
   }
   kernel.return
 }

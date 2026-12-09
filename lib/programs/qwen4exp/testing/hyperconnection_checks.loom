@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Sparse packed weights select every stream/rank coordinate without expanding
 // weight matrices; the scalar reference derives each selected product directly.
-command.decl @qwen4exp_hyperconnection(%packed: i1) launch(%count: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %injection_weight: buffer, %injection: buffer, %mixed: buffer)
+command.decl @qwen4exp_hyperconnection(%packed: i1, %prefill: i1) launch(%count: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %injection_weight: buffer, %injection: buffer, %mixed: buffer)
 
 command.decl @qwen4exp_hyperconnection_combine() launch(%count: buffer, %residual: buffer, %projected: buffer, %injection: buffer, %output: buffer)
 
@@ -99,7 +99,8 @@ command.def public @hc.actual() launch(%count: buffer, %residual: buffer, %gamma
   %o = index.constant 0 : offset
   kernel.launch @hc.seed_kernel(%residual, %gamma, %down, %up, %iw) : (buffer, buffer, buffer, buffer, buffer)
   %packed = scalar.constant false : i1
-  command.launch @qwen4exp_hyperconnection[%packed](%count, %residual, %gamma, %down, %up, %iw, %injection, %mixed) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %prefill = scalar.constant true : i1
+  command.launch @qwen4exp_hyperconnection[%packed, %prefill](%count, %residual, %gamma, %down, %up, %iw, %injection, %mixed) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.launch @qwen4exp_hyperconnection_combine(%count, %residual, %mixed, %injection, %output) : (buffer, buffer, buffer, buffer, buffer)
   command.return
 }
