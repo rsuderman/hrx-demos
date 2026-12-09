@@ -22,6 +22,8 @@ config.decl @qwen.model.ffn_capacity_bytes : index
 
 config.decl @qwen.model.gdn_conv_elements : index
 
+config.decl @qwen.model.gdn_convolution_taps : index
+
 config.decl @qwen.model.gdn_gate_capacity_bytes : index
 
 config.decl @qwen.model.gdn_head_size : index
@@ -54,7 +56,7 @@ kernel.decl @llm.rmsnorm.weighted_f32_q8_1_x4(%rows: index) launch(%rows_arg: in
 
 kernel.decl @qwen38_rmsnorm_f32_prefill(%token_count$33: index) launch(%token_count$34: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
 
-template.decl @llm.gdn.convolution(%capacity: index, %spans: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer)
+template.decl @llm.gdn.convolution(%capacity: index, %spans: index, %taps: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer)
 
 kernel.decl @qwen38_gdn_recurrent_spans(%span_capacity: index) launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer)
 
@@ -100,6 +102,7 @@ command.def @qwen38_gdn_layer_prefill_body(%embedding_input: index, %token_count
   %shape_hidden_size = config.get @loomify.model.hidden_size : index
   %shape_gdn_value_heads = config.get @qwen.model.gdn_value_heads : index
   %shape_gdn_head_size = config.get @qwen.model.gdn_head_size : index
+  %conv_taps = config.get @qwen.model.gdn_convolution_taps : index
   %shape_gdn_conv_elements = config.get @qwen.model.gdn_conv_elements : index
   %shape_gdn_recurrent_bytes = config.get @qwen.model.gdn_recurrent_bytes : index
   %shape_gdn_history_bytes = config.get @qwen.model.gdn_history_bytes : index
@@ -211,7 +214,7 @@ command.def @qwen38_gdn_layer_prefill_body(%embedding_input: index, %token_count
       template.apply<@llm.projection.canonical_rows_prepacked>(%token_count, %token_capacity, %hidden_size, %gate_size, %beta_tag, %shape_gdn_beta_weight_bytes, %token_count_data, %normalized, %normalized_q8, %beta_weight, %beta) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%shape_gdn_beta_weight_bytes]xi8>, buffer)
     }
   }
-  template.apply<@llm.gdn.convolution>(%schedule_token_count, %span_capacity, %shape_gdn_conv_elements, %token_count_data, %rows, %layer_conv_history_offset, %epsilon, %qkv, %conv_weight, %gdn_state, %qkv_silu, %qk_inverse_norm) : (index, index, index, buffer, buffer, offset, f32, buffer, view<[%shape_gdn_conv_elements]xf32>, buffer, buffer, buffer)
+  template.apply<@llm.gdn.convolution>(%schedule_token_count, %span_capacity, %conv_taps, %shape_gdn_conv_elements, %token_count_data, %rows, %layer_conv_history_offset, %epsilon, %qkv, %conv_weight, %gdn_state, %qkv_silu, %qk_inverse_norm) : (index, index, index, index, buffer, buffer, offset, f32, buffer, view<[%shape_gdn_conv_elements]xf32>, buffer, buffer, buffer)
   kernel.launch @qwen08_gdn_clear_raw[%token_count](%token_count, %raw_gdn) : [index](index, buffer)
   template.apply<@llm.gdn.recurrence>(%schedule_token_count, %span_capacity, %epsilon, %shape_gdn_value_heads, %token_count_data, %rows, %layer_recurrent_state_offset, %qkv_silu, %qk_inverse_norm, %alpha, %beta, %ssm_a, %dt_bias, %gdn_state, %raw_gdn) : (index, index, f32, index, buffer, buffer, offset, buffer, buffer, buffer, buffer, view<[%shape_gdn_value_heads]xf32>, view<[%shape_gdn_value_heads]xf32>, buffer, buffer)
   // Both publication modes reuse gdn_norm_gate_prefill.value: identical

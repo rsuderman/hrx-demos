@@ -49,9 +49,9 @@ kernel.def export("qwen38_gdn_conv_spans") @qwen38_gdn_conv_spans(%span_capacity
   kernel.return
 }
 
-template.decl @llm.gdn.convolution(%capacity: index, %spans: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer)
+template.decl @llm.gdn.convolution(%capacity: index, %spans: index, %taps: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer)
 
-template.def<@llm.gdn.convolution> @llm_gdn_convolution_default(%capacity: index, %spans: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer) {
+template.def<@llm.gdn.convolution> @llm_gdn_convolution_default(%capacity: index, %spans: index, %taps: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer) {
   kernel.launch @qwen38_gdn_conv_spans[%spans](%epoch, %rows, %layer_origin, %epsilon, %qkv, %weight, %state, %output, %inverse_norm) : [index](buffer, buffer, offset, f32, buffer, view<[%weight_elements]xf32>, buffer, buffer, buffer)
   template.return
 }

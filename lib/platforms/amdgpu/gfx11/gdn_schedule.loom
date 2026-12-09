@@ -197,7 +197,7 @@ func.decl @qwen38_span_active(%epoch: buffer, %span: index) -> (i1)
 
 template.decl @qwen38.gdn_conv_prepare_tile.body(%tiled: i1, %tile: index, %publish: i1, %head: index, %thread: index, %epoch: buffer, %epsilon: f32, %qkv: buffer, %weight: buffer, %state: buffer, %output: buffer, %inverse_norm: buffer, %control: offset, %token_begin: index, %anchor: offset, %writer: offset)
 
-template.decl @llm.gdn.convolution(%capacity: index, %spans: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer)
+template.decl @llm.gdn.convolution(%capacity: index, %spans: index, %taps: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer)
 
 kernel.def @gdn_conv_full_or_partial(%epoch_for_grid: buffer) {
   %heads = index.constant 16 : index
@@ -232,7 +232,7 @@ kernel.def @gdn_conv_full_or_partial(%epoch_for_grid: buffer) {
   kernel.return
 }
 
-template.def<@llm.gdn.convolution> priority(20) @gdn_convolution_full_span(%capacity: index, %spans: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer) where [eq(%capacity, 512), eq(%spans, 1), range(%weight_elements, 32768, 40960), multiple_of(%weight_elements, 512)] {
+template.def<@llm.gdn.convolution> priority(20) @gdn_convolution_full_span(%capacity: index, %spans: index, %taps: index, %weight_elements: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: view<[%weight_elements]xf32>, %state: buffer, %output: buffer, %inverse_norm: buffer) where [eq(%capacity, 512), eq(%spans, 1), eq(%taps, 4), range(%weight_elements, 24576, 40960), multiple_of(%weight_elements, 512)] {
   kernel.launch @gdn_conv_full_or_partial[%epoch](%epoch, %rows, %layer_origin, %epsilon, %qkv, %weight, %state, %output, %inverse_norm) : [buffer](buffer, buffer, offset, f32, buffer, view<[%weight_elements]xf32>, buffer, buffer, buffer)
   template.return
 }
