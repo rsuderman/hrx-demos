@@ -89,8 +89,11 @@ func.def public pure inline @llm.experts.grouped_generic.wire_geometry(%tag: ind
 template.decl @llm.platform.experts.grouped_generic.body(%kind: index, %tag: index, %up_tag: index, %G: index, %M: index, %K_arg: index, %N_arg: index, %X_arg: index, %T_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %gate: buffer, %up: buffer, %output: buffer, %clip: i1)
 
 template.def<@llm.platform.experts.grouped_generic.body> device @llm_grouped_generic_body(%kind: index, %tag: index, %up_tag: index, %G: index, %M: index, %K_arg: index, %N_arg: index, %X_arg: index, %T_arg: index, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %gate: buffer, %up: buffer, %output: buffer, %clip: i1) {
-  %block, %size = func.call pure @llm.experts.grouped_generic.wire_geometry(%tag) : (index) -> (index, offset)
-  %up_block, %up_size = func.call pure @llm.experts.grouped_generic.wire_geometry(%up_tag) : (index) -> (index, offset)
+  %block_raw, %size = func.call pure @llm.experts.grouped_generic.wire_geometry(%tag) : (index) -> (index, offset)
+  %up_block_raw, %up_size = func.call pure @llm.experts.grouped_generic.wire_geometry(%up_tag) : (index) -> (index, offset)
+  // The caller's row-domain checks admit only the 32- and 256-element blocks.
+  %block = index.assume %block_raw [range(%block_raw, 32, 256)] : index
+  %up_block = index.assume %up_block_raw [range(%up_block_raw, 32, 256)] : index
   %alignment = index.max %block, %up_block : index
   %minimum_alignment = index.constant 64 : index
   %k_alignment = index.max %alignment, %minimum_alignment : index

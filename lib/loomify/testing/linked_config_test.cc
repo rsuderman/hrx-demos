@@ -678,7 +678,8 @@ protected:
   void Observe(loomc_module_t *module, const std::string &name, bool compile,
                const std::vector<uint32_t> &expected_grid = {},
                const std::string &root_name = "proof.root",
-               bool export_proof = true, bool counted_projection = false) {
+               bool export_proof = true, bool counted_projection = false,
+               const char *target_selector = "amdgpu:gfx1100") {
     const char *directory =
         export_proof ? std::getenv("LOOMIFY_LINKED_CONFIG_PROOF_DIR") : nullptr;
     const auto output =
@@ -727,7 +728,7 @@ protected:
     EXPECT_EQ(text.find("config.get @llm.platform."), std::string::npos);
     loomc_target_profile_t *p = nullptr;
     ASSERT_TRUE(Ok(loomc_target_profile_select(
-        environment.get(), loomc_make_cstring_view("amdgpu:gfx1100"),
+        environment.get(), loomc_make_cstring_view(target_selector),
         loomc_allocator_system(), &p)));
     Owner<loomc_target_profile_t, loomc_target_profile_release> profile(
         p, loomc_target_profile_release);
@@ -1229,6 +1230,35 @@ TEST_P(LinkedConfigTest, MellumPrefillPreservesActualWindowMapAndLatePool) {
             "window-prefill-gqa8-actual-mellum-pool-" + std::string(pool),
             false, {}, "generated.mellum_epoch");
   }
+}
+
+TEST_P(LinkedConfigTest, MellumMixedCodecLargePrefillCompiles) {
+  hrx::model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(
+      hrx::loomify_gguf::testing::mellum::Catalog(), &descriptor, &error))
+      << error;
+  ConfigurationFacts facts;
+  ASSERT_TRUE(
+      DeriveConfiguration(descriptor, "fixture", {512, 2560}, &facts, &error))
+      << error;
+  facts.source += hrx::loomify_gguf::testing::StopFacts({});
+  const auto *architecture = SelectArchitecture(descriptor.family);
+  const auto *platform = SelectPlatform("amdgpu:gfx1151");
+  ASSERT_TRUE(architecture && platform);
+  loomc_module_t *raw = nullptr;
+  ASSERT_TRUE(LinkNumericalProducts(
+      context.get(), workspace.get(), root.string(), facts.source,
+      *architecture, *platform, &raw, &error, false, nullptr, nullptr, {}, 512))
+      << error;
+  Module module(raw, loomc_module_release);
+  EXPECT_NE(
+      Text(module.get())
+          .find(
+              "kernel.launch @llm.platform.experts.grouped_generic_swiglu_large["),
+      std::string::npos);
+  Observe(module.get(), "mellum-mixed-codec-prefill", true, {},
+          "generated.mellum_epoch", false, false, platform->selector);
 }
 
 TEST_P(LinkedConfigTest,
