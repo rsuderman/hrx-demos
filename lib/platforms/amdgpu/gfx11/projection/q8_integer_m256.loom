@@ -1195,3 +1195,19 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.q5_integer_m256(%to
   template.apply<@ggml.mul_mat_q8_1_x4.entry>(%weight_format, %token_count, %paired_weights, %q8_input, %weight, %weight, %output, %input_size, %output_size) : (index, index, i1, buffer, buffer, buffer, buffer, index, index)
   kernel.return
 }
+
+kernel.def target(@llm.platform.target.wave32) @llm.platform.iq4_xs_integer_m256(%token_count: index, %input_size: index, %output_size: index) {
+  %unit = index.constant 1 : index
+  %tile_rows = index.constant 64 : index
+  %tile_tokens = index.constant 256 : index
+  %workgroup_size = index.constant 256 : index
+  %row_tiles = index.div %output_size, %tile_rows : index
+  %token_tiles = index.div %token_count, %tile_tokens : index
+  %parts = index.constant 1 : index
+  kernel.launch.config workgroups(%token_tiles, %row_tiles, %parts) workgroup_size(%workgroup_size, %unit, %unit) : index
+} launch(%token_count: index, %input_size: index, %output_size: index, %q8_input: buffer, %weight: buffer, %output: buffer) {
+  %weight_format = index.constant 23 : index
+  %paired_weights = scalar.constant false : i1
+  template.apply<@ggml.mul_mat_q8_1_x4.entry>(%weight_format, %token_count, %paired_weights, %q8_input, %weight, %weight, %output, %input_size, %output_size) : (index, index, i1, buffer, buffer, buffer, buffer, index, index)
+  kernel.return
+}

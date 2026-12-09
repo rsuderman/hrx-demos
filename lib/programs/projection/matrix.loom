@@ -106,21 +106,26 @@ kernel.decl @llm.platform.q8_integer_m256(%rows: index, %k: index, %n: index) la
 
 kernel.decl @llm.platform.q5_integer_m256(%rows: index, %k: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %packed: buffer, %weight: buffer, %output: buffer)
 
-// The raw-Q8/Q5 integer path is qualified only where complete-boundary trials
-// beat the scaled-F16 incumbent. T256 admits K1024; larger buckets require
-// K2048, and N128 alignment excludes measured N64-boundary regressions.
+kernel.decl @llm.platform.iq4_xs_integer_m256(%rows: index, %k: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %packed: buffer, %weight: buffer, %output: buffer)
+
+// The raw integer path is qualified only where complete-boundary trials beat
+// the scaled-F16 incumbent. Q8/Q5 admit N512 with the existing T/K bucket;
+// IQ4_XS instead requires N1024 but wins from K1024 at every admitted T.
 func.def pure inline @llm.projection.q8_integer_m256_shape(%rows: index, %k: index, %n: index, %tag: index) -> (i1) {
   %zero = index.constant 0 : index
   %q8 = index.constant 8 : index
   %q5 = index.constant 13 : index
+  %iq4_xs = index.constant 23 : index
   %m256 = index.constant 256 : index
   %k1024 = index.constant 1024 : index
   %k2048 = index.constant 2048 : index
   %n512 = index.constant 512 : index
+  %n1024 = index.constant 1024 : index
   %n128 = index.constant 128 : index
   %is_q8 = index.cmp eq, %tag, %q8 : index
   %is_q5 = index.cmp eq, %tag, %q5 : index
-  %format = scalar.ori %is_q8, %is_q5 : i1
+  %is_iq4_xs = index.cmp eq, %tag, %iq4_xs : index
+  %is_q8_q5 = scalar.ori %is_q8, %is_q5 : i1
   %row_remainder = index.rem %rows, %m256 : index
   %rows_aligned = index.cmp eq, %row_remainder, %zero : index
   %enough_rows = index.cmp uge, %rows, %m256 : index
@@ -129,17 +134,22 @@ func.def pure inline @llm.projection.q8_integer_m256_shape(%rows: index, %k: ind
   %enough_k = index.cmp uge, %k, %k1024 : index
   %n_remainder = index.rem %n, %n128 : index
   %n_aligned = index.cmp eq, %n_remainder, %zero : index
-  %enough_n = index.cmp uge, %n, %n512 : index
+  %enough_n_q8_q5 = index.cmp uge, %n, %n512 : index
+  %enough_n_iq4_xs = index.cmp uge, %n, %n1024 : index
   %is_t256 = index.cmp eq, %rows, %m256 : index
   %large_k = index.cmp uge, %k, %k2048 : index
   %bucket = scalar.ori %is_t256, %large_k : i1
   %rows_ok = scalar.andi %enough_rows, %rows_aligned : i1
   %k_ok = scalar.andi %enough_k, %k_aligned : i1
-  %n_ok = scalar.andi %enough_n, %n_aligned : i1
+  %n_ok_q8_q5 = scalar.andi %enough_n_q8_q5, %n_aligned : i1
+  %n_ok_iq4_xs = scalar.andi %enough_n_iq4_xs, %n_aligned : i1
   %shape0 = scalar.andi %rows_ok, %k_ok : i1
-  %shape1 = scalar.andi %shape0, %n_ok : i1
-  %shape = scalar.andi %shape1, %bucket : i1
-  %eligible = scalar.andi %format, %shape : i1
+  %shape_q8_q5_n = scalar.andi %shape0, %n_ok_q8_q5 : i1
+  %shape_q8_q5 = scalar.andi %shape_q8_q5_n, %bucket : i1
+  %shape_iq4_xs = scalar.andi %shape0, %n_ok_iq4_xs : i1
+  %eligible_q8_q5 = scalar.andi %is_q8_q5, %shape_q8_q5 : i1
+  %eligible_iq4_xs = scalar.andi %is_iq4_xs, %shape_iq4_xs : i1
+  %eligible = scalar.ori %eligible_q8_q5, %eligible_iq4_xs : i1
   func.return %eligible : i1
 }
 
@@ -545,11 +555,17 @@ template.def<@llm.projection.matrix> @llm_projection_matrix_regular(%capacity: i
         %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
         template.apply<@llm.projection.prepare_canonical_prefix>(%capacity, %input_width, %count, %input, %packed) : (index, index, buffer, buffer, buffer)
         %q5 = index.constant 13 : index
+        %iq4_xs = index.constant 23 : index
         %is_q5 = index.cmp eq, %tag, %q5 : index
-        scf.if %is_q5 {
-          kernel.launch @llm.platform.q5_integer_m256[%capacity, %input_width, %output_width](%capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
+        %is_iq4_xs = index.cmp eq, %tag, %iq4_xs : index
+        scf.if %is_iq4_xs {
+          kernel.launch @llm.platform.iq4_xs_integer_m256[%capacity, %input_width, %output_width](%capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
         } else {
-          kernel.launch @llm.platform.q8_integer_m256[%capacity, %input_width, %output_width](%capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
+          scf.if %is_q5 {
+            kernel.launch @llm.platform.q5_integer_m256[%capacity, %input_width, %output_width](%capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
+          } else {
+            kernel.launch @llm.platform.q8_integer_m256[%capacity, %input_width, %output_width](%capacity, %input_width, %output_width, %packed, %weight, %output) : [index, index, index](index, index, index, buffer, view<[%weight_bytes]xi8>, buffer)
+          }
         }
       } else {
         %half = index.constant 2 : offset
