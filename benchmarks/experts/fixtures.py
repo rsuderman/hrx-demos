@@ -69,8 +69,8 @@ def generate(paths, destination, family, rows, distribution="spread"):
                 types = [part.split(":", 1)[1].strip() for part in signature.split(",")]
                 if family == "mxfp4":
                     body = "mxfp4_selected_body"
-                    args = [params[0], "%minimum"] + params[1:]
-                    argtypes = [types[0], "index"] + types[1:]
+                    args = [params[0], "%minimum", "%filter_short_window"] + params[1:]
+                    argtypes = [types[0], "index", "i1"] + types[1:]
                 else:
                     body = "q4_selected_body"
                     args = [params[0], "%minimum", "%q8", "%DB"] + params[1:]
@@ -89,7 +89,9 @@ def generate(paths, destination, family, rows, distribution="spread"):
                     + "\n"
                 )
                 text += f"template.def<@bench.experts.{renamed}> @bench_{renamed}({signature}) where [range(%M,1,512)] {{\n  %minimum=index.constant {minimum}:index\n"
-                if family != "mxfp4":
+                if family == "mxfp4":
+                    text += "  %filter_short_window=scalar.constant false:i1\n"
+                else:
                     text += f'  %q8=scalar.constant {"false" if family == "gemma4_q5" else "true"}:i1\n  %DB=index.constant {174456832 if family == "gemma4_q5" else 269615104}:index\n'
                 text += (
                     f"  template.apply<@llm.ffn.grouped_half.{body}>("

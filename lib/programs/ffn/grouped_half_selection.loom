@@ -3,7 +3,7 @@
 // Actual-count selection is expressed through storage-backed launch grids.
 // Static small capacities retain only raw execution; no host readback.
 
-template.decl @llm.ffn.grouped_half.mxfp4_experts_body(%M: index, %minimum: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
+template.decl @llm.ffn.grouped_half.mxfp4_experts_body(%M: index, %minimum: index, %selection_count: view<3xi32>, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
 
 template.decl @llm.ffn.grouped_half.q4_experts_body(%M: index, %minimum: index, %q8: i1, %DB: index, %count: view<3xi32>, %ids: view<[%M]x8xi32>, %input: view<[%M]x2816xf32>, %gate: view<285474816xi8>, %down: view<[%DB]xi8>, %output: view<[%M]x8x2816xf32>)
 
@@ -51,15 +51,50 @@ template.def<@llm.ffn.grouped_half.q4_selected_body> @llm_grouped_q4_selected_bo
 
 template.decl @llm.ffn.grouped_half.mxfp4_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
 
-template.decl @llm.ffn.grouped_half.mxfp4_selected_body(%M: index, %threshold: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
+// Preserve the regular 64+ route and admit only the measured short span.
+// This copy is grid control only; expert kernels still consume the live count.
+kernel.def @llm.experts.mxfp4_short_grouping_count() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%count: buffer, %selection_count: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %selection = buffer.view %selection_count[%origin] : buffer -> view<3xi32>
+  %active = view.load %source[0] : view<3xi32> -> i32
+  %short_end = scalar.constant 33 : i32
+  %regular_start = scalar.constant 64 : i32
+  %past_short = scalar.cmpi sgt, %active, %short_end : i32
+  %before_regular = scalar.cmpi slt, %active, %regular_start : i32
+  %use_raw = scalar.andi %past_short, %before_regular : i1
+  %zero = scalar.constant 0 : i32
+  %selected = scf.select %use_raw, %zero, %active : i32
+  %second = view.load %source[1] : view<3xi32> -> i32
+  %third = view.load %source[2] : view<3xi32> -> i32
+  view.store %selected, %selection[0] : i32, view<3xi32>
+  view.store %second, %selection[1] : i32, view<3xi32>
+  view.store %third, %selection[2] : i32, view<3xi32>
+  kernel.return
+}
 
-template.def<@llm.ffn.grouped_half.mxfp4_selected_body> @llm_grouped_mxfp4_selected_body(%M: index, %threshold: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>) where [range(%M, 1, 512)] {
+template.decl @llm.ffn.grouped_half.mxfp4_selected_body(%M: index, %threshold: index, %filter_short_window: i1, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>)
+
+template.def<@llm.ffn.grouped_half.mxfp4_selected_body> @llm_grouped_mxfp4_selected_body(%M: index, %threshold: index, %filter_short_window: i1, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>) where [range(%M, 1, 512)] {
 
   %zero = index.constant 0 : index
   %large_capacity = index.cmp uge, %M, %threshold : index
   %minimum = scf.select %large_capacity, %threshold, %zero : index
+  %selection_count = scf.if %filter_short_window -> (view<3xi32>) {
+    %bytes = index.constant 12 : offset
+    %origin = index.constant 0 : offset
+    %storage = buffer.alloca<global> align(16) %bytes : buffer
+    kernel.launch @llm.experts.mxfp4_short_grouping_count(%count, %storage) : (view<3xi32>, buffer)
+    %view = buffer.view %storage[%origin] : buffer -> view<3xi32>
+    scf.yield %view : view<3xi32>
+  } else {
+    scf.yield %count : view<3xi32>
+  }
   scf.if %large_capacity {
-    template.apply<@llm.ffn.grouped_half.mxfp4_experts_body>(%M, %minimum, %count, %ids, %input, %gate, %up, %down, %bg, %bu, %bd, %output) : (index, index, view<3xi32>, view<[%M]x4xi32>, view<[%M]x2880xf32>, view<141004800xi8>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, view<32x2880xf32>, view<[%M]x4x2880xf32>)
+    template.apply<@llm.ffn.grouped_half.mxfp4_experts_body>(%M, %minimum, %selection_count, %count, %ids, %input, %gate, %up, %down, %bg, %bu, %bd, %output) : (index, index, view<3xi32>, view<3xi32>, view<[%M]x4xi32>, view<[%M]x2880xf32>, view<141004800xi8>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, view<32x2880xf32>, view<[%M]x4x2880xf32>)
   }
   %fanout = index.constant 4 : index
   %width = index.constant 2880 : index
@@ -68,15 +103,22 @@ template.def<@llm.ffn.grouped_half.mxfp4_selected_body> @llm_grouped_mxfp4_selec
   %word = index.constant 4 : offset
   %bytes = index.scale %elements, %word : index, offset -> offset
   %activated = buffer.alloca<global> align(256) %bytes : buffer
-  kernel.launch @llm.experts.mxfp4_gate_up_small[%width, %A, %minimum, %count](%width, %A, %count, %ids, %input, %gate, %up, %bg, %bu, %activated) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x4xi32>, view<[%M]x2880xf32>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, buffer)
-  kernel.launch @llm.experts.mxfp4_down_small[%width, %A, %minimum, %count](%width, %A, %count, %ids, %activated, %down, %bd, %output) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x4xi32>, buffer, view<141004800xi8>, view<32x2880xf32>, view<[%M]x4x2880xf32>)
+  kernel.launch @llm.experts.mxfp4_gate_up_small[%width, %A, %minimum, %selection_count](%width, %A, %count, %ids, %input, %gate, %up, %bg, %bu, %activated) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x4xi32>, view<[%M]x2880xf32>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, buffer)
+  kernel.launch @llm.experts.mxfp4_down_small[%width, %A, %minimum, %selection_count](%width, %A, %count, %ids, %activated, %down, %bd, %output) : [index, index, index, view<3xi32>](index, index, view<3xi32>, view<[%M]x4xi32>, buffer, view<141004800xi8>, view<32x2880xf32>, view<[%M]x4x2880xf32>)
 
   template.return
 }
 
 template.def<@llm.ffn.grouped_half.mxfp4_experts_selected> @llm_grouped_mxfp4_experts_selected(%M: index, %count: view<3xi32>, %ids: view<[%M]x4xi32>, %input: view<[%M]x2880xf32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %bg: view<32x2880xf32>, %bu: view<32x2880xf32>, %bd: view<32x2880xf32>, %output: view<[%M]x4x2880xf32>) where [range(%M, 1, 512)] {
-  %threshold = index.constant 64 : index
-  template.apply<@llm.ffn.grouped_half.mxfp4_selected_body>(%M, %threshold, %count, %ids, %input, %gate, %up, %down, %bg, %bu, %bd, %output) : (index, index, view<3xi32>, view<[%M]x4xi32>, view<[%M]x2880xf32>, view<141004800xi8>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, view<32x2880xf32>, view<[%M]x4x2880xf32>)
+  // Limit short grouped prefill to buckets with a qualified workspace footprint.
+  %grouped_capacity = index.constant 64 : index
+  %next_grouped_capacity = index.constant 128 : index
+  %grouped_minimum = index.constant 32 : index
+  %has_grouped_workspace = index.cmp uge, %M, %grouped_capacity : index
+  %fits_short_capacity = index.cmp ult, %M, %next_grouped_capacity : index
+  %use_short_grouping = scalar.andi %has_grouped_workspace, %fits_short_capacity : i1
+  %threshold = scf.select %use_short_grouping, %grouped_minimum, %grouped_capacity : index
+  template.apply<@llm.ffn.grouped_half.mxfp4_selected_body>(%M, %threshold, %use_short_grouping, %count, %ids, %input, %gate, %up, %down, %bg, %bu, %bd, %output) : (index, index, i1, view<3xi32>, view<[%M]x4xi32>, view<[%M]x2880xf32>, view<141004800xi8>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, view<32x2880xf32>, view<[%M]x4x2880xf32>)
   template.return
 }
 
