@@ -18,6 +18,7 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
   const std::vector<std::string_view> shared{
       "llm.platform.normalization.flat_scaled_f16_prefill",
       "llm.platform.projection.cooperative_raw_singleton",
+      "llm.platform.projection.decode_rows_enabled",
       "llm.platform.attention.paged16.enabled",
       "llm.platform.projection.singleton_qkv",
       "llm.platform.projection.gemma4_singleton_gemv",
@@ -45,13 +46,14 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
             (std::vector<std::string_view>{
                 shared[0],
                 shared[1],
+                shared[2],
                 "llm.platform.projection.checked_gated_prefill",
                 "llm.platform.projection.donor_q4_prefill_shapes",
                 "llm.platform.projection.m256",
-                shared[2],
                 shared[3],
                 shared[4],
                 shared[5],
+                shared[6],
                 "llm.platform.attention.direct_flash2",
                 "llm.platform.attention.llama_short_split",
                 "llm.platform.attention.llama_direct_value_cache",

@@ -402,7 +402,8 @@ protected:
     ADD_FAILURE() << "Missing actual root allocation";
     return -1;
   }
-  std::string MatrixRoot(int rows, int columns = 256) {
+  std::string MatrixRoot(int rows, int columns = 256, int width = 256,
+                         int tag = 12) {
     std::ostringstream s;
     for (const auto *format :
          {"q4k", "q5k", "q6k", "q8_0", "q5_0", "q4_0", "q4_1", "iq4_xs",
@@ -416,9 +417,10 @@ protected:
       << "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%B:index,%count:buffer,%input:buffer,%weight:view<[%B]xi8>,%output:buffer)\n"
       << "command.def public @proof.root() launch(%count:buffer,%input:buffer,%weight:buffer) {\n"
       << "%T = index.constant " << rows << " : index\n"
-      << "%K = index.constant 256 : index\n%N = index.constant " << columns
-      << " : index\n%tag = index.constant 12 : index\n%B = index.constant "
-      << columns * 144 << " : index\n"
+      << "%K = index.constant " << width << " : index\n%N = index.constant "
+      << columns << " : index\n%tag = index.constant " << tag
+      << " : index\n%B = index.constant "
+      << width / 256 * columns * (tag == 14 ? 210 : 144) << " : index\n"
       << "%origin = index.constant 0 : offset\n%word = index.constant 4 : offset\n"
       << "%P = func.call pure @llm.projection.matrix_output_rows(%T):(index)->(index)\n"
       << "%elements = index.mul %P, %N : index\n"
@@ -454,6 +456,21 @@ protected:
     const auto end = text.find('\n', begin);
     text.replace(begin, end - begin, config);
     return SaveVariant(text, "matrix-variant");
+  }
+  std::string DecodeRowsVariant() {
+    auto text =
+        Read(root /
+             "lib/platforms/amdgpu/gfx11/projection/implementation_text.loom");
+    const std::string name = "llm.platform.projection.decode_rows_enabled";
+    const auto begin = text.find(std::string("config.def @") + name + " = ");
+    EXPECT_NE(begin, std::string::npos);
+    if (begin == std::string::npos)
+      return {};
+    const auto end = text.find('\n', begin);
+    text.replace(begin, end - begin,
+                 std::string("config.def @") + name +
+                     " = 1 : %enabled: index where [range(%enabled, 0, 1)]");
+    return SaveVariant(text, "decode-rows-variant");
   }
   std::string MatrixContractVariant(const std::string &definition) {
     auto text =
@@ -1018,6 +1035,16 @@ TEST_P(LinkedConfigTest, MatrixAllocationsAndActualRequests) {
     Observe(module.get(), "matrix-t" + std::to_string(rows), rows == 17,
             direct_grid, "proof.root", true, counted);
   }
+}
+TEST_P(LinkedConfigTest, Q6DecodeRowsSelectsMeasuredCrossover) {
+  const auto variant = DecodeRowsVariant();
+  ASSERT_FALSE(variant.empty());
+  auto module = Link(MatrixRoot(16, 4096, 9728, 14), MatrixProducts(variant));
+  ASSERT_NE(module, nullptr);
+  const auto text = Text(module.get());
+  EXPECT_NE(text.find("kernel.launch @llm.platform.projection.q6k_k9728_t16["),
+            std::string::npos)
+      << text;
 }
 TEST_P(LinkedConfigTest, AttentionActualDenseAndSpanRequests) {
   for (int rows : {1, 17, 128})

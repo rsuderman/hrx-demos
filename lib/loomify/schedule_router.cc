@@ -18,6 +18,7 @@ struct EarlyBindingRule {
 constexpr EarlyBindingRule kGfx1151Bindings[] = {
     {"llm.platform.normalization.flat_scaled_f16_prefill"},
     {"llm.platform.projection.cooperative_raw_singleton"},
+    {"llm.platform.projection.decode_rows_enabled"},
     {"llm.platform.projection.checked_gated_prefill", 512},
     {"llm.platform.projection.donor_q4_prefill_shapes", 512},
     {"llm.platform.projection.m256", 512},

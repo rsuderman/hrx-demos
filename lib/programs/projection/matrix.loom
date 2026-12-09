@@ -102,6 +102,10 @@ template.decl @llm.projection.prepare_canonical_prefix(%capacity: index, %input_
 
 template.decl @llm.projection.matrix(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
+func.decl pure @llm.platform.projection.decode_rows_eligible(%C: index, %K: index, %N: index, %tag: index) -> (i1)
+
+template.decl @llm.platform.projection.decode_rows(%C: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
 template.decl @llm.projection.matrix_fallback(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 template.def<@llm.projection.matrix_fallback> @llm_projection_matrix_fallback(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [range(%capacity, 1, 512)] {
@@ -468,21 +472,26 @@ template.def<@llm.projection.regular_store> @llm_projection_regular_store(%C: in
 }
 
 template.def<@llm.projection.matrix> @llm_projection_matrix_regular(%capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [range(%capacity, 1, 512)] {
-  %single_eligible = func.call pure @llm.projection.regular_eligible(%capacity, %input_width, %output_width, %tag) : (index, index, index, index) -> (i1)
-  scf.if %single_eligible {
-    %P = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)
-    %half = index.constant 2 : offset
-    %pair = index.constant 8 : offset
-    %origin = index.constant 0 : offset
-    %elements = index.mul %P, %input_width : index
-    %HB = index.scale %elements, %half : index, offset -> offset
-    %SB = index.scale %P, %pair : index, offset -> offset
-    %prepared = buffer.alloca<global> align(256) %HB : buffer
-    %scales = buffer.alloca<global> align(256) %SB : buffer
-    kernel.launch @llm.projection.prepare_scaled_f16[%capacity, %P, %input_width](%capacity, %P, %input_width, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
-    template.apply<@llm.projection.regular_store>(%capacity, %P, %input_width, %output_width, %tag, %weight_bytes, %count, %prepared, %scales, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  %decode_rows = func.call pure @llm.platform.projection.decode_rows_eligible(%capacity, %input_width, %output_width, %tag) : (index, index, index, index) -> (i1)
+  scf.if %decode_rows {
+    template.apply<@llm.platform.projection.decode_rows>(%capacity, %input_width, %output_width, %tag, %weight_bytes, %count, %input, %weight, %output) : (index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
   } else {
-    template.apply<@llm.projection.matrix_fallback>(%capacity, %input_width, %output_width, %tag, %weight_bytes, %count, %input, %weight, %output) : (index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+    %single_eligible = func.call pure @llm.projection.regular_eligible(%capacity, %input_width, %output_width, %tag) : (index, index, index, index) -> (i1)
+    scf.if %single_eligible {
+      %P = func.call pure @llm.projection.matrix_output_rows(%capacity) : (index) -> (index)
+      %half = index.constant 2 : offset
+      %pair = index.constant 8 : offset
+      %origin = index.constant 0 : offset
+      %elements = index.mul %P, %input_width : index
+      %HB = index.scale %elements, %half : index, offset -> offset
+      %SB = index.scale %P, %pair : index, offset -> offset
+      %prepared = buffer.alloca<global> align(256) %HB : buffer
+      %scales = buffer.alloca<global> align(256) %SB : buffer
+      kernel.launch @llm.projection.prepare_scaled_f16[%capacity, %P, %input_width](%capacity, %P, %input_width, %origin, %count, %input, %scales, %prepared) : [index, index, index](index, index, index, offset, buffer, buffer, buffer, buffer)
+      template.apply<@llm.projection.regular_store>(%capacity, %P, %input_width, %output_width, %tag, %weight_bytes, %count, %prepared, %scales, %weight, %output) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+    } else {
+      template.apply<@llm.projection.matrix_fallback>(%capacity, %input_width, %output_width, %tag, %weight_bytes, %count, %input, %weight, %output) : (index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+    }
   }
   template.return
 }

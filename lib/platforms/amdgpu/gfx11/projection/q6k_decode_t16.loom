@@ -1,0 +1,149 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+target.decl @llm.platform.projection.split_q8.wave32
+
+func.decl @llm.experts.q6_codes(%weight: buffer, %origin: offset, %group: index) -> (vector<32xi8>, f32, f32)
+
+func.def inline @llm.platform.projection.q6_decode_dot(%weight: vector<32xi8>, %activation: vector<32xi8>, %low_scale: f32, %high_scale: f32, %activation_scale: f32) -> (f32) {
+  %zero = vector.splati 0 : vector<4xi32>
+  %zero_i = scalar.constant 0 : i32
+  %wlow = vector.slice %weight[0] : vector<32xi8> -> vector<16xi8>
+  %xlow = vector.slice %activation[0] : vector<32xi8> -> vector<16xi8>
+  %low4 = vector.dot4i<s8s8> %wlow, %xlow, %zero : vector<16xi8>, vector<16xi8>, vector<4xi32>
+  %low_i = vector.reduce<addi> %low4, %zero_i : vector<4xi32>, i32
+  %whigh = vector.slice %weight[16] : vector<32xi8> -> vector<16xi8>
+  %xhigh = vector.slice %activation[16] : vector<32xi8> -> vector<16xi8>
+  %high4 = vector.dot4i<s8s8> %whigh, %xhigh, %zero : vector<16xi8>, vector<16xi8>, vector<4xi32>
+  %high_i = vector.reduce<addi> %high4, %zero_i : vector<4xi32>, i32
+  %low = scalar.sitofp %low_i : i32 to f32
+  %high = scalar.sitofp %high_i : i32 to f32
+  %scaled_low = scalar.mulf %low, %low_scale : f32
+  %weighted = scalar.fmaf %high, %high_scale, %scaled_low : f32
+  %result = scalar.mulf %weighted, %activation_scale : f32
+  func.return %result : f32
+}
+
+func.def inline @llm.platform.projection.q6_decode_store(%output: buffer, %tokens: index, %columns: index, %token: index, %column: index, %value: f32, %accumulate: i32) {
+  %zero = index.constant 0 : offset
+  %zero32 = scalar.constant 0 : i32
+  %view = buffer.view %output[%zero] : buffer -> view<[%tokens]x[%columns]xf32>
+  %add = scalar.cmpi ne, %accumulate, %zero32 : i32
+  %result = scf.if %add -> (f32) {
+    %old = view.load %view[%token, %column] : view<[%tokens]x[%columns]xf32> -> f32
+    %sum = scalar.addf %old, %value : f32
+    scf.yield %sum : f32
+  } else {
+    scf.yield %value : f32
+  }
+  view.store %result, %view[%token, %column] : f32, view<[%tokens]x[%columns]xf32>
+  func.return
+}
+
+kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.q6k_k9728_t16(%columns: index, %tokens: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 320 : index
+  %rows_per_group = index.constant 32 : index
+  %tokens_per_group = index.constant 16 : index
+  %token_padding = index.constant 15 : index
+  %column_groups = index.div %columns, %rows_per_group : index
+  %padded_tokens = index.add %tokens, %token_padding : index
+  %token_groups = index.div %padded_tokens, %tokens_per_group : index
+  kernel.launch.config workgroups(%token_groups, %column_groups, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%columns_arg: index, %tokens_arg: index, %accumulate: i32, %packed: buffer, %weight: buffer, %output: buffer) {
+  %columns = index.assume %columns_arg [range(%columns_arg, 2560, 262144), multiple_of(%columns_arg, 32)] : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %zero_offset = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %groups = index.constant 304 : index
+  %last_group = index.constant 303 : index
+  %groups_per_block = index.constant 8 : index
+  %rows_per_group = index.constant 32 : index
+  %tokens_per_group = index.constant 16 : index
+  %waves = index.constant 10 : index
+  %threads = index.constant 320 : index
+  %row_bytes = index.constant 7980 : offset
+  %activation_bytes = index.constant 9728 : offset
+  %block_bytes = index.constant 210 : offset
+  %zero_f = scalar.constant 0.0 : f32
+  %zero_codes = vector.splati 0 : vector<32xi8>
+  %column_group = kernel.workgroup.id<y> : index
+  %token_group = kernel.workgroup.id<x> : index
+  %thread_id = kernel.workitem.id<x> : index
+  %thread = index.assume %thread_id [range(%thread_id, 0, 319)] : index
+  %wave_id = kernel.subgroup.id : index
+  %wave = index.assume %wave_id [range(%wave_id, 0, 9)] : index
+  %lane = kernel.subgroup.lane.id : index
+  %lane_zero = index.cmp eq, %lane, %zero : index
+  %column_base = index.mul %column_group, %rows_per_group : index
+  %token_base = index.mul %token_group, %tokens_per_group : index
+  %valid_group = index.cmp ult, %thread, %groups : index
+  %bounded_group = index.min %thread, %last_group : index
+  %group = index.assume %bounded_group [range(%bounded_group, 0, 303)] : index
+  %block = index.div %group, %groups_per_block : index
+  %within = index.rem %group, %groups_per_block : index
+  %block_offset = index.scale %block, %block_bytes : index, offset -> offset
+  %meta_offset = index.scale %tokens, %activation_bytes : index, offset -> offset
+  %codes = buffer.view %packed[%zero_offset] : buffer -> view<[%tokens]x304x8xi32>
+  %metadata = buffer.view %packed[%meta_offset] : buffer -> view<[%tokens]x304x2xf32>
+  %partial_bytes = index.constant 20480 : offset
+  %partials = buffer.alloca<workgroup> align(16) %partial_bytes : buffer
+  %partial = buffer.view %partials[%zero_offset] : buffer -> view<10x32x16xf32>
+  scf.for %r = [%zero to %rows_per_group step %one] {
+    %column_value = index.add %column_base, %r : index
+    %column = index.assume %column_value [lt(%column_value, %columns)] : index
+    %column_offset = index.scale %column, %row_bytes : index, offset -> offset
+    %origin = index.add %column_offset, %block_offset : offset
+    %weight_codes, %low_scale, %high_scale = scf.if %valid_group -> (vector<32xi8>, f32, f32) {
+      %codes0, %low0, %high0 = func.call @llm.experts.q6_codes(%weight, %origin, %within) : (buffer, offset, index) -> (vector<32xi8>, f32, f32)
+      scf.yield %codes0, %low0, %high0 : vector<32xi8>, f32, f32
+    } else {
+      scf.yield %zero_codes, %zero_f, %zero_f : vector<32xi8>, f32, f32
+    }
+    scf.for %j = [%zero to %tokens_per_group step %one] unroll {
+      %token_value = index.add %token_base, %j : index
+      %token_live = index.cmp ult, %token_value, %tokens : index
+      %use = scalar.andi %token_live, %valid_group : i1
+      %value = scf.if %use -> (f32) {
+        %token = index.assume %token_value [lt(%token_value, %tokens)] : index
+        %words = vector.load %codes[%token, %group, %zero] : view<[%tokens]x304x8xi32> -> vector<8xi32>
+        %activation = vector.bitcast %words : vector<8xi32> to vector<32xi8>
+        %meta = vector.load %metadata[%token, %group, %zero] : view<[%tokens]x304x2xf32> -> vector<2xf32>
+        %activation_scale = vector.extract %meta[0] : vector<2xf32> -> f32
+        %dot = func.call @llm.platform.projection.q6_decode_dot(%weight_codes, %activation, %low_scale, %high_scale, %activation_scale) : (vector<32xi8>, vector<32xi8>, f32, f32, f32) -> (f32)
+        scf.yield %dot : f32
+      } else {
+        scf.yield %zero_f : f32
+      }
+      %sum = kernel.subgroup.reduce<addf> %value : f32
+      scf.if %lane_zero {
+        view.store %sum, %partial[%wave, %r, %j] : f32, view<10x32x16xf32>
+      }
+    }
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %outputs = index.constant 512 : index
+  scf.for %flat = [%thread to %outputs step %threads] {
+    %bounded = index.assume %flat [range(%flat, 0, 511)] : index
+    %r_value = index.div %bounded, %tokens_per_group : index
+    %r = index.assume %r_value [range(%r_value, 0, 31)] : index
+    %j_value = index.rem %bounded, %tokens_per_group : index
+    %j = index.assume %j_value [range(%j_value, 0, 15)] : index
+    %token_value = index.add %token_base, %j : index
+    %token_live = index.cmp ult, %token_value, %tokens : index
+    scf.if %token_live {
+      %token = index.assume %token_value [lt(%token_value, %tokens)] : index
+      %sum = scf.for %w = [%zero to %waves step %one](%total = %zero_f : f32) -> (f32) {
+        %bounded_wave = index.assume %w [range(%w, 0, 9)] : index
+        %part = view.load %partial[%bounded_wave, %r, %j] : view<10x32x16xf32> -> f32
+        %next = scalar.addf %total, %part : f32
+        scf.yield %next : f32
+      }
+      %column_value = index.add %column_base, %r : index
+      %column = index.assume %column_value [lt(%column_value, %columns)] : index
+      func.call @llm.platform.projection.q6_decode_store(%output, %tokens, %columns, %token, %column, %sum, %accumulate) : (buffer, index, index, index, index, f32, i32)
+    }
+  }
+  kernel.return
+}

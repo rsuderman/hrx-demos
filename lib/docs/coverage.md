@@ -326,6 +326,10 @@ Independent [dense small-row checks](../programs/projection/testing/matrix/dense
 include signed high-bit/scaled Q6 wire anchors, row/column tails, actual Qwen2.5
 projection geometries and canonical count independence in both representations.
 
+On gfx1151, Q6_K decode projection at T16, K9728 and N>=2560/multiple32 uses the
+[shared row-coarsened schedule](../platforms/amdgpu/gfx11/projection/q6k_decode_t16.loom);
+other row, width, column and codec regimes retain the incumbent projection routes.
+
 Q5_K reuses that outer body and Q4_K's unsigned-code traversal through a static
 codec binding; only the existing Q5 decoder and 176-byte block layout differ.
 Canonical Q5 launches of 4..16 rows may address a logical prefix of larger
