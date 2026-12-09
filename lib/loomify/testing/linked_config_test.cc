@@ -3396,6 +3396,51 @@ TEST_P(LinkedConfigTest, DirectFlash2UsesTargetAndExistingGeometry) {
   }
 }
 
+TEST_P(LinkedConfigTest, LlamaFusedRopeUsesTargetGeometryAndBulkRows) {
+  auto llama = hrx::loomify_gguf::testing::LlamaModelFacts(
+      4096, 128256, 14336, 1, 32, 14, false, true);
+  auto incompatible = hrx::loomify_gguf::testing::LlamaModelFacts(
+      3072, 128256, 8192, 1, 24, 14, false, true);
+  struct Case {
+    const hrx::model::ModelDescriptor *model;
+    const char *platform;
+    uint64_t prefill;
+    bool fused;
+  };
+  for (const auto &c : {
+           Case{&llama, "amdgpu:gfx1151", 64, true},
+           Case{&llama, "amdgpu:gfx1151", 128, true},
+           Case{&llama, "amdgpu:gfx1151", 256, true},
+           Case{&llama, "amdgpu:gfx1151", 512, true},
+           Case{&llama, "amdgpu:gfx1151", 32, false},
+           Case{&llama, "amdgpu:gfx11-generic", 512, false},
+           Case{&incompatible, "amdgpu:gfx1151", 128, false},
+       }) {
+    SCOPED_TRACE(std::string(c.platform) + "/" + std::to_string(c.prefill));
+    const auto *architecture = SelectArchitecture(c.model->family);
+    const auto *platform = SelectPlatform(c.platform);
+    ASSERT_NE(architecture, nullptr);
+    ASSERT_NE(platform, nullptr);
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(DeriveConfiguration(*c.model, "fixture", {c.prefill, 131072},
+                                    &facts, &error))
+        << error;
+    facts.source += hrx::loomify_gguf::testing::StopFacts({});
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkNumericalProducts(
+        context.get(), workspace.get(), root.string(), facts.source,
+        *architecture, *platform, &raw, &error, false, nullptr, nullptr,
+        facts.runtime_pool_defaults, c.prefill))
+        << error;
+    Module module(raw, loomc_module_release);
+    const bool fused =
+        Text(module.get()).find("kernel.launch @llama32_rotary_publish_kv[") !=
+        std::string::npos;
+    EXPECT_EQ(fused, c.fused);
+  }
+}
+
 TEST_P(LinkedConfigTest, CheckedSwiGLUPrefillUsesSameGateAcrossQwenFamilies) {
   const auto *platform = SelectPlatform("amdgpu:gfx1151");
   ASSERT_NE(platform, nullptr);

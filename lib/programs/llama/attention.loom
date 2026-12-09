@@ -108,7 +108,9 @@ command.def @loomify.llama.attention(%layer: index, %phase: index, %rows: index,
   %short_rows = scalar.andi %short_min, %short_max : i1
   %bounded_context = index.cmp ule, %cache_capacity, %context_limit : index
   %short_layout = scalar.andi %short_rows, %bounded_context : i1
-  %available_layout = scalar.ori %legacy_layout, %short_layout : i1
+  %bulk_layout = index.cmp uge, %rows, %rows64 : index
+  %widened_layout = scalar.ori %short_layout, %bulk_layout : i1
+  %available_layout = scalar.ori %legacy_layout, %widened_layout : i1
   %workload_fit = scalar.andi %prefill, %available_layout : i1
   %shape_fit = scalar.andi %model_fit, %workload_fit : i1
   %fused = scalar.andi %rope_enabled, %shape_fit : i1
