@@ -353,6 +353,21 @@ std::optional<std::string> MemberName(const Expr &expression) {
     return expression.args[1].text;
   return std::nullopt;
 }
+const Expr *RoleReceiver(const Expr &expression) {
+  if (MemberName(expression) == "role" && !expression.args.empty())
+    return &expression.args[0];
+  if (expression.kind != Expr::Kind::Call || expression.args.size() != 2)
+    return nullptr;
+  const auto &callee = expression.args[0];
+  const auto &member = expression.args[1];
+  if (callee.kind == Expr::Kind::GetAttr && callee.text == "get" &&
+      callee.args.size() == 1 &&
+      std::all_of(expression.keywords.begin(), expression.keywords.end(),
+                  [](const auto &keyword) { return keyword.empty(); }) &&
+      member.kind == Expr::Kind::String && member.text == "role")
+    return &callee.args[0];
+  return nullptr;
+}
 bool HasCapture(const Parts &parts, TextCapture capture) {
   for (const auto &part : parts) {
     if (part.capture == capture || HasCapture(part.body, capture) ||
@@ -1481,6 +1496,7 @@ public:
             validation_raise_builtin_ = false;
         },
         [](const Expr &) {});
+    GatherToolResultReorders(ast.body);
     GatherDependencies(ast.body, {});
     CloseNamespaceAliasDependencies(ast.body);
     GatherHistorySearches(ast.body);
@@ -2622,6 +2638,182 @@ private:
       NodeReferences(node.otherwise, out);
     }
   }
+  // A silent preprocessing loop may buffer and permute a contiguous run
+  // of tool results. It preserves cardinality and the ordinal of every other
+  // message, including an appended user or assistant. Recognize the partition
+  // and drain before reasoning about those ordinals. Actual rendering keeps
+  // the original loop, including the sort key and unresolved-result checks.
+  void GatherToolResultReorders(const std::vector<Node> &nodes) {
+    const auto is = [](const Expr &e, Expr::Kind kind, std::string_view text,
+                       size_t size) {
+      return e.kind == kind && e.text == text && e.args.size() == size;
+    };
+    const auto named = [&](const Expr &e, std::string_view text) {
+      return is(e, Expr::Kind::Name, text, 0);
+    };
+    const auto none = [](const Expr &e) { return e.kind == Expr::Kind::None; };
+    const auto list = [](const Expr &e, size_t count) {
+      return e.kind == Expr::Kind::List && e.args.size() == count;
+    };
+    const auto meaningful = [](const std::vector<Node> &body) {
+      std::vector<const Node *> result;
+      for (const auto &n : body)
+        if (n.kind != Node::Kind::Text ||
+            n.text.find_first_not_of(" \t\r\n") != std::string::npos)
+          result.push_back(&n);
+      return result;
+    };
+    const auto empty = [&](const std::vector<Node> &body) {
+      return meaningful(body).empty();
+    };
+    if (macros_.count("namespace") || globals_.strings.count("namespace"))
+      return;
+    const auto top = meaningful(nodes);
+    for (size_t i = 2; i < top.size(); ++i) {
+      const auto &init = *top[i - 2], &scan = *top[i - 1], &alias = *top[i];
+      if (init.kind != Node::Kind::Set || init.text == "messages" ||
+          scan.kind != Node::Kind::For || scan.predicate ||
+          !empty(scan.otherwise) || alias.kind != Node::Kind::Set ||
+          !is(scan.expression, Expr::Kind::Binary, "+", 2) ||
+          !named(scan.expression.args[0], "messages") ||
+          !list(scan.expression.args[1], 1) ||
+          !none(scan.expression.args[1].args[0]))
+        continue;
+      const auto output = Access(alias.expression);
+      if (!output || output->rfind(init.text + ".", 0) != 0)
+        continue;
+      const auto append = [&](const Node &node,
+                              std::string_view field) -> const Expr * {
+        if (node.kind != Node::Kind::Set || node.text != field ||
+            !is(node.expression, Expr::Kind::Binary, "+", 2) ||
+            Access(node.expression.args[0]) != field ||
+            !list(node.expression.args[1], 1))
+          return nullptr;
+        return &node.expression.args[1].args[0];
+      };
+      const auto partition = meaningful(scan.body);
+      if (partition.size() != 1 || partition[0]->kind != Node::Kind::If)
+        continue;
+      const auto &branch = *partition[0];
+      const auto &condition = branch.expression;
+      const auto null_test = [&](const Expr &e) {
+        return is(e, Expr::Kind::Test, "none", 1) &&
+               named(e.args[0], scan.text);
+      };
+      if (!is(condition, Expr::Kind::Binary, "or", 2) ||
+          !null_test(condition.args[0]) ||
+          !is(condition.args[1], Expr::Kind::Binary, "!=", 2))
+        continue;
+      const auto &role = condition.args[1];
+      const auto *role_receiver = RoleReceiver(role.args[0]);
+      if (!role_receiver || !named(*role_receiver, scan.text) ||
+          !is(role.args[1], Expr::Kind::String, "tool", 0))
+        continue;
+      const auto flush = meaningful(branch.body);
+      const auto enqueue = meaningful(branch.otherwise);
+      if (flush.size() < 3 || enqueue.empty())
+        continue;
+      const auto &drain = *flush[1], &retain = *flush.back();
+      const auto pending = Access(drain.expression);
+      if (drain.kind != Node::Kind::For || drain.predicate ||
+          drain.text == scan.text || !empty(drain.otherwise) || !pending ||
+          pending->rfind(init.text + ".", 0) != 0 || *pending == *output ||
+          retain.kind != Node::Kind::If || !empty(retain.otherwise) ||
+          !is(retain.expression, Expr::Kind::Unary, "not", 1) ||
+          !null_test(retain.expression.args[0]))
+        continue;
+      const auto drain_body = meaningful(drain.body);
+      const auto retain_body = meaningful(retain.body);
+      if (drain_body.size() != 1 || retain_body.empty())
+        continue;
+      const auto *drained = append(*drain_body[0], *output);
+      const auto *retained = append(*retain_body.back(), *output);
+      const auto *queued = append(*enqueue.back(), *pending);
+      if (!drained || drained->kind != Expr::Kind::GetAttr ||
+          drained->args.size() != 1 || !named(drained->args[0], drain.text) ||
+          !retained || !named(*retained, scan.text) || !queued ||
+          queued->kind != Expr::Kind::Dict)
+        continue;
+      unsigned payloads = 0;
+      for (size_t j = 0; j + 1 < queued->args.size(); j += 2)
+        if (is(queued->args[j], Expr::Kind::String, drained->text, 0))
+          payloads += named(queued->args[j + 1], scan.text) ? 1 : 2;
+      if (payloads != 1)
+        continue;
+      const auto &reset = *flush[2], &reorder = *flush[0];
+      if (reset.kind != Node::Kind::Set || reset.text != *pending ||
+          !list(reset.expression, 0) || reorder.kind != Node::Kind::If ||
+          !empty(reorder.otherwise))
+        continue;
+      const auto sorting = meaningful(reorder.body);
+      if (sorting.size() != 1 || sorting[0]->kind != Node::Kind::Set ||
+          sorting[0]->text != *pending ||
+          sorting[0]->expression.kind != Expr::Kind::Filter ||
+          sorting[0]->expression.text != "sort" ||
+          sorting[0]->expression.args.empty() ||
+          Access(sorting[0]->expression.args[0]) != pending)
+        continue;
+      const auto &constructor = init.expression;
+      if (constructor.kind != Expr::Kind::Call || constructor.args.empty() ||
+          !named(constructor.args[0], "namespace"))
+        continue;
+      std::set<std::string> empty_fields;
+      bool safe = constructor.keywords.size() == constructor.args.size() &&
+                  !NamespaceEscapes({scan}, init.text);
+      for (size_t j = 1; safe && j < constructor.args.size(); ++j) {
+        const auto field = init.text + "." + constructor.keywords[j];
+        if (field == *pending || field == *output)
+          safe =
+              list(constructor.args[j], 0) && empty_fields.insert(field).second;
+      }
+      if (!safe || empty_fields.size() != 2)
+        continue;
+
+      for (size_t j = 0; safe && j + 2 < i; ++j)
+        jinja::VisitSyntax(
+            {*top[j]},
+            [&](const Node &n) {
+              if (n.kind == Node::Kind::Set || n.kind == Node::Kind::Capture)
+                jinja::VisitBindingTargets(n, [&](std::string_view name) {
+                  safe &= name != "messages" && name != "namespace";
+                });
+            },
+            [](const Expr &) {});
+      jinja::VisitSyntax(
+          {scan},
+          [&](const Node &n) {
+            if (n.kind == Node::Kind::Output || n.kind == Node::Kind::Capture ||
+                n.kind == Node::Kind::Macro ||
+                (n.kind == Node::Kind::Text && !n.text.empty()) ||
+                (n.kind == Node::Kind::Set &&
+                 ((n.text == *pending && n.offset != reset.offset &&
+                   n.offset != sorting[0]->offset &&
+                   n.offset != enqueue.back()->offset) ||
+                  (n.text == *output && n.offset != drain_body[0]->offset &&
+                   n.offset != retain_body.back()->offset) ||
+                  n.text == init.text)))
+              safe = false;
+            jinja::VisitBindingTargets(n, [&](std::string_view name) {
+              if (name == "messages" || name == "namespace" ||
+                  (name == scan.text && n.offset != scan.offset) ||
+                  (name == init.text && n.kind != Node::Kind::Set))
+                safe = false;
+            });
+          },
+          [&](const Expr &e) {
+            if (e.kind == Expr::Kind::Call &&
+                (e.args.empty() || !(named(e.args[0], "namespace") ||
+                                     (e.args[0].kind == Expr::Kind::GetAttr &&
+                                      e.args[0].text == "get"))))
+              safe = false;
+          });
+      if (safe) {
+        tool_result_reorder_initializers_.insert(init.offset);
+        tool_result_reorder_scans_.insert(scan.offset);
+        tool_result_reorder_aliases_.insert(alias.offset);
+      }
+    }
+  }
   bool MessageSequence(const Expr &expression) const {
     if (expression.kind == Expr::Kind::Name)
       return message_sequences_.count(expression.text);
@@ -2635,9 +2827,8 @@ private:
                                         const Expr &message) const {
     if (expression.kind == Expr::Kind::String)
       return expression.text;
-    if (auto member = MemberName(expression);
-        member && *member == "role" && !expression.args.empty() &&
-        SameExpressionIgnoringLocations(expression.args[0], message))
+    if (const auto *receiver = RoleReceiver(expression);
+        receiver && SameExpressionIgnoringLocations(*receiver, message))
       return continuation_mode_ ? "user" : "assistant";
     return std::nullopt;
   }
@@ -2808,7 +2999,8 @@ private:
         References(node.expression, &refs);
         References(node.expression, &literal_definitions_[node.text]);
         refs.insert(controls.begin(), controls.end());
-        if (MessageSequence(node.expression))
+        if (MessageSequence(node.expression) ||
+            tool_result_reorder_aliases_.count(node.offset))
           message_sequences_.insert(node.text);
         if (node.expression.kind == Expr::Kind::Call &&
             !node.expression.args.empty() &&
@@ -4466,7 +4658,8 @@ private:
                     update.args[2].kind == Expr::Kind::None &&
                     update.args[3].kind == Expr::Kind::None && nonempty;
                 if (write->offset >= loop.offset ||
-                    (!identity && !initial_alias && !prefix_drop))
+                    (!identity && !initial_alias && !prefix_drop &&
+                     !tool_result_reorder_aliases_.count(write->offset)))
                   same_sequence = false;
               }
             }
@@ -6407,6 +6600,24 @@ private:
       if ((expr.text == "in" || expr.text == "not in") && a.string) {
         if (*a.string == "function" && b.origin == Origin::Call)
           return Constant(expr.text == "in", expr);
+        if (b.origin == Origin::Message && b.generated_record &&
+            !projection_mode_ && !context.namespace_effects) {
+          if (MissingCompletedMember(b, *a.string, context))
+            return Constant(expr.text == "not in", expr);
+          if (*a.string == "reasoning_content") {
+            Value reason = Semantic(Origin::Reasoning, expr);
+            const unsigned domain = Domain(Origin::Reasoning, path);
+            if (domain == 1 || !(domain & 1))
+              return Constant((domain != 1) == (expr.text == "in"), expr);
+            Expr presence = expr;
+            presence.kind = Expr::Kind::Test;
+            presence.text = "defined";
+            presence.args = {reason.expression};
+            reason.expression = expr.text == "in" ? std::move(presence)
+                                                  : MakeUnary("not", presence);
+            return reason;
+          }
+        }
         if (*a.string == "tool_calls" && b.origin == Origin::Message) {
           if (context.continued_user)
             return Constant(expr.text == "not in", expr);
@@ -8478,6 +8689,19 @@ private:
   std::vector<Path> ScanTop(const std::vector<Node> &nodes,
                             std::vector<Path> paths) {
     for (const auto &node : nodes) {
+      if (tool_result_reorder_scans_.count(node.offset))
+        continue;
+      if (tool_result_reorder_aliases_.count(node.offset)) {
+        for (auto &path : paths) {
+          auto sequence = path.bindings.at("messages");
+          sequence.root_index_identity = false;
+          sequence.expression = Name(node.text, {node.offset, node.end});
+          path.bindings[node.text] = sequence;
+          path.module_bindings[node.text] = std::move(sequence);
+        }
+        continue;
+      }
+
       current_statement_ = node.offset;
       if (std::all_of(paths.begin(), paths.end(),
                       [](const Path &path) { return path.rejected; }))
@@ -8788,6 +9012,14 @@ private:
                     bool adaptation = false) {
     for (const auto &node : nodes) {
       EmitCountDefinitions(node.offset, false, false, out);
+      if (tool_result_reorder_initializers_.count(node.offset) ||
+          tool_result_reorder_scans_.count(node.offset) ||
+          tool_result_reorder_aliases_.count(node.offset)) {
+        // Keep the effect atomically. Slicing away a pending-list update
+        // would change which history a generated selector sees.
+        out->push_back(node);
+        continue;
+      }
       if (validation_scans_.count(node.offset)) {
         if (!adaptation) {
           Node capture;
@@ -9947,6 +10179,9 @@ private:
   std::set<std::string> selector_needed_;
   std::set<size_t> selector_effect_outputs_;
   bool validation_raise_builtin_ = false;
+  std::set<size_t> tool_result_reorder_initializers_;
+  std::set<size_t> tool_result_reorder_scans_;
+  std::set<size_t> tool_result_reorder_aliases_;
   std::set<size_t> validation_scans_;
   bool resolving_last_ = false;
   size_t resolve_depth_ = 0;

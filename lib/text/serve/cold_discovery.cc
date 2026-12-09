@@ -141,6 +141,7 @@ struct EffortGuard {
   std::vector<Node> selector;
   size_t offset = 0;
   bool numeric_profile = false;
+  bool nullable = false;
   std::string numeric_default;
 };
 
@@ -361,22 +362,37 @@ std::vector<EffortGuard> FindEffortGuards(const std::vector<Node> &nodes,
         aliases[node.text] = normalization;
     } else if (node.kind == Node::Kind::If) {
       const auto &condition = node.expression;
-      if (condition.kind == Expr::Kind::Binary && condition.text == "not in" &&
-          condition.args.size() == 2 &&
-          EffortAlias(condition.args[0], aliases) &&
-          (condition.args[1].kind == Expr::Kind::Tuple ||
-           condition.args[1].kind == Expr::Kind::List) &&
+      auto membership = &condition;
+      const auto nonnull = [](const Expr &e, const Expr &subject) {
+        return e.kind == Expr::Kind::Unary && e.text == "not" &&
+               e.args.size() == 1 && e.args[0].kind == Expr::Kind::Test &&
+               e.args[0].text == "none" && e.args[0].args.size() == 1 &&
+               SameExpressionIgnoringLocations(e.args[0].args[0], subject);
+      };
+      if (condition.kind == Expr::Kind::Binary && condition.text == "and" &&
+          condition.args.size() == 2) {
+        const auto &right = condition.args[1];
+        if (right.kind == Expr::Kind::Binary && right.text == "not in" &&
+            right.args.size() == 2 && nonnull(condition.args[0], right.args[0]))
+          membership = &right;
+      }
+      if (membership->kind == Expr::Kind::Binary &&
+          membership->text == "not in" && membership->args.size() == 2 &&
+          EffortAlias(membership->args[0], aliases) &&
+          (membership->args[1].kind == Expr::Kind::Tuple ||
+           membership->args[1].kind == Expr::Kind::List) &&
           Raises(node.body)) {
         EffortGuard guard;
         guard.offset = node.offset;
-        for (const auto &literal : condition.args[1].args) {
+        guard.nullable = membership != &condition;
+        for (const auto &literal : membership->args[1].args) {
           if (literal.kind != Expr::Kind::String) {
             guard.domain.clear();
             break;
           }
           guard.domain.insert(literal.text);
         }
-        const auto &normalization = *EffortAlias(condition.args[0], aliases);
+        const auto &normalization = *EffortAlias(membership->args[0], aliases);
         if (!normalization.from.empty()) {
           // The condition still executes its original literal domain. Publish
           // its preimage under the one proved rewrite, including removed
@@ -430,6 +446,38 @@ std::vector<EffortGuard> FindEffortGuards(const std::vector<Node> &nodes,
   return result;
 }
 
+std::optional<std::string> NullableEffortDefault(const Template &source) {
+  std::set<std::pair<std::string, std::string>> defaults;
+  const auto gather = [&](auto &&self, const std::vector<Node> &nodes) -> void {
+    for (const auto &node : nodes) {
+      if (node.kind == Node::Kind::If) {
+        self(self, node.body);
+        self(self, node.otherwise);
+        continue;
+      }
+      const auto &e = node.expression;
+      if (node.kind != Node::Kind::Set || e.kind != Expr::Kind::Conditional ||
+          e.args.size() != 3 || e.args[1].kind != Expr::Kind::Name ||
+          e.args[1].text != "reasoning_effort" ||
+          e.args[2].kind != Expr::Kind::String)
+        continue;
+      const auto &condition = e.args[0];
+      if (condition.kind != Expr::Kind::Unary || condition.text != "not" ||
+          condition.args.size() != 1)
+        continue;
+      const auto &test = condition.args[0];
+      if (test.kind == Expr::Kind::Test && test.text == "none" &&
+          test.args.size() == 1 &&
+          SameExpressionIgnoringLocations(test.args[0], e.args[1]))
+        defaults.emplace(node.text, e.args[2].text);
+    }
+  };
+  gather(gather, source.body);
+  if (defaults.size() != 1)
+    return std::nullopt;
+  return defaults.begin()->second;
+}
+
 bool QualifyColdReasoning(const SourceTemplate &unit,
                           const GeneratedTemplate &input,
                           const TextFormatAnalysis &format,
@@ -462,12 +510,23 @@ bool QualifyColdReasoning(const SourceTemplate &unit,
   std::string fallback;
   if (guard.numeric_profile)
     fallback = guard.numeric_default;
-  else if (!hrx::jinja::internal::ReadTemplateStringDefault(
-               unit, "reasoning_effort", &fallback, diagnostic))
+  else if (guard.nullable) {
+    const auto default_effort = NullableEffortDefault(original);
+    if (!default_effort)
+      return Fail(source, source_name, guard.offset,
+                  "nullable reasoning requires a finite effort default",
+                  diagnostic);
+    fallback = *default_effort;
+  } else if (!hrx::jinja::internal::ReadTemplateStringDefault(
+                 unit, "reasoning_effort", &fallback, diagnostic))
     return false;
   const auto &vocabulary = EffortVocabulary();
   for (const auto &value : guard.domain) {
     const auto found = std::find(vocabulary.begin(), vocabulary.end(), value);
+    // The optional model-specific off sentinel is accepted by the source,
+    // while discovery has only a fixed vocabulary of native effort levels.
+    if (guard.nullable && value == "off")
+      continue;
     if (found == vocabulary.end())
       return Fail(source, source_name, guard.offset,
                   "source reasoning effort is outside native discovery "
@@ -544,6 +603,8 @@ bool QualifyColdReasoning(const SourceTemplate &unit,
             if (format.alternatives[format_id].reasoning_open.empty())
               return InputVisit::Continue;
             context.erase("reasoning_effort");
+            if (guard.nullable)
+              context.erase("enable_thinking");
             int64_t admission = -1, zero = -1;
             if (!effort_selector->SelectFormat(Json(context), &admission, &zero,
                                                &error))
@@ -558,10 +619,28 @@ bool QualifyColdReasoning(const SourceTemplate &unit,
                   source, source_name, guard.offset,
                   "source effort default is rejected in active context",
                   diagnostic);
+            if (guard.nullable) {
+              std::string implicit;
+              context.erase("reasoning_effort");
+              if (!renderer->Render(Json(context), &implicit, &error))
+                return ColdFailure(source, source_name, guard.offset, error,
+                                   diagnostic);
+              context["reasoning_effort"] = Quote(fallback);
+              std::string explicit_default;
+              if (!renderer->Render(Json(context), &explicit_default, &error) ||
+                  implicit != explicit_default)
+                return ColdFailure(
+                    source, source_name, guard.offset,
+                    "compiled source does not preserve its nullable effort default",
+                    diagnostic);
+            }
             std::vector<std::pair<std::string, bool>> values{{kMissing, true}};
             for (const auto &value : vocabulary)
               values.emplace_back(Quote(value), guard.domain.count(value));
-            values.emplace_back("null", guard.numeric_profile);
+            if (guard.nullable && guard.domain.count("off"))
+              values.emplace_back(Quote("off"), true);
+            values.emplace_back("null",
+                                guard.numeric_profile || guard.nullable);
             values.emplace_back("false", guard.numeric_profile);
             if (guard.numeric_profile) {
               values.emplace_back("0.7", true);

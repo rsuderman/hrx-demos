@@ -104,6 +104,115 @@ TEST(TemplateAnalysisTest,
   }
 }
 
+TEST(TemplateAnalysisTest, ToolResultFlushPreservesAssistantFormat) {
+  const std::string source = R"jinja(
+{%- set order = namespace(messages=[], pending=[]) -%}
+{%- for message in messages + [none] -%}
+  {%- if message is none or message.get('role') != 'tool' -%}
+    {%- if sort_results -%}
+      {%- set order.pending = order.pending | sort(attribute='position') -%}
+    {%- endif -%}
+    {%- for item in order.pending -%}
+      {%- set order.messages = order.messages + [item.message] -%}
+    {%- endfor -%}
+    {%- set order.pending = [] -%}
+    {%- if message is not none -%}
+      {%- set order.messages = order.messages + [message] -%}
+    {%- endif -%}
+  {%- else -%}
+    {%- set order.pending = order.pending + [{'position': message.position, 'message': message}] -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- set messages = order.messages -%}
+)jinja" + std::string(kPlain);
+  const auto options = Options(false);
+  TextFormatBindings bindings;
+  bindings.strings["bos_token"] = "";
+  AnalyzedTemplate result;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileAndAnalyze(source, "tool-flush.jinja", bindings, options,
+                                &result, &diagnostic))
+      << diagnostic.message;
+  std::unique_ptr<PreparedTemplate> renderer;
+  std::string error, prompt;
+  ASSERT_TRUE(PreparedTemplate::Prepare(result.renderer, options.helper_root,
+                                        {}, options.bytecode, &renderer,
+                                        &error))
+      << error;
+  const std::string history =
+      R"("bos_token":"","add_generation_prompt":true,"messages":[{"role":"user","content":"go"},{"role":"tool","position":2,"content":"second"},{"role":"tool","position":1,"content":"first"}])";
+  ASSERT_TRUE(renderer->Render("{\"sort_results\":true," + history + "}",
+                               &prompt, &error))
+      << error;
+  EXPECT_LT(prompt.find("<turn>tool:first"), prompt.find("<turn>tool:second"));
+  ASSERT_TRUE(renderer->Render("{\"sort_results\":false," + history + "}",
+                               &prompt, &error))
+      << error;
+  EXPECT_LT(prompt.find("<turn>tool:second"), prompt.find("<turn>tool:first"));
+  std::string dropping = source;
+  const auto drain = dropping.find("order.messages + [item.message]");
+  ASSERT_NE(drain, std::string::npos);
+  dropping.replace(drain, sizeof("order.messages + [item.message]") - 1,
+                   "order.messages");
+  EXPECT_FALSE(CompileAndAnalyze(dropping, "dropped-tool-result.jinja",
+                                 bindings, options, &result, &diagnostic));
+}
+
+TEST(TemplateAnalysisTest, NullableEffortKeepsCombinedConflictChecks) {
+  const std::string source = R"jinja(
+{%- set enable_thinking = enable_thinking | default(none) -%}
+{%- set reasoning_effort = reasoning_effort | default(none) -%}
+{%- if reasoning_effort is not none and reasoning_effort not in ('high', 'low', 'off') -%}
+  {{- raise_exception('invalid effort') -}}
+{%- endif -%}
+{%- if enable_thinking and reasoning_effort == 'off' -%}
+  {{- raise_exception('enabled with off') -}}
+{%- elif enable_thinking is not none and not enable_thinking and reasoning_effort not in (none, 'off') -%}
+  {{- raise_exception('disabled with active effort') -}}
+{%- endif -%}
+{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}
+{%- for item in messages -%}
+  {{- '<turn>' + item.role + ':' -}}
+  {%- if item.role == 'assistant' -%}
+    {{- '<think>' + (item.reasoning_content | default('')) + '</think>' -}}
+  {%- endif -%}
+  {{- item.content + '</turn>' -}}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+  {{- '<turn>assistant:<think>' -}}
+  {%- if effort == 'off' -%}
+    {{- '</think>' -}}
+  {%- endif -%}
+{%- endif -%}
+)jinja";
+  const auto options = Options(false);
+  AnalyzedTemplate result;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(CompileAndAnalyze(source, "nullable-effort.jinja", {}, options,
+                                &result, &diagnostic))
+      << diagnostic.message;
+  EXPECT_EQ(result.reasoning.effort_mask, 20);
+  EXPECT_EQ(result.reasoning.default_effort, 4);
+  std::unique_ptr<PreparedTemplate> renderer;
+  std::string error, prompt;
+  ASSERT_TRUE(PreparedTemplate::Prepare(result.renderer, options.helper_root,
+                                        {}, options.bytecode, &renderer,
+                                        &error))
+      << error;
+  for (auto [enable, effort, accepted] :
+       {std::tuple{"null", "null", true}, std::tuple{"null", "\"off\"", true},
+        std::tuple{"true", "\"off\"", false},
+        std::tuple{"false", "\"high\"", false},
+        std::tuple{"false", "\"off\"", true}}) {
+    SCOPED_TRACE(std::string(enable) + "/" + effort);
+    const auto input =
+        std::string(
+            R"({"messages":[{"role":"user","content":"go"}],"add_generation_prompt":true,"enable_thinking":)") +
+        enable + ",\"reasoning_effort\":" + effort + "}";
+    EXPECT_EQ(renderer->Render(input, &prompt, &error), accepted) << error;
+  }
+}
+
 TEST(TemplateAnalysisTest, SharedSourceKeepsModesFreshAndProductsOwned) {
   AnalyzedTemplate owned;
   {
