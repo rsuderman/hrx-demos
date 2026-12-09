@@ -57,7 +57,7 @@ const std::array<PlatformProfile, 2> &RegisteredPlatforms() {
         // These Llama attention callers check head geometry and cache layout.
         {"llm.platform.attention.llama_short_split"},
         {"llm.platform.attention.llama_direct_value_cache", 512},
-        {"llm.platform.attention.llama_fused_rope", 512},
+        {"llm.platform.attention.llama_fused_rope"},
     };
     return std::array{std::move(generic), std::move(tuned)};
   }();

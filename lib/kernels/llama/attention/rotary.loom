@@ -63,27 +63,23 @@ func.def public inline @llm_rotary_span_position(%token_capacity: index, %token:
 
 template.decl @llm.rotary.adjacent_value(%head_width: index, %pair0: index, %position: index, %theta_scale: f32, %even: f32, %odd: f32, %is_odd: i1, %factors: buffer) -> (f32)
 
-// F32 recurrence matches GGML normal RoPE: theta starts at the position,
-// multiplies theta_scale once per prior pair, and divides by factor[pair].
-// Factors must be finite and >=1; theta_scale is in (0,1]. No reassociation or FMA contraction is
-// permitted across this phase/rotation sequence. Callers rotate Q/K only.
-template.decl @llm.rotary.adjacent_sincos(%head_width: index, %pair0: index, %position: index, %theta_scale: f32, %factors: buffer) -> (f32, f32)
+template.decl @llm.rotary.adjacent_theta(%pair: index, %position: index, %theta_scale: f32) -> (f32)
 
-template.def<@llm.rotary.adjacent_sincos> device @llm_rotary_adjacent_sincos(%head_width: index, %pair0: index, %position: index, %theta_scale: f32, %factors: buffer) -> (f32, f32) {
-  %two = index.constant 2 : index
-  %factor_count = index.div %head_width, %two : index
-  %pair = index.assume %pair0 [range(%pair0, 0, 63), lt(%pair0, %factor_count)] : index
+template.def<@llm.rotary.adjacent_theta> device @llm_rotary_adjacent_theta(%pair: index, %position: index, %theta_scale: f32) -> (f32) {
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %origin = index.constant 0 : offset
   %position_i32 = index.cast %position : index to i32
   %initial_theta = scalar.sitofp %position_i32 : i32 to f32
   %theta = scf.for %prior = [%zero to %pair step %one](%angle = %initial_theta : f32) -> (f32) {
     %next = scalar.mulf %angle, %theta_scale : f32
     scf.yield %next : f32
   }
-  %factor_view = buffer.view %factors[%origin] : buffer -> view<[%factor_count]xf32>
-  %factor = view.load %factor_view[%pair] : view<[%factor_count]xf32> -> f32
+  template.return %theta : f32
+}
+
+template.decl @llm.rotary.adjacent_phase_sincos(%theta: f32, %factor: f32) -> (f32, f32)
+
+template.def<@llm.rotary.adjacent_phase_sincos> device @llm_rotary_adjacent_phase_sincos(%theta: f32, %factor: f32) -> (f32, f32) {
   %phase = scalar.divf %theta, %factor : f32
   // Reduce before approximate native trig. For this schedule position<=131071,
   // 0<theta_scale<=1 and factor>=1. The first two 2*pi pieces have nine
@@ -102,6 +98,24 @@ template.def<@llm.rotary.adjacent_sincos> device @llm_rotary_adjacent_sincos(%he
   %reduced_phase = scalar.subf %after_mid, %low_product : f32
   %sine = scalar.sinf<afn> %reduced_phase : f32
   %cosine = scalar.cosf<afn> %reduced_phase : f32
+  template.return %sine, %cosine : f32, f32
+}
+
+// F32 recurrence matches GGML normal RoPE: theta starts at the position,
+// multiplies theta_scale once per prior pair, and divides by factor[pair].
+// Factors must be finite and >=1; theta_scale is in (0,1]. No reassociation or FMA contraction is
+// permitted across this phase/rotation sequence. Callers rotate Q/K only.
+template.decl @llm.rotary.adjacent_sincos(%head_width: index, %pair0: index, %position: index, %theta_scale: f32, %factors: buffer) -> (f32, f32)
+
+template.def<@llm.rotary.adjacent_sincos> device @llm_rotary_adjacent_sincos(%head_width: index, %pair0: index, %position: index, %theta_scale: f32, %factors: buffer) -> (f32, f32) {
+  %two = index.constant 2 : index
+  %factor_count = index.div %head_width, %two : index
+  %pair = index.assume %pair0 [range(%pair0, 0, 63), lt(%pair0, %factor_count)] : index
+  %origin = index.constant 0 : offset
+  %theta = template.apply<@llm.rotary.adjacent_theta>(%pair, %position, %theta_scale) : (index, index, f32) -> (f32)
+  %factor_view = buffer.view %factors[%origin] : buffer -> view<[%factor_count]xf32>
+  %factor = view.load %factor_view[%pair] : view<[%factor_count]xf32> -> f32
+  %sine, %cosine = template.apply<@llm.rotary.adjacent_phase_sincos>(%theta, %factor) : (f32, f32) -> (f32, f32)
   template.return %sine, %cosine : f32, f32
 }
 

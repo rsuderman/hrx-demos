@@ -12,7 +12,7 @@ config.def @llm.platform.attention.llama_fused_rope = 0 : %enabled: index where 
 
 config.def @llm.platform.attention.llama_direct_value_cache = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
-kernel.decl @llama32_rotary_publish_kv() launch(%direct_value: index, %layer: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %control: buffer, %map: buffer, %factors: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %cache: buffer)
+kernel.decl @llama32_rotary_publish_kv(%row_capacity: index) launch(%direct_value: index, %layer: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %control: buffer, %map: buffer, %factors: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %cache: buffer)
 
 kernel.decl @llama32_rotary_query(%token_capacity0: index) launch(%control_kind: index, %control_origin: offset, %token_begin: index, %control: buffer, %factors: buffer, %projection: buffer, %query: buffer)
 
@@ -99,7 +99,17 @@ command.def @loomify.llama.attention(%layer: index, %phase: index, %rows: index,
   %heads_fit = scalar.andi %query_fit, %kv_fit : i1
   %layout_fit = scalar.andi %cache_fit, %pool_fit : i1
   %model_fit = scalar.andi %heads_fit, %head_fit : i1
-  %workload_fit = scalar.andi %span_fit, %layout_fit : i1
+  %legacy_layout = scalar.andi %span_fit, %layout_fit : i1
+  %rows32 = index.constant 32 : index
+  %rows64 = index.constant 64 : index
+  %context_limit = index.constant 32768 : index
+  %short_min = index.cmp uge, %rows, %rows32 : index
+  %short_max = index.cmp ult, %rows, %rows64 : index
+  %short_rows = scalar.andi %short_min, %short_max : i1
+  %bounded_context = index.cmp ule, %cache_capacity, %context_limit : index
+  %short_layout = scalar.andi %short_rows, %bounded_context : i1
+  %available_layout = scalar.ori %legacy_layout, %short_layout : i1
+  %workload_fit = scalar.andi %prefill, %available_layout : i1
   %shape_fit = scalar.andi %model_fit, %workload_fit : i1
   %fused = scalar.andi %rope_enabled, %shape_fit : i1
   %value_setting = config.get @llm.platform.attention.llama_direct_value_cache : index
@@ -114,7 +124,8 @@ command.def @loomify.llama.attention(%layer: index, %phase: index, %rows: index,
   %codecs_fit = scalar.andi %qk_fit, %value_fit : i1
   %hidden_fit = index.cmp eq, %hidden, %c4096 : index
   %projection_fit = scalar.andi %codecs_fit, %hidden_fit : i1
-  %direct_fit = scalar.andi %projection_fit, %fused : i1
+  %legacy_fused = scalar.andi %fused, %legacy_layout : i1
+  %direct_fit = scalar.andi %projection_fit, %legacy_fused : i1
   %direct_value = scf.select %direct_fit, %value_setting, %zero : index
   %direct = index.cmp ne, %direct_value, %zero : index
   scf.if %direct {
@@ -132,7 +143,7 @@ command.def @loomify.llama.attention(%layer: index, %phase: index, %rows: index,
     }
   }
   scf.if %fused {
-    kernel.launch @llama32_rotary_publish_kv(%direct_value, %layer, %cache_base, %control_origin, %map_origin, %control, %map, %factors, %q, %k, %v, %query, %cache) : (index, index, offset, offset, offset, buffer, buffer, view<[%factor_count]xf32>, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @llama32_rotary_publish_kv[%rows](%direct_value, %layer, %cache_base, %control_origin, %map_origin, %control, %map, %factors, %q, %k, %v, %query, %cache) : [index](index, index, offset, offset, offset, buffer, buffer, view<[%factor_count]xf32>, buffer, buffer, buffer, buffer, buffer)
   } else {
     kernel.launch @llama32_rotary_query[%rows](%phase, %control_origin, %zero, %control, %factors, %q, %query) : [index](index, offset, index, buffer, view<[%factor_count]xf32>, buffer, buffer)
     kernel.launch @llama32_publish_kv[%rows](%layer, %cache_base, %phase, %control_origin, %zero, %map_origin, %control, %map, %factors, %k, %v, %cache) : [index](index, offset, index, offset, index, offset, buffer, buffer, view<[%factor_count]xf32>, buffer, buffer, buffer)

@@ -49,6 +49,7 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
     if (!binding.empty())
       expected.push_back(binding);
     expected.push_back("llm.platform.attention.llama_short_split");
+    expected.push_back("llm.platform.attention.llama_fused_rope");
     EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx1151"), capacity}), expected);
     EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx11-generic"), capacity}),
               (std::vector<std::string_view>{shared[5]}));
