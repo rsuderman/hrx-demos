@@ -204,10 +204,15 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
         ASSERT_EQ(out.parameters.size(), 2u);
         ASSERT_EQ(out.source_files.size(), 2u);
         const std::vector<int64_t> tags{T, 1};
+        const std::vector<std::string> roots =
+            pooled
+                ? std::vector<
+                      std::string>{"generated.qwen4exp_paged_epoch",
+                                   "generated.qwen4exp_paged_decode_epoch"}
+                : std::vector<std::string>{"generated.qwen4exp_epoch",
+                                           "generated.qwen4exp_decode_epoch"};
         for (size_t i = 0; i < 2; ++i) {
-          EXPECT_EQ(out.stages[i].root, pooled
-                                            ? "generated.qwen4exp_paged_epoch"
-                                            : "generated.qwen4exp_epoch");
+          EXPECT_EQ(out.stages[i].root, roots[i]);
           EXPECT_EQ(out.stages[i].tag, tags[i]);
           EXPECT_EQ(out.parameters[i].binding, 0);
           EXPECT_EQ(out.parameters[i].stage, 101 + i);

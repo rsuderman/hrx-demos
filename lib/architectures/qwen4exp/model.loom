@@ -147,7 +147,7 @@ kernel.decl @qwen4exp_gdn_coefficients(%active_rows: index) launch(%packed_weigh
 
 command.decl @qwen4exp_project(%K: index, %N: index, %weight_base: offset) launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
-template.decl @llm.ffn.bf16_routed(%C: index, %E: index, %F: index, %N: index, %EB: index, %FB: index, %gate_tag: index, %up_tag: index, %down_tag: index, %G: index, %U: index, %D: index, %count: view<3xi32>, %input: view<[%C]x[%E]xbf16>, %router: view<[%N]x[%E]xf32>, %shared_gate: view<[%E]xf32>, %gate: view<[%G]xi8>, %up: view<[%U]xi8>, %down: view<[%D]xi8>, %shared_gate_weight: view<[%F]x[%EB]x34xi8>, %shared_up_weight: view<[%F]x[%EB]x34xi8>, %shared_down_weight: view<[%E]x[%FB]x34xi8>, %output: view<[%C]x[%E]xbf16>)
+template.decl @llm.ffn.bf16_routed(%allow_grouped: i1, %C: index, %E: index, %F: index, %N: index, %EB: index, %FB: index, %gate_tag: index, %up_tag: index, %down_tag: index, %G: index, %U: index, %D: index, %count: view<3xi32>, %input: view<[%C]x[%E]xbf16>, %router: view<[%N]x[%E]xf32>, %shared_gate: view<[%E]xf32>, %gate: view<[%G]xi8>, %up: view<[%U]xi8>, %down: view<[%D]xi8>, %shared_gate_weight: view<[%F]x[%EB]x34xi8>, %shared_up_weight: view<[%F]x[%EB]x34xi8>, %shared_down_weight: view<[%E]x[%FB]x34xi8>, %output: view<[%C]x[%E]xbf16>)
 
 command.def @qwen4exp_gdn(%layer: index, %origin: offset) launch(%parameters: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input: buffer, %output: buffer) {
   %T = config.get @loomify.model.token_capacity : index
@@ -298,7 +298,7 @@ command.def @qwen4exp_hc_ffn(%layer: index) launch(%parameters: buffer, %epoch: 
   command.return
 }
 
-command.def @qwen4exp_feed_forward(%layer: index) launch(%parameters: buffer, %epoch: buffer, %input: buffer, %output: buffer) {
+command.def @qwen4exp_feed_forward(%layer: index, %prefill: i1) launch(%parameters: buffer, %epoch: buffer, %input: buffer, %output: buffer) {
   %T = config.get @loomify.model.token_capacity : index
   %E = config.get @loomify.model.hidden_size : index
   %F = config.get @qwen4exp.model.expert_width : index
@@ -321,7 +321,7 @@ command.def @qwen4exp_feed_forward(%layer: index) launch(%parameters: buffer, %e
   %shared_gate = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<[%F]x[%EB]x34xi8>
   %shared_up = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<[%F]x[%EB]x34xi8>
   %shared_down = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<[%E]x[%FB]x34xi8>
-  template.apply<@llm.ffn.bf16_routed>(%T, %E, %F, %N, %EB, %FB, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %count, %x, %router, %shared_router, %gate, %up, %down, %shared_gate, %shared_up, %shared_down, %y) : (index, index, index, index, index, index, index, index, index, index, index, index, view<3xi32>, view<[%T]x[%E]xbf16>, view<[%N]x[%E]xf32>, view<[%E]xf32>, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>, view<[%F]x[%EB]x34xi8>, view<[%F]x[%EB]x34xi8>, view<[%E]x[%FB]x34xi8>, view<[%T]x[%E]xbf16>)
+  template.apply<@llm.ffn.bf16_routed>(%prefill, %T, %E, %F, %N, %EB, %FB, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %count, %x, %router, %shared_router, %gate, %up, %down, %shared_gate, %shared_up, %shared_down, %y) : (i1, index, index, index, index, index, index, index, index, index, index, index, index, view<3xi32>, view<[%T]x[%E]xbf16>, view<[%N]x[%E]xf32>, view<[%E]xf32>, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>, view<[%F]x[%EB]x34xi8>, view<[%F]x[%EB]x34xi8>, view<[%E]x[%FB]x34xi8>, view<[%T]x[%E]xbf16>)
   command.return
 }
 
@@ -412,7 +412,7 @@ command.def @qwen4exp_mixer(%layer: index) launch(%parameters: buffer, %residual
   command.return
 }
 
-command.def @qwen4exp_model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
+command.def @qwen4exp_model(%prefill: i1) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
   %T = config.get @loomify.model.token_capacity : index
   %E = config.get @loomify.model.hidden_size : index
   %width = config.get @qwen4exp.model.hidden_capacity_bytes : i64
@@ -444,7 +444,7 @@ command.def @qwen4exp_model() launch(%parameters: buffer, %residual: buffer, %ep
       command.launch @qwen4exp_mixer[%layer](%parameters, %residual, %epoch, %rows, %state, %injection, %mixed, %projected, %attention) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
     }
     command.launch @qwen4exp_hc_ffn[%layer](%parameters, %epoch, %attention, %injection, %mixed) : [index](buffer, buffer, buffer, buffer, buffer)
-    command.launch @qwen4exp_feed_forward[%layer](%parameters, %epoch, %mixed, %projected) : [index](buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_feed_forward[%layer, %prefill](%parameters, %epoch, %mixed, %projected) : [index, i1](buffer, buffer, buffer, buffer)
     command.launch @qwen4exp_hyperconnection_combine(%epoch, %attention, %projected, %injection, %residual) : (buffer, buffer, buffer, buffer, buffer)
   }
   %norm_size = config.get @qwen4exp.model.output_norm_bytes : index

@@ -39,6 +39,10 @@ global.rodata.def @epoch_root = bytes("67656e6572617465642e7177656e346578705f657
 
 global.rodata.def @paged_epoch_root = bytes("67656e6572617465642e7177656e346578705f70616765645f65706f6368")
 
+global.rodata.def @decode_epoch_root = bytes("67656e6572617465642e7177656e346578705f6465636f64655f65706f6368")
+
+global.rodata.def @paged_decode_epoch_root = bytes("67656e6572617465642e7177656e346578705f70616765645f6465636f64655f65706f6368")
+
 global.rodata.def @policy = bytes("776569676874732e6c6f6f6d")
 
 global.rodata.def @empty = bytes("")
@@ -249,7 +253,10 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     scf.yield %paged_root : buffer
   }
   %prefill_stage = func.call @declare_stage(%epoch_root, %prefill, %weights) : (buffer, i64, buffer) -> (i32)
-  %decode_stage = func.call @declare_stage(%epoch_root, %one64, %weights) : (buffer, i64, buffer) -> (i32)
+  %private_decode = global.load @decode_epoch_root : buffer
+  %paged_decode = global.load @paged_decode_epoch_root : buffer
+  %decode_root = scf.select %private_pool, %private_decode, %paged_decode : buffer
+  %decode_stage = func.call @declare_stage(%decode_root, %one64, %weights) : (buffer, i64, buffer) -> (i32)
   %shared = scalar.constant 2 : i32
   %state_bytes = index.constant 12 : offset
   %state = buffer.alloca<private> align(4) %state_bytes : buffer

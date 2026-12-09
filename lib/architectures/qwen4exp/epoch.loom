@@ -1,28 +1,45 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 
-command.decl @qwen4exp_model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer)
+command.decl @qwen4exp_model(%prefill: i1) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer)
 
 kernel.decl @qwen4exp_encode_numerical_packet() launch(%paged: i1, %host_epoch: buffer, %host_rows: buffer, %epoch: buffer, %rows: buffer)
 
-command.def @qwen4exp_launch_epoch(%paged: i1) launch(%parameters: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
+command.def @qwen4exp_launch_epoch(%paged: i1, %prefill: i1) launch(%parameters: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
   %packet_bytes = index.constant 36 : offset
   %row_bytes = index.constant 40 : offset
   %epoch = buffer.alloca<global> align(256) %packet_bytes : buffer
   %rows = buffer.alloca<global> align(256) %row_bytes : buffer
   kernel.launch @qwen4exp_encode_numerical_packet(%paged, %host_epoch, %host_rows, %epoch, %rows) : (i1, buffer, buffer, buffer, buffer)
-  command.launch @qwen4exp_model(%parameters, %residual, %epoch, %rows, %state, %input_ids, %output_ids) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_model[%prefill](%parameters, %residual, %epoch, %rows, %state, %input_ids, %output_ids) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @generated.qwen4exp_epoch() launch(%parameters: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
   %paged = scalar.constant false : i1
-  command.launch @qwen4exp_launch_epoch[%paged](%parameters, %residual, %host_epoch, %host_rows, %state, %input_ids, %output_ids) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %prefill = scalar.constant true : i1
+  command.launch @qwen4exp_launch_epoch[%paged, %prefill](%parameters, %residual, %host_epoch, %host_rows, %state, %input_ids, %output_ids) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public @generated.qwen4exp_paged_epoch() launch(%parameters: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
   %paged = scalar.constant true : i1
-  command.launch @qwen4exp_launch_epoch[%paged](%parameters, %residual, %host_epoch, %host_rows, %state, %input_ids, %output_ids) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %prefill = scalar.constant true : i1
+  command.launch @qwen4exp_launch_epoch[%paged, %prefill](%parameters, %residual, %host_epoch, %host_rows, %state, %input_ids, %output_ids) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// Separate one-token stages keep grouped prefill launches out of decode.
+command.def public @generated.qwen4exp_decode_epoch() launch(%parameters: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
+  %paged = scalar.constant false : i1
+  %prefill = scalar.constant false : i1
+  command.launch @qwen4exp_launch_epoch[%paged, %prefill](%parameters, %residual, %host_epoch, %host_rows, %state, %input_ids, %output_ids) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @generated.qwen4exp_paged_decode_epoch() launch(%parameters: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
+  %paged = scalar.constant true : i1
+  %prefill = scalar.constant false : i1
+  command.launch @qwen4exp_launch_epoch[%paged, %prefill](%parameters, %residual, %host_epoch, %host_rows, %state, %input_ids, %output_ids) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

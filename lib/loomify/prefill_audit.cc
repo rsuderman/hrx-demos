@@ -70,15 +70,11 @@ std::optional<Mapping> Classify(const std::string &name,
       name == "llm.experts.indexed_down_w1_small" ||
       name == "llm.experts.indexed_down_w2_small")
     return Mapping{"indexed_expert", 8, 2, 3, 1};
-  // The active-count view was appended to the BF16 projection workloads.
-  // An already exported module can still contain the five-workload ABI.
+  // Accept prior exports and the selector and singleton workloads.
   if (name == "llm.experts.bf16_project") {
-    constexpr size_t kOriginalWorkloads = 5;
-    constexpr size_t kBoundedWorkloads = 6;
-    return Mapping{"bf16_expert",
-                   workload_count == kBoundedWorkloads ? kBoundedWorkloads
-                                                       : kOriginalWorkloads,
-                   0, -1, -1};
+    const size_t signature =
+        workload_count >= 5 && workload_count <= 8 ? workload_count : 5;
+    return Mapping{"bf16_expert", signature, 0, -1, -1};
   }
   if (name == "llm.decoder.attention_rows_h128" ||
       name == "llm.decoder.attention_rows_h64" ||

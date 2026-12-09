@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 
-// Prefill and decode share the same root and packet capacity.
+// Prefill and decode use the same packet capacity.
 func.def @ordinary.shape_stage(%state: buffer, %workload: i32, %fallback: i32) -> (i32) {
   func.return %fallback : i32
 }

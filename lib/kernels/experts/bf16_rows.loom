@@ -144,7 +144,9 @@ func.def inline @llm.experts.bf16_swiglu(%gate: f32, %up: f32) -> (bf16) {
 // Shared projections use the same
 // contraction with one logical expert and one slot, keeping BF16 boundaries.
 // The typed operation supplies literal flags/formats and exact weight extents.
-kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_project(%capacity: index, %gate_tag: index, %up_tag: index, %gated: i1, %shared: i1, %live_count: view<3xi32>) {
+func.decl pure @llm.experts.selected_launch_count(%groups: index, %capacity: index, %minimum: index, %large: i1, %active: i32) -> (index)
+
+kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_project(%capacity: index, %gate_tag: index, %up_tag: index, %gated: i1, %shared: i1, %live_count: view<3xi32>, %bucket_minimum: index, %singleton: i1) {
   %bounded = index.assume %capacity [range(%capacity, 1, 512)] : index
   %one = index.constant 1 : index
   %active_experts = config.get @llm.experts.bf16.active_experts : index
@@ -156,18 +158,25 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_project(%capaci
   %threads = index.constant 128 : index
   %groups = scf.select %gated, %gate_groups, %down_groups : index
   %slots = scf.select %shared, %one, %active_experts : index
-  // A Serve decode stage can use the same allocation capacity as prefill.
-  // Dispatch only the active prefix of that capacity.
-  %count = view.load %live_count[0] : view<3xi32> -> i32
-  %zero = scalar.constant 0 : i32
-  %capacity_i32 = index.cast %bounded : index to i32
-  %nonnegative = scalar.cmpi sge, %count, %zero : i32
-  %fits = scalar.cmpi sle, %count, %capacity_i32 : i32
-  %valid = scalar.andi %nonnegative, %fits : i1
-  %active_i32 = scf.select %valid, %count, %zero : i32
-  %active_index = index.cast %active_i32 : i32 to index
-  %active = index.assume %active_index [range(%active_index, 0, 512)] : index
-  kernel.launch.config workgroups(%groups, %active, %slots) workgroup_size(%threads, %one, %one) : index
+  // Decode stages consume exactly one token; keep their grid static.
+  %rows = scf.if %singleton -> (index) {
+    scf.yield %one : index
+  } else {
+    %count = view.load %live_count[0] : view<3xi32> -> i32
+    %zero = scalar.constant 0 : i32
+    %capacity_i32 = index.cast %bounded : index to i32
+    %nonnegative = scalar.cmpi sge, %count, %zero : i32
+    %fits = scalar.cmpi sle, %count, %capacity_i32 : i32
+    %valid = scalar.andi %nonnegative, %fits : i1
+    %active_i32 = scf.select %valid, %count, %zero : i32
+    %active_index = index.cast %active_i32 : i32 to index
+    %active = index.assume %active_index [range(%active_index, 0, 512)] : index
+    %small = scalar.constant false : i1
+    %direct_rows = func.call pure @llm.experts.selected_launch_count(%active, %bounded, %bucket_minimum, %small, %count) : (index, index, index, i1, i32) -> (index)
+    scf.yield %direct_rows : index
+  }
+  %direct = index.assume %rows [range(%rows, 0, 512)] : index
+  kernel.launch.config workgroups(%groups, %direct, %slots) workgroup_size(%threads, %one, %one) : index
 } launch(%capacity_arg: index, %gate_tag: index, %up_tag: index, %gated: i1, %shared: i1, %count: buffer, %input: buffer, %ids: buffer, %gate_weight: buffer, %up_weight: buffer, %output: buffer) {
   %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
   %token0 = kernel.workgroup.id<y> : index

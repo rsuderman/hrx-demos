@@ -43,6 +43,7 @@ filegroup(
     name = "bf16_sources",
     srcs = [
         "bf16_rows.loom",
+        "bf16_q8_bucket.loom",
         "common.loom",
         "formats.loom",
         "//lib/kernels/projection:block32.loom",

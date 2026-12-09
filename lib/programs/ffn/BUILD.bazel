@@ -180,6 +180,8 @@ filegroup(
     name = "bf16_routed_sources",
     srcs = [
         "bf16_routed.loom",
+        "//lib/kernels/experts:assignment_grouping.loom",
+        "//lib/kernels/experts:grouped_selection.loom",
         "//lib/kernels/experts:bf16_sources",
         "//lib/kernels/routing:softmax_top10.loom",
     ],
