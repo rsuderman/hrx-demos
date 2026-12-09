@@ -40,11 +40,24 @@ template.def<@llm.routing.sigmoid_bias_top8> @llm_routing_sigmoid_bias_top8(%C: 
 
 kernel.decl @llm.routing.softmax_selected_topk(%tokens: index, %experts: index, %width: index, %topk: index, %has_bias: index) launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %biased: i1, %x: buffer, %w: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer)
 
+kernel.decl @llm.routing.softmax_selected_top4_pairs(%tokens: index, %experts: index, %width: index, %has_bias: index) launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %biased: i1, %x: buffer, %w: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer, %pairs: buffer, %stats: buffer)
+
 template.decl @llm.routing.softmax_bias_top4(%C: index, %D: index, %X: index, %T: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
 
 template.def<@llm.routing.softmax_bias_top4> @llm_routing_softmax_bias_top4(%C: index, %D: index, %X: index, %T: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>) where [range(%C, 1, 512), range(%D, 512, 8192), multiple_of(%D, 32), range(%X, 32, 256), multiple_of(%X, 32), range(%T, 4, 8), multiple_of(%T, 2)] {
   %has_bias = index.constant 1 : index
   %biased = scalar.constant true : i1
   kernel.launch @llm.routing.softmax_selected_topk[%C, %X, %D, %T, %has_bias](%C, %X, %D, %T, %biased, %input, %router, %count, %bias, %ids, %weights) : [index, index, index, index, index](index, index, index, index, i1, view<[%C]x[%D]xf32>, view<[%X]x[%D]xf32>, view<3xi32>, view<[%X]xf32>, view<[%C]x[%T]xi32>, view<[%C]x[%T]xf32>)
+  template.return
+}
+
+template.decl @llm.routing.softmax_bias_top4_pairs(%C: index, %count: view<3xi32>, %input: view<[%C]x2880xf32>, %router: view<32x2880xf32>, %bias: view<32xf32>, %ids: view<[%C]x4xi32>, %weights: view<[%C]x4xf32>, %pairs: buffer, %stats: buffer)
+
+template.def<@llm.routing.softmax_bias_top4_pairs> @llm_routing_softmax_bias_top4_pairs(%C: index, %count: view<3xi32>, %input: view<[%C]x2880xf32>, %router: view<32x2880xf32>, %bias: view<32xf32>, %ids: view<[%C]x4xi32>, %weights: view<[%C]x4xf32>, %pairs: buffer, %stats: buffer) where [range(%C, 2, 8)] {
+  %experts = index.constant 32 : index
+  %width = index.constant 2880 : index
+  %has_bias = index.constant 1 : index
+  %biased = scalar.constant true : i1
+  kernel.launch @llm.routing.softmax_selected_top4_pairs[%C, %experts, %width, %has_bias](%C, %experts, %width, %biased, %input, %router, %count, %bias, %ids, %weights, %pairs, %stats) : [index, index, index, index](index, index, index, i1, view<[%C]x2880xf32>, view<32x2880xf32>, view<3xi32>, view<32xf32>, view<[%C]x4xi32>, view<[%C]x4xf32>, buffer, buffer)
   template.return
 }

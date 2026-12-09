@@ -73,11 +73,7 @@ func.def public inline @llm.routing.softmax_select(%tokens: index, %token: index
   func.return
 }
 
-kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_selected_topk(%tokens: index, %experts: index, %width: index, %topk: index, %has_bias: index) {
-  %one = index.constant 1 : index
-  %threads = index.constant 256 : index
-  kernel.launch.config workgroups(%tokens, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %biased: i1, %x: buffer, %w: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer) {
+func.def inline @llm.routing.softmax_selected_topk_body(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %biased: i1, %x: buffer, %w: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer) {
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
   %row = kernel.workgroup.id<x> : index
   %token = index.assume %row [lt(%row, %tokens)] : index
@@ -105,6 +101,129 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_selected_top
       view.store %id_zero, %id_view[%token, %thread] : i32, view<[%tokens]x[%topk]xi32>
       view.store %wt_zero, %wt_view[%token, %thread] : f32, view<[%tokens]x[%topk]xf32>
     }
+  }
+  func.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_selected_topk(%tokens: index, %experts: index, %width: index, %topk: index, %has_bias: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %biased: i1, %x: buffer, %w: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer) {
+  func.call @llm.routing.softmax_selected_topk_body(%tokens_arg, %experts_arg, %width_arg, %topk_arg, %biased, %x, %w, %count, %bias, %ids, %wts) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+// The count packet's auxiliary words enter every model command as zero. Use
+// word one only as an in-dispatch arrival counter, restore it before return,
+// and publish the pair contract into operation-owned storage. This keeps the
+// ordinary routed path free of a separate pair-discovery dispatch.
+kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_selected_top4_pairs(%tokens: index, %experts: index, %width: index, %has_bias: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %biased: i1, %x: buffer, %w: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer, %pairs: buffer, %stats: buffer) {
+  %topk = index.constant 4 : index
+  func.call @llm.routing.softmax_selected_topk_body(%tokens_arg, %experts_arg, %width_arg, %topk, %biased, %x, %w, %count, %bias, %ids, %wts) : (index, index, index, index, i1, buffer, buffer, buffer, buffer, buffer, buffer)
+
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 2, 8)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %origin = index.constant 0 : offset
+  %workitem = kernel.workitem.id<x> : index
+  %leader = index.cmp eq, %workitem, %zero : index
+  %control = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %scratch_bytes = index.constant 4 : offset
+  %scratch = buffer.alloca<workgroup> align(4) %scratch_bytes : buffer
+  %prior_view = buffer.view %scratch[%origin] : buffer -> view<1xi32>
+  %increment = scalar.constant 1 : i32
+  kernel.barrier<global> scope(workgroup) ordering(release)
+  scf.if %leader {
+    %prior = view.atomic.rmw<addi> %increment, %control[1] {ordering = acq_rel, scope = device} : i32, view<3xi32> -> i32
+    view.store %prior, %prior_view[%zero] : i32, view<1xi32>
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %prior = view.load %prior_view[%zero] : view<1xi32> -> i32
+  %token_count32 = index.cast %tokens : index to i32
+  %last32 = scalar.subi %token_count32, %increment : i32
+  %complete = scalar.cmpi eq, %prior, %last32 : i32
+  scf.if %complete {
+    kernel.barrier<global> scope(workgroup) ordering(acquire)
+    %active32 = view.load %control[0] : view<3xi32> -> i32
+    %minimum = scalar.constant 2 : i32
+    %enough = scalar.cmpi sge, %active32, %minimum : i32
+    %fits = scalar.cmpi sle, %active32, %token_count32 : i32
+    %valid = scalar.andi %enough, %fits : i1
+    %live = scf.if %valid -> (index) {
+      %active = index.cast %active32 : i32 to index
+      %assignments = index.mul %active, %four : index
+      scf.yield %assignments : index
+    } else {
+      scf.yield %zero : index
+    }
+    %slots = index.mul %tokens, %four : index
+    %thread_in_slots = index.cmp ult, %workitem, %slots : index
+    %paired = scf.if %thread_in_slots -> (i32) {
+      %slot = index.assume %workitem [lt(%workitem, %slots)] : index
+      %inside = index.cmp ult, %slot, %live : index
+      %peer = scf.if %inside -> (i32) {
+        %id_view = buffer.view %ids[%origin] : buffer -> view<[%slots]xi32>
+        %raw = view.load %id_view[%slot] : view<[%slots]xi32> -> i32
+        %zero32 = scalar.constant 0 : i32
+        %last_expert = scalar.constant 31 : i32
+        %low = scalar.maxsi %raw, %zero32 : i32
+        %expert = scalar.minsi %low, %last_expert : i32
+        %prior_matches, %following = scf.for %i = [%zero to %live step %one](%rank = %zero : index, %next = %slots : index) -> (index, index) {
+          %other = index.assume %i [lt(%i, %slots)] : index
+          %other_raw = view.load %id_view[%other] : view<[%slots]xi32> -> i32
+          %other_low = scalar.maxsi %other_raw, %zero32 : i32
+          %other_expert = scalar.minsi %other_low, %last_expert : i32
+          %equal = scalar.cmpi eq, %expert, %other_expert : i32
+          %is_before = index.cmp ult, %other, %slot : index
+          %before = scalar.andi %equal, %is_before : i1
+          %add = scf.select %before, %one, %zero : index
+          %new_rank = index.add %rank, %add : index
+          %is_after = index.cmp ugt, %other, %slot : index
+          %after = scalar.andi %equal, %is_after : i1
+          %first = index.cmp eq, %next, %slots : index
+          %record = scalar.andi %after, %first : i1
+          %new_next = scf.select %record, %other, %next : index
+          scf.yield %new_rank, %new_next : index, index
+        }
+        %bounded_rank = index.assume %prior_matches [range(%prior_matches, 0, 31)] : index
+        %parity = index.rem %bounded_rank, %two : index
+        %owns = index.cmp eq, %parity, %zero : index
+        %has_peer = index.cmp ult, %following, %slots : index
+        %following32 = index.cast %following : index to i32
+        %no_peer = scalar.constant -1 : i32
+        %secondary = scalar.constant -2 : i32
+        %owner_peer = scf.select %has_peer, %following32, %no_peer : i32
+        %value = scf.select %owns, %owner_peer, %secondary : i32
+        scf.yield %value : i32
+      } else {
+        %no_peer = scalar.constant -1 : i32
+        scf.yield %no_peer : i32
+      }
+      %pair_view = buffer.view %pairs[%origin] : buffer -> view<[%slots]xi32>
+      view.store %peer, %pair_view[%slot] : i32, view<[%slots]xi32>
+      %zero32 = scalar.constant 0 : i32
+      %owner = scalar.cmpi sge, %peer, %zero32 : i32
+      %bit = scalar.extui %owner : i1 to i32
+      scf.yield %bit : i32
+    } else {
+      %zero32 = scalar.constant 0 : i32
+      scf.yield %zero32 : i32
+    }
+    %owners = kernel.subgroup.reduce<addi> %paired : i32
+    scf.if %leader {
+      %stat_view = buffer.view %stats[%origin] : buffer -> view<1xi32>
+      view.store %owners, %stat_view[%zero] : i32, view<1xi32>
+      %reset = scalar.subi %increment, %increment : i32
+      view.store %reset, %control[1] : i32, view<3xi32>
+    }
+    kernel.barrier<global> scope(workgroup) ordering(release)
   }
   kernel.return
 }

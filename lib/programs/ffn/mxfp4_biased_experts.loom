@@ -6,6 +6,10 @@ kernel.decl @llm.experts.mxfp4_gate_up(%n: index, %tokens: index) launch(%n_arg:
 
 kernel.decl @llm.experts.mxfp4_down(%n: index, %tokens: index) launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %input: buffer, %down: buffer, %bias: buffer, %output: buffer)
 
+kernel.decl @llm.experts.mxfp4_gate_up_cohort(%C: index, %n: index, %control: view<3xi32>) launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %bg: buffer, %bu: buffer, %y: buffer)
+
+kernel.decl @llm.experts.mxfp4_down_cohort(%C: index, %n: index, %tokens: index) launch(%C_arg: index, %n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %bd: buffer, %y: buffer, %peers: buffer, %stats: buffer)
+
 template.decl @llm.ffn.mxfp4_biased_experts(%C: index, %count: view<3xi32>, %input: view<[%C]x2880xf32>, %ids: view<[%C]x4xi32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %gate_bias: view<32x2880xf32>, %up_bias: view<32x2880xf32>, %down_bias: view<32x2880xf32>, %output: view<[%C]x4x2880xf32>)
 
 template.def<@llm.ffn.mxfp4_biased_experts> @llm_ffn_mxfp4_biased_experts(%C: index, %count: view<3xi32>, %input: view<[%C]x2880xf32>, %ids: view<[%C]x4xi32>, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %gate_bias: view<32x2880xf32>, %up_bias: view<32x2880xf32>, %down_bias: view<32x2880xf32>, %output: view<[%C]x4x2880xf32>) where [range(%C, 1, 512)] {
@@ -17,5 +21,19 @@ template.def<@llm.ffn.mxfp4_biased_experts> @llm_ffn_mxfp4_biased_experts(%C: in
   %activation = buffer.alloca<global> align(256) %activation_bytes : buffer
   kernel.launch @llm.experts.mxfp4_gate_up[%width, %assignments](%width, %assignments, %count, %ids, %input, %gate, %up, %gate_bias, %up_bias, %activation) : [index, index](index, index, view<3xi32>, view<[%C]x4xi32>, view<[%C]x2880xf32>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, buffer)
   kernel.launch @llm.experts.mxfp4_down[%width, %assignments](%width, %assignments, %count, %ids, %activation, %down, %down_bias, %output) : [index, index](index, index, view<3xi32>, view<[%C]x4xi32>, buffer, view<141004800xi8>, view<32x2880xf32>, view<[%C]x4x2880xf32>)
+  template.return
+}
+
+template.decl @llm.ffn.mxfp4_biased_experts_paired(%C: index, %count: view<3xi32>, %input: view<[%C]x2880xf32>, %ids: view<[%C]x4xi32>, %pairs: buffer, %stats: buffer, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %gate_bias: view<32x2880xf32>, %up_bias: view<32x2880xf32>, %down_bias: view<32x2880xf32>, %output: view<[%C]x4x2880xf32>)
+
+template.def<@llm.ffn.mxfp4_biased_experts_paired> @llm_ffn_mxfp4_biased_experts_paired(%C: index, %count: view<3xi32>, %input: view<[%C]x2880xf32>, %ids: view<[%C]x4xi32>, %pairs: buffer, %stats: buffer, %gate: view<141004800xi8>, %up: view<141004800xi8>, %down: view<141004800xi8>, %gate_bias: view<32x2880xf32>, %up_bias: view<32x2880xf32>, %down_bias: view<32x2880xf32>, %output: view<[%C]x4x2880xf32>) where [range(%C, 2, 8)] {
+  %width = index.constant 2880 : index
+  %four = index.constant 4 : index
+  %assignments = index.mul %C, %four : index
+  %row_bytes = index.constant 46080 : offset
+  %activation_bytes = index.scale %C, %row_bytes : index, offset -> offset
+  %activation = buffer.alloca<global> align(256) %activation_bytes : buffer
+  kernel.launch @llm.experts.mxfp4_gate_up_cohort[%C, %width, %count](%width, %assignments, %count, %ids, %input, %gate, %up, %gate_bias, %up_bias, %activation) : [index, index, view<3xi32>](index, index, view<3xi32>, view<[%C]x4xi32>, view<[%C]x2880xf32>, view<141004800xi8>, view<141004800xi8>, view<32x2880xf32>, view<32x2880xf32>, buffer)
+  kernel.launch @llm.experts.mxfp4_down_cohort[%C, %width, %assignments](%C, %width, %assignments, %count, %ids, %activation, %down, %down_bias, %output, %pairs, %stats) : [index, index, index](index, index, index, view<3xi32>, view<[%C]x4xi32>, buffer, view<141004800xi8>, view<32x2880xf32>, view<[%C]x4x2880xf32>, buffer, buffer)
   template.return
 }

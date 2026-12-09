@@ -13,6 +13,25 @@ func.decl @llm.experts.store_row(%y: buffer, %tokens: index, %n: index, %token: 
 
 func.decl @llm.experts.mxfp4_values(%w: buffer, %origin: offset) -> (vector<32xf32>)
 
+func.def inline @llm.experts.mxfp4_expert_id(%raw: i32) -> (index) {
+  %zero = scalar.constant 0 : i32
+  %last = scalar.constant 31 : i32
+  %low = scalar.maxsi %raw, %zero : i32
+  %bounded = scalar.minsi %low, %last : i32
+  %id = index.cast %bounded : i32 to index
+  %expert = index.assume %id [range(%id, 0, 31)] : index
+  func.return %expert : index
+}
+
+func.def pure inline @llm.experts.mxfp4_pairable(%capacity: index, %active: i32) -> (i1) {
+  %two = scalar.constant 2 : i32
+  %limit = index.cast %capacity : index to i32
+  %enough = scalar.cmpi sge, %active, %two : i32
+  %fits = scalar.cmpi sle, %active, %limit : i32
+  %valid = scalar.andi %enough, %fits : i1
+  func.return %valid : i1
+}
+
 // OAI gate has an upper clamp only; up is clamped on both sides.
 func.def public inline @llm.experts.oai_swiglu(%gate: f32, %up: f32) -> (f32) {
   %oa_lim = scalar.constant 7.0 : f32
@@ -182,6 +201,29 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.mxfp4_gate_up(%n: in
   kernel.return
 }
 
+kernel.def target(@llm.platform.target.wave32) @llm.experts.mxfp4_gate_up_cohort(%C: index, %n: index, %control: view<3xi32>) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 8 : index
+  %row_groups = index.div %n, %rows_per : index
+  // Down initializes the inactive output rows without reading activation.
+  %four = index.constant 4 : index
+  %zero32 = scalar.constant 0 : i32
+  %count = view.load %control[0] : view<3xi32> -> i32
+  %capacity32 = index.cast %C : index to i32
+  %nonnegative = scalar.cmpi sge, %count, %zero32 : i32
+  %fits = scalar.cmpi sle, %count, %capacity32 : i32
+  %valid = scalar.andi %nonnegative, %fits : i1
+  %live32 = scf.select %valid, %count, %zero32 : i32
+  %live = index.cast %live32 : i32 to index
+  %assignment_count = index.mul %live, %four : index
+  %active_assignments = index.assume %assignment_count [range(%assignment_count, 0, 32)] : index
+  kernel.launch.config workgroups(%active_assignments, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %bg: buffer, %bu: buffer, %y: buffer) {
+  func.call @llm.experts.mxfp4_gate_up.body(%n_arg, %tokens_arg, %count, %ids, %x, %w, %w2, %bg, %bu, %y) : (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
 kernel.def target(@llm.platform.target.wave32) @llm.experts.mxfp4_gate_up_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
@@ -199,7 +241,7 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.mxfp4_gate_up_small(
   kernel.return
 }
 
-func.def inline @llm.experts.mxfp4_down.body(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %bd: buffer, %y: buffer) {
+func.def inline @llm.experts.mxfp4_down.body(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %bd: buffer, %y: buffer, %pairs: buffer, %reuse: i1) {
   %n, %tokens, %group_id, %a, %workitem, %wave, %lane, %active = func.call @llm.experts.mxfp4_assignment(%n_arg, %tokens_arg, %count) : (index, index, buffer) -> (index, index, index, index, index, index, index, i1)
   %zero = index.constant 0 : offset
   %c0 = index.constant 0 : index
@@ -211,61 +253,101 @@ func.def inline @llm.experts.mxfp4_down.body(%n_arg: index, %tokens_arg: index, 
   %zero_f = scalar.constant 0.0 : f32
   %zero32 = vector.splatf 0.0 : vector<32xf32>
   %c0_i32 = scalar.constant 0 : i32
-  %cE1_i32 = scalar.constant 31 : i32
+  %peer_word = scf.if %reuse -> (i32) {
+    %peers = buffer.view %pairs[%zero] : buffer -> view<[%tokens]xi32>
+    %peer = view.load %peers[%a] : view<[%tokens]xi32> -> i32
+    scf.yield %peer : i32
+  } else {
+    %none = scalar.constant -1 : i32
+    scf.yield %none : i32
+  }
+  %secondary = scalar.constant -2 : i32
+  %paired = scalar.cmpi sge, %peer_word, %c0_i32 : i32
+  %second0 = index.cast %peer_word : i32 to index
+  %second = scf.select %paired, %second0, %a : index
   scf.if %active {
-    %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]xi32>
-    %eid = view.load %ids_view[%a] : view<[%tokens]xi32> -> i32
-    %elo = scalar.maxsi %eid, %c0_i32 : i32
-    %ehi = scalar.minsi %elo, %cE1_i32 : i32
-    %eb32 = scalar.assume %ehi [range(%ehi, 0, 31)] : i32
-    %e = index.cast %eb32 : i32 to index
-    %e_off = index.scale %e, %expert_bytes : index, offset -> offset
-    %xr = index.assume %a [lt(%a, %tokens)] : index
-    %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x90x32xf32>
-    %row_base = index.mul %group_id, %rows_per : index
-    %ok, %ba, %xg = func.call @llm.experts.mxfp4_input_stage(%tokens, %x_view, %xr, %workitem) : (index, view<[%tokens]x90x32xf32>, index, index) -> (i1, offset, vector<32xf32>)
-    %part_bytes = index.constant 96 : offset
-    %parts = buffer.alloca<workgroup> align(16) %part_bytes : buffer
-    %pv = buffer.view %parts[%zero] : buffer -> view<1x3x8xf32>
-    %first = index.cmp eq, %lane, %c0 : index
-    scf.for %r = [%c0 to %rows_per step %c1] {
-      %row_value = index.add %row_base, %r : index
-      %row = index.assume %row_value [lt(%row_value, %n)] : index
-      %ro = index.scale %row, %row_bytes : index, offset -> offset
-      %rb = index.assume %r [range(%r, 0, 7)] : index
-      %o0 = index.add %ro, %ba : offset
-      %o = index.add %o0, %e_off : offset
-      %wv0 = scf.if %ok -> (vector<32xf32>) {
-        %v = func.call @llm.experts.mxfp4_values(%w, %o) : (buffer, offset) -> (vector<32xf32>)
-        scf.yield %v : vector<32xf32>
+    %owner = scalar.cmpi ne, %peer_word, %secondary : i32
+    scf.if %owner {
+      %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]xi32>
+      %eid = view.load %ids_view[%a] : view<[%tokens]xi32> -> i32
+      %e = func.call @llm.experts.mxfp4_expert_id(%eid) : (i32) -> (index)
+      %e_off = index.scale %e, %expert_bytes : index, offset -> offset
+      %xr = index.assume %a [lt(%a, %tokens)] : index
+      %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x90x32xf32>
+      %row_base = index.mul %group_id, %rows_per : index
+      %ok, %ba, %xg = func.call @llm.experts.mxfp4_input_stage(%tokens, %x_view, %xr, %workitem) : (index, view<[%tokens]x90x32xf32>, index, index) -> (i1, offset, vector<32xf32>)
+      %x_peer = scf.if %paired -> (vector<32xf32>) {
+        %xr_peer = index.assume %second [lt(%second, %tokens)] : index
+        %peer_ok, %peer_offset, %value = func.call @llm.experts.mxfp4_input_stage(%tokens, %x_view, %xr_peer, %workitem) : (index, view<[%tokens]x90x32xf32>, index, index) -> (i1, offset, vector<32xf32>)
+        scf.yield %value : vector<32xf32>
       } else {
         scf.yield %zero32 : vector<32xf32>
       }
-      %d0 = vector.dotf<reassoc|contract> %wv0, %xg, %zero_f : vector<32xf32>, vector<32xf32>, f32
-      %s0 = kernel.subgroup.reduce<addf> %d0 : f32
-      scf.if %first {
-        view.store %s0, %pv[0, %wave, %rb] : f32, view<1x3x8xf32>
+      %original_bytes = index.constant 96 : offset
+      %paired_bytes = index.constant 192 : offset
+      %part_bytes = scf.select %reuse, %paired_bytes, %original_bytes : offset
+      %parts = buffer.alloca<workgroup> align(16) %part_bytes : buffer
+      %peer_origin = scf.select %reuse, %original_bytes, %zero : offset
+      %peer_parts = buffer.view %parts[%peer_origin] : buffer -> view<1x3x8xf32>
+      %pv = buffer.view %parts[%zero] : buffer -> view<1x3x8xf32>
+      %first = index.cmp eq, %lane, %c0 : index
+      scf.for %r = [%c0 to %rows_per step %c1] {
+        %row_value = index.add %row_base, %r : index
+        %row = index.assume %row_value [lt(%row_value, %n)] : index
+        %ro = index.scale %row, %row_bytes : index, offset -> offset
+        %rb = index.assume %r [range(%r, 0, 7)] : index
+        %o0 = index.add %ro, %ba : offset
+        %o = index.add %o0, %e_off : offset
+        %wv0 = scf.if %ok -> (vector<32xf32>) {
+          %v = func.call @llm.experts.mxfp4_values(%w, %o) : (buffer, offset) -> (vector<32xf32>)
+          scf.yield %v : vector<32xf32>
+        } else {
+          scf.yield %zero32 : vector<32xf32>
+        }
+        %d0 = vector.dotf<reassoc|contract> %wv0, %xg, %zero_f : vector<32xf32>, vector<32xf32>, f32
+        %s0 = kernel.subgroup.reduce<addf> %d0 : f32
+        scf.if %first {
+          view.store %s0, %pv[0, %wave, %rb] : f32, view<1x3x8xf32>
+        }
+        scf.if %paired {
+          %dot = vector.dotf<reassoc|contract> %wv0, %x_peer, %zero_f : vector<32xf32>, vector<32xf32>, f32
+          %sum = kernel.subgroup.reduce<addf> %dot : f32
+          scf.if %first {
+            view.store %sum, %peer_parts[0, %wave, %rb] : f32, view<1x3x8xf32>
+          }
+        }
       }
-    }
-    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-    %outputs = index.constant 8 : index
-    %lanes_step = index.constant 96 : index
-    scf.for %wr0 = [%workitem to %outputs step %lanes_step] {
-      %rr = index.assume %wr0 [range(%wr0, 0, 7)] : index
-      %t0 = scf.for %ww = [%c0 to %cW step %c1](%acc = %zero_f : f32) -> (f32) {
-        %bw = index.assume %ww [range(%ww, 0, 2)] : index
-        %p = view.load %pv[0, %bw, %rr] : view<1x3x8xf32> -> f32
-        %nx = scalar.addf %acc, %p : f32
-        scf.yield %nx : f32
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      %outputs = index.constant 8 : index
+      %lanes_step = index.constant 96 : index
+      scf.for %wr0 = [%workitem to %outputs step %lanes_step] {
+        %rr = index.assume %wr0 [range(%wr0, 0, 7)] : index
+        %t0 = scf.for %ww = [%c0 to %cW step %c1](%acc = %zero_f : f32) -> (f32) {
+          %bw = index.assume %ww [range(%ww, 0, 2)] : index
+          %p = view.load %pv[0, %bw, %rr] : view<1x3x8xf32> -> f32
+          %nx = scalar.addf %acc, %p : f32
+          scf.yield %nx : f32
+        }
+        %out_row_b = index.add %row_base, %rr : index
+        %brow = index.assume %out_row_b [range(%out_row_b, 0, 2879), lt(%out_row_b, %n)] : index
+        %bview0 = buffer.view %bd[%zero] : buffer -> view<32x[%n]xf32>
+        %bval0 = view.load %bview0[%e, %brow] : view<32x[%n]xf32> -> f32
+        %tb0 = scalar.addf %t0, %bval0 : f32
+        %value = scalar.addf %tb0, %zero_f : f32
+        %out_row = index.add %row_base, %rr : index
+        func.call @llm.experts.store_row(%y, %tokens, %n, %a, %out_row, %value, %c0_i32) : (buffer, index, index, index, index, f32, i32)
+        scf.if %paired {
+          %peer_sum = scf.for %wave0 = [%c0 to %cW step %c1](%acc = %zero_f : f32) -> (f32) {
+            %w = index.assume %wave0 [range(%wave0, 0, 2)] : index
+            %partial = view.load %peer_parts[0, %w, %rr] : view<1x3x8xf32> -> f32
+            %sum = scalar.addf %acc, %partial : f32
+            scf.yield %sum : f32
+          }
+          %value0 = scalar.addf %peer_sum, %bval0 : f32
+          %value = scalar.addf %value0, %zero_f : f32
+          func.call @llm.experts.store_row(%y, %tokens, %n, %second, %out_row, %value, %c0_i32) : (buffer, index, index, index, index, f32, i32)
+        }
       }
-      %out_row_b = index.add %row_base, %rr : index
-      %brow = index.assume %out_row_b [range(%out_row_b, 0, 2879), lt(%out_row_b, %n)] : index
-      %bview0 = buffer.view %bd[%zero] : buffer -> view<32x[%n]xf32>
-      %bval0 = view.load %bview0[%e, %brow] : view<32x[%n]xf32> -> f32
-      %tb0 = scalar.addf %t0, %bval0 : f32
-      %value = scalar.addf %tb0, %zero_f : f32
-      %out_row = index.add %row_base, %rr : index
-      func.call @llm.experts.store_row(%y, %tokens, %n, %a, %out_row, %value, %c0_i32) : (buffer, index, index, index, index, f32, i32)
     }
   } else {
     %base = index.mul %group_id, %rows_per : index
@@ -286,7 +368,47 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.mxfp4_down(%n: index
   %row_groups = index.div %n, %rows_per : index
   kernel.launch.config workgroups(%tokens, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
 } launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %bd: buffer, %y: buffer) {
-  func.call @llm.experts.mxfp4_down.body(%n_arg, %tokens_arg, %count, %ids, %x, %w, %bd, %y) : (index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  %reuse = scalar.constant false : i1
+  func.call @llm.experts.mxfp4_down.body(%n_arg, %tokens_arg, %count, %ids, %x, %w, %bd, %y, %ids, %reuse) : (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
+  kernel.return
+}
+
+// The shared paired schedule amortizes its register cost only when every
+// live assignment shares its expert's weight loads with a partner.
+func.def readonly inline @llm.experts.mxfp4_reuse_cohort(%C: index, %active: i32, %stats: view<1xi32>) -> (i1) {
+  %valid = func.call pure @llm.experts.mxfp4_pairable(%C, %active) : (index, i32) -> (i1)
+  %repeated = scf.if %valid -> (i1) {
+    %pairs = view.load %stats[0] : view<1xi32> -> i32
+    %two = scalar.constant 2 : i32
+    %required = scalar.muli %active, %two : i32
+    %eligible = scalar.cmpi eq, %pairs, %required : i32
+    scf.yield %eligible : i1
+  } else {
+    scf.yield %valid : i1
+  }
+  func.return %repeated : i1
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.experts.mxfp4_down_cohort(%C: index, %n: index, %tokens: index) {
+  %one = index.constant 1 : index
+  %lanes = index.constant 96 : index
+  %rows_per = index.constant 8 : index
+  %row_groups = index.div %n, %rows_per : index
+  kernel.launch.config workgroups(%tokens, %row_groups, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%C_arg: index, %n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %bd: buffer, %y: buffer, %peers: buffer, %stats: buffer) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %control = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %stat_view = buffer.view %stats[%origin] : buffer -> view<1xi32>
+  %active = view.load %control[%zero] : view<3xi32> -> i32
+  %reuse = func.call readonly @llm.experts.mxfp4_reuse_cohort(%C_arg, %active, %stat_view) : (index, i32, view<1xi32>) -> (i1)
+  scf.if %reuse {
+    %paired = scalar.constant true : i1
+    func.call @llm.experts.mxfp4_down.body(%n_arg, %tokens_arg, %count, %ids, %x, %w, %bd, %y, %peers, %paired) : (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
+  } else {
+    %spread = scalar.constant false : i1
+    func.call @llm.experts.mxfp4_down.body(%n_arg, %tokens_arg, %count, %ids, %x, %w, %bd, %y, %peers, %spread) : (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
+  }
   kernel.return
 }
 
@@ -303,6 +425,7 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.mxfp4_down_small(%n:
   %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
   kernel.launch.config workgroups(%bounded_x, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
 } launch(%n_arg: index, %tokens_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %bd: buffer, %y: buffer) {
-  func.call @llm.experts.mxfp4_down.body(%n_arg, %tokens_arg, %count, %ids, %x, %w, %bd, %y) : (index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  %reuse = scalar.constant false : i1
+  func.call @llm.experts.mxfp4_down.body(%n_arg, %tokens_arg, %count, %ids, %x, %w, %bd, %y, %ids, %reuse) : (index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
   kernel.return
 }
