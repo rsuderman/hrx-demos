@@ -7,12 +7,29 @@ template.decl @llm.ffn.direct_routed_residual(%rows: index, %D: index, %F: index
 
 template.decl @llm.ffn.rms_routed(%rows: index, %hidden: index, %F: index, %X: index, %T: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %router: view<[%X]x[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>)
 
-template.def<@llm.ffn.rms_routed> @llm_ffn_rms_routed(%rows: index, %hidden: index, %F: index, %X: index, %T: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %router: view<[%X]x[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>) where [range(%rows, 1, 512)] {
+template.decl @llm.ffn.routed_norm_input(%rows: index, %hidden: index, %epsilon: f32, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>) -> (buffer)
+
+template.def<@llm.ffn.routed_norm_input> @llm_ffn_routed_norm_input(%rows: index, %hidden: index, %epsilon: f32, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>) -> (buffer) {
   %word = index.constant 4 : offset
   %elements = index.mul %rows, %hidden : index
   %bytes = index.scale %elements, %word : index, offset -> offset
   %normalized = buffer.alloca<global> align(256) %bytes : buffer
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normalized) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  template.return %normalized : buffer
+}
+
+template.def<@llm.ffn.rms_routed> @llm_ffn_rms_routed(%rows: index, %hidden: index, %F: index, %X: index, %T: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %router: view<[%X]x[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>) where [range(%rows, 1, 512)] {
+  %normalized = template.apply<@llm.ffn.routed_norm_input>(%rows, %hidden, %epsilon, %residual, %count, %gamma) : (index, index, f32, buffer, buffer, view<[%hidden]xf32>) -> (buffer)
   template.apply<@llm.ffn.direct_routed_residual>(%rows, %hidden, %F, %X, %T, %gt, %ut, %dt, %gb, %ub, %db, %count, %normalized, %router, %gate, %up, %down, %residual) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%X]x[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+  template.return
+}
+
+template.decl @llm.ffn.direct_routed_residual_next_norm(%rows: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %router: view<[%X]x[%D]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>, %output: buffer, %epsilon: f32, %next_gamma: view<[%D]xf32>, %next_normalized: buffer)
+
+template.decl @llm.ffn.rms_routed_next_norm(%rows: index, %hidden: index, %F: index, %X: index, %T: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %router: view<[%X]x[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %next_gamma: view<[%hidden]xf32>, %next_normalized: buffer)
+
+template.def<@llm.ffn.rms_routed_next_norm> @llm_ffn_rms_routed_next_norm(%rows: index, %hidden: index, %F: index, %X: index, %T: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %router: view<[%X]x[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %next_gamma: view<[%hidden]xf32>, %next_normalized: buffer) where [range(%rows, 1, 512), eq(%hidden, 2048)] {
+  %normalized = template.apply<@llm.ffn.routed_norm_input>(%rows, %hidden, %epsilon, %residual, %count, %gamma) : (index, index, f32, buffer, buffer, view<[%hidden]xf32>) -> (buffer)
+  template.apply<@llm.ffn.direct_routed_residual_next_norm>(%rows, %hidden, %F, %X, %T, %gt, %ut, %dt, %gb, %ub, %db, %count, %normalized, %router, %gate, %up, %down, %residual, %epsilon, %next_gamma, %next_normalized) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%X]x[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer, f32, view<[%hidden]xf32>, buffer)
   template.return
 }

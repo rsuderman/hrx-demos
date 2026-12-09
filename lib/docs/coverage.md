@@ -919,6 +919,8 @@ context support. The shared head consumes the generated physical output
 tag and existing policy selector: Q6_K retains compatible policy0 and Q8_0 uses
 canonical policy1.
 
+For singleton routed width-2048 blocks, [the ordered residual epilogue](../kernels/routing/weighted_top8.loom) publishes the next attention RMS row. The decoder carries that row between layers and retains the plain residual epilogue at the final layer.
+
 Mellum2.1 uses the shared [architecture specification](../../tools/model/architecture_spec.cc),
 [reader](../../tools/model/architecture_spec.cc), [mapper](../loomify/architectures/ordinary_decoder.cc) and maintained
 [layer sequence](../programs/decoder/layer.loom) and ordinary model loop,

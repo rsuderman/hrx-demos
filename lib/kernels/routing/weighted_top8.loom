@@ -111,3 +111,91 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.weighted_topk_residu
   func.call @llm.routing.weighted_topk_body(%tokens_arg, %width_arg, %top_arg, %count, %ys, %wts, %residual, %seeded, %post_add, %residual) : (index, index, index, buffer, buffer, buffer, buffer, i1, i1, buffer)
   kernel.return
 }
+
+// One workgroup owns the complete residual row so the next RMS reads the
+// reduction results directly. The seed can alias the residual output.
+template.decl @ggml.quantize_q8_1_x4.cohort_values_policy(%slot_count0: index, %slot0: index, %native_estimate: i1, %mmq_estimate: i1, %publish_output: i1, %participates: i1, %group_count0: index, %group0: index, %lane0: index, %input_values: vector<4xf32>, %output: buffer)
+
+kernel.def target(@llm.platform.target.wave32) @llm.routing.weighted_next_norm(%rows: index, %top: index, %publish_packet: i1) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows_arg: index, %top_arg: index, %publish_packet: i1, %epsilon: f32, %count: buffer, %products: buffer, %weights: buffer, %seed: buffer, %residual: buffer, %gamma: buffer, %normalized: buffer, %packet: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 512)] : index
+  %top = index.assume %top_arg [range(%top_arg, 4, 8), multiple_of(%top_arg, 2)] : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %tid0 = kernel.workitem.id<x> : index
+  %tid = index.assume %tid0 [range(%tid0, 0, 255)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %eight = index.constant 8 : index
+  %origin = index.constant 0 : offset
+  %channel = index.mul %tid, %eight : index
+  %ch = index.assume %channel [range(%channel, 0, 2040)] : index
+  %zero_vector = vector.splatf 0.0 : vector<8xf32>
+  %valid = func.call @llm.experts.active(%rows, %one, %row, %count) : (index, index, index, buffer) -> (i1)
+  %next = scf.if %valid -> (vector<8xf32>) {
+    %expert = buffer.view %products[%origin] : buffer -> view<[%rows]x[%top]x2048xf32>
+    %routing = buffer.view %weights[%origin] : buffer -> view<[%rows]x[%top]xf32>
+    %combined = scf.for %slot0 = [%zero to %top step %one](%acc = %zero_vector : vector<8xf32>) -> (vector<8xf32>) unroll {
+      %slot = index.assume %slot0 [lt(%slot0, %top)] : index
+      %x = vector.load %expert[%row, %slot, %ch] : view<[%rows]x[%top]x2048xf32> -> vector<8xf32>
+      %w = view.load %routing[%row, %slot] : view<[%rows]x[%top]xf32> -> f32
+      %wides = vector.splat %w : vector<8xf32>
+      %sum = vector.fmaf %wides, %x, %acc : vector<8xf32>
+      scf.yield %sum : vector<8xf32>
+    }
+    %input = buffer.view %seed[%origin] : buffer -> view<[%rows]x2048xf32>
+    %old = vector.load %input[%row, %ch] : view<[%rows]x2048xf32> -> vector<8xf32>
+    %updated = vector.addf<nnan|ninf|nsz> %old, %combined : vector<8xf32>
+    %out = buffer.view %residual[%origin] : buffer -> view<[%rows]x2048xf32>
+    vector.store %updated, %out[%row, %ch] : vector<8xf32>, view<[%rows]x2048xf32>
+    %zero_f = scalar.constant 0.0 : f32
+    %divisor = scalar.constant 2048.0 : f32
+    %square = vector.mulf<reassoc|nnan|ninf|nsz> %updated, %updated : vector<8xf32>
+    %partial = vector.reduce<addf, reassoc|nnan|ninf|nsz> %square, %zero_f : vector<8xf32>, f32
+    %sum = kernel.workgroup.reduce<addf> %partial : f32
+    %mean = scalar.divf<nnan|ninf|nsz|arcp> %sum, %divisor : f32
+    %biased = scalar.addf<nnan|ninf|nsz> %mean, %epsilon : f32
+    %scale = scalar.rsqrtf<nnan|ninf|nsz|afn> %biased : f32
+    %wide_scale = vector.splat %scale : vector<8xf32>
+    %normalized_values = vector.mulf<nnan|ninf|nsz> %updated, %wide_scale : vector<8xf32>
+    %gamma_view = buffer.view %gamma[%origin] : buffer -> view<2048xf32>
+    %learned = vector.load %gamma_view[%ch] : view<2048xf32> -> vector<8xf32>
+    %weighted = vector.mulf<nnan|ninf|nsz> %normalized_values, %learned : vector<8xf32>
+    scf.yield %weighted : vector<8xf32>
+  } else {
+    scf.yield %zero_vector : vector<8xf32>
+  }
+  %out = buffer.view %normalized[%origin] : buffer -> view<[%rows]x2048xf32>
+  vector.store %next, %out[%row, %ch] : vector<8xf32>, view<[%rows]x2048xf32>
+
+  scf.if %publish_packet {
+    %row_bytes = index.constant 8192 : offset
+    %local_row = buffer.alloca<workgroup> align(16) %row_bytes : buffer
+    %local = buffer.view %local_row[%origin] : buffer -> view<2048xf32>
+    vector.store %next, %local[%ch] : vector<8xf32>, view<2048xf32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %four = index.constant 4 : index
+    %groups_per_row = index.constant 16 : index
+    %wave_width = index.constant 32 : index
+    %group_width = index.constant 128 : index
+    %wave = index.div %tid, %wave_width : index
+    %lane = index.rem %tid, %wave_width : index
+    %groups = index.mul %rows, %groups_per_row : index
+    %packed = scalar.constant true : i1
+    %canonical = scalar.constant false : i1
+    scf.for %base = [%zero to %groups_per_row step %eight] {
+      %local_group = index.add %base, %wave : index
+      %group = index.madd %row, %groups_per_row, %local_group : index
+      %word = index.madd %lane, %four, %zero : index
+      %channel0 = index.madd %local_group, %group_width, %word : index
+      %channel4 = index.assume %channel0 [range(%channel0, 0, 2044)] : index
+      %values = vector.load %local[%channel4] : view<2048xf32> -> vector<4xf32>
+      template.apply<@ggml.quantize_q8_1_x4.cohort_values_policy>(%eight, %wave, %canonical, %canonical, %packed, %packed, %groups, %group, %lane, %values, %packet) : (index, index, i1, i1, i1, i1, index, index, index, vector<4xf32>, buffer)
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    }
+  }
+  kernel.return
+}

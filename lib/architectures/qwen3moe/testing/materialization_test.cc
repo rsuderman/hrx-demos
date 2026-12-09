@@ -186,6 +186,9 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
                   rows != 1);
         EXPECT_EQ(text.find("kernel.launch @llm.routing.weighted_topk["),
                   std::string::npos);
+        EXPECT_EQ(text.find("kernel.launch @llm.routing.weighted_next_norm[") !=
+                      std::string::npos,
+                  rows == 1);
         EXPECT_TRUE(HasIndexedDownCodec(text, 12));
         if (!q8)
           EXPECT_TRUE(HasIndexedDownCodec(text, 14));
