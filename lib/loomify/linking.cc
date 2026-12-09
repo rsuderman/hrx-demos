@@ -197,7 +197,7 @@ bool HasGeneratedPrefillRoots(loomc_module_t *provider, const char *prefill,
 bool LinkNumericalProducts(
     loomc_context_t *context, loomc_workspace_t *workspace,
     const std::string &library_root, const std::string &configuration,
-    const ArchitectureFiles &architecture, const PlatformFiles &platform,
+    const ArchitectureFiles &architecture, const PlatformProfile &platform,
     loomc_module_t **out, std::string *error, bool retain_source_identity,
     bool *resources_unavailable, bool *internal_error,
     const hrx::loom::LateConfiguration &late, uint64_t prefill_capacity) {
@@ -210,7 +210,7 @@ bool LinkNumericalProducts(
 bool LinkNumericalProducts(
     loomc_context_t *context, loomc_workspace_t *workspace,
     const std::string &library_root, const std::string &configuration,
-    const ArchitectureFiles &architecture, const PlatformFiles &platform,
+    const ArchitectureFiles &architecture, const PlatformProfile &platform,
     loomc_module_t **out, std::string *error, bool retain_source_identity,
     bool *resources_unavailable, bool *internal_error,
     const hrx::loom::LateConfiguration &late, uint64_t prefill_capacity,
@@ -242,7 +242,7 @@ bool LinkNumericalProducts(
   }
   const auto products =
       schedule ? available
-               : SelectArchitectureProducts(architecture.family, available);
+               : SelectArchitectureProducts(architecture.family, platform);
   for (const auto *product : products)
     append(product);
   // Native LINK owns actual symbols/types/predicates. Selection metadata is not
@@ -257,9 +257,10 @@ bool LinkNumericalProducts(
       if (bucket.rows >= prefill_capacity)
         aliases.push_back(bucket);
   }
-  const bool exact_gfx1151 =
-      std::string_view(platform.selector) == "amdgpu:gfx1151";
-  if (aliases.empty() && !exact_gfx1151)
+  const auto keys =
+      schedule ? schedule->early_bindings
+               : SelectEarlyScheduleBindings({platform, prefill_capacity});
+  if (aliases.empty() && keys.empty())
     return LinkConfiguredProducts(context, workspace, configuration, paths,
                                   roots, true, out, error,
                                   resources_unavailable, internal_error, late);
@@ -270,11 +271,8 @@ bool LinkNumericalProducts(
                                   internal_error))
     return false;
   Module provider(raw_provider, loomc_module_release);
-  if (exact_gfx1151) {
+  if (!keys.empty()) {
     // Apply the model-wide schedule before native LINK consumes the defaults.
-    const auto keys = schedule ? schedule->early_bindings
-                               : SelectEarlyScheduleBindings(
-                                     {platform.selector, prefill_capacity});
     std::vector<loomc_config_binding_t> bindings;
     bindings.reserve(keys.size());
     for (const auto *key : keys) {

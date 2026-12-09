@@ -146,13 +146,15 @@ void RunRealModuleLifecycle(const char *asset_environment,
     std::filesystem::create_directories((directory / path).parent_path());
     std::filesystem::copy_file(root / path, directory / path);
   };
-  for (const char *product :
-       {"lib/platforms/amdgpu/gfx11/targets.loombc",
-        "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
-        "lib/platforms/amdgpu/gfx11/projection/implementation.loombc",
-        "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
-        "lib/platforms/amdgpu/gfx11/attention_h512_implementation.loombc",
-        "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc"}) {
+  for (
+      const char *product :
+      {"lib/platforms/amdgpu/gfx11/targets.loombc",
+       "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
+       "lib/platforms/amdgpu/gfx11/projection/implementation.loombc",
+       "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
+       "lib/platforms/amdgpu/gfx11/attention_h256_flash2_implementation.loombc",
+       "lib/platforms/amdgpu/gfx11/attention_h512_implementation.loombc",
+       "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc"}) {
     copy_product(product);
   }
   if (architecture == "gemma3")

@@ -15,8 +15,10 @@ struct ModelDescriptor;
 
 namespace hrx::loomify_gguf {
 
+struct PlatformProfile;
+
 struct ScheduleFacts {
-  std::string_view platform;
+  const PlatformProfile &platform;
   uint64_t prefill_capacity = 0;
 };
 
@@ -34,11 +36,10 @@ struct SchedulePlan {
 // Some platform products supply operations used by particular model families.
 std::vector<const char *>
 SelectArchitectureProducts(std::string_view family,
-                           const std::vector<const char *> &stock_products);
+                           const PlatformProfile &platform);
 
 SchedulePlan PlanSchedules(const model::ModelDescriptor &model,
                            ScheduleFacts facts, uint64_t context_capacity,
-                           const std::vector<const char *> &stock_products,
                            bool selective_platform_products,
                            const std::vector<uint64_t> &prefill_buckets = {});
 

@@ -279,8 +279,7 @@ TEST(Lfm2Actual, BothCheckpointsNumericalOnlySourceAndBytecode) {
   ASSERT_NE(platform, nullptr);
   std::vector<const char *> numerical_sources{
       "lib/architectures/lfm2/implementation.loombc", platform->targets};
-  const auto platform_products =
-      SelectArchitectureProducts("lfm2", platform->products);
+  const auto platform_products = SelectArchitectureProducts("lfm2", *platform);
   numerical_sources.insert(numerical_sources.end(), platform_products.begin(),
                            platform_products.end());
   for (const auto *relative : numerical_sources) {

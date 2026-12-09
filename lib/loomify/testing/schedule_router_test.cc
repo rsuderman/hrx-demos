@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/schedule_router.h"
 
+#include "lib/loomify/platforms.h"
 #include "lib/serving/library_resources.h"
 #include "tools/model/model_descriptor.h"
 #include "gtest/gtest.h"
@@ -12,6 +13,13 @@ namespace {
 std::vector<std::string_view> Keys(ScheduleFacts facts) {
   auto keys = SelectEarlyScheduleBindings(facts);
   return {keys.begin(), keys.end()};
+}
+
+PlatformProfile OptionalProductsProfile(std::string_view selector) {
+  const auto *registered = SelectPlatform(selector);
+  auto profile = registered ? *registered : PlatformProfile{};
+  profile.products.clear();
+  return profile;
 }
 
 TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
@@ -39,10 +47,11 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
     if (!binding.empty())
       expected.push_back(binding);
     expected.push_back("llm.platform.attention.llama_short_split");
-    EXPECT_EQ(Keys({"amdgpu:gfx1151", capacity}), expected);
-    EXPECT_TRUE(Keys({"amdgpu:gfx11-generic", capacity}).empty());
+    EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx1151"), capacity}), expected);
+    EXPECT_TRUE(
+        Keys({*SelectPlatform("amdgpu:gfx11-generic"), capacity}).empty());
   }
-  EXPECT_EQ(Keys({"amdgpu:gfx1151", 512}),
+  EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx1151"), 512}),
             (std::vector<std::string_view>{
                 shared[0],
                 shared[1],
@@ -70,7 +79,9 @@ TEST(ScheduleRouter, AddsH256Flash2ForGlobalGqa4And8Prefill) {
   layer.query_heads = 16;
   const auto products = [&](std::string_view platform, uint64_t rows,
                             uint64_t context) {
-    return PlanSchedules(model, {platform, rows}, context, {}, true).products;
+    return PlanSchedules(model, {OptionalProductsProfile(platform), rows},
+                         context, true)
+        .products;
   };
   const std::vector<const char *> expected{
       resources::kGfx11AttentionH256Flash2};
@@ -103,7 +114,9 @@ TEST(ScheduleRouter, AddsChunkedGdnForQualifiedPrefillGeometry) {
   auto &layer = model.layers.emplace_back();
   layer.kind = model::LayerKind::kGatedDeltaNet;
   const auto products = [&](std::string_view platform, uint64_t rows) {
-    return PlanSchedules(model, {platform, rows}, 512, {}, true).products;
+    return PlanSchedules(model, {OptionalProductsProfile(platform), rows}, 512,
+                         true)
+        .products;
   };
   const std::vector<const char *> expected{resources::kGfx11ChunkedGdn};
   EXPECT_EQ(products("amdgpu:gfx11-generic", 128), expected);
@@ -121,7 +134,7 @@ TEST(ScheduleRouter, AddsChunkedGdnForQualifiedPrefillGeometry) {
 TEST(ScheduleRouter, EachBindingKeyHasOneWinner) {
   for (uint64_t rows : {0, 4, 8, 32, 128, 512}) {
     SCOPED_TRACE(rows);
-    const auto keys = Keys({"amdgpu:gfx1151", rows});
+    const auto keys = Keys({*SelectPlatform("amdgpu:gfx1151"), rows});
     EXPECT_EQ(std::set<std::string_view>(keys.begin(), keys.end()).size(),
               keys.size());
   }
@@ -147,7 +160,8 @@ TEST(ScheduleRouter, AddsIndexedExpertsOnlyForMatchingOrderedOperands) {
                      weight("expert_down", 14, ffn, hidden, experts)};
   };
   const auto products = [&](std::string_view platform) {
-    return PlanSchedules(model, {platform, 512}, 4096, {}, true, {64, 512})
+    return PlanSchedules(model, {OptionalProductsProfile(platform), 512}, 4096,
+                         true, {64, 512})
         .products;
   };
   const std::vector<const char *> expected{resources::kGfx11IndexedExpertsR8};
@@ -213,9 +227,10 @@ TEST(ScheduleRouter, DistinguishesLayerTuplesAndKeepsUnknownProducts) {
   layer.tensors[3].tensor.storage_type = 14;
   layer.tensors[4].tensor.storage_type = 12;
   model.layers.push_back(layer);
-  ScheduleFacts facts{"amdgpu:gfx1151", 512};
-  const auto plan =
-      PlanSchedules(model, facts, 4096, products, true, {128, 512});
+  auto platform = *SelectPlatform("amdgpu:gfx1151");
+  platform.products = products;
+  ScheduleFacts facts{platform, 512};
+  const auto plan = PlanSchedules(model, facts, 4096, true, {128, 512});
   EXPECT_EQ(plan.products, (std::vector<const char *>{
                                resources::kGfx11AttentionDecode,
                                resources::kGfx11AttentionH128Gqa2,
@@ -237,62 +252,94 @@ TEST(ScheduleRouter, DistinguishesLayerTuplesAndKeepsUnknownProducts) {
                            "ffn_up=12x4096x8192:ffn_down=14x8192x4096"),
       std::vector<uint32_t>{1});
   facts.prefill_capacity = 128;
-  EXPECT_EQ(
-      PlanSchedules(model, facts, 4096, products, true, {512}).route_layers,
-      PlanSchedules(model, facts, 4096, products, true).route_layers);
+  EXPECT_EQ(PlanSchedules(model, facts, 4096, true, {512}).route_layers,
+            PlanSchedules(model, facts, 4096, true).route_layers);
   facts.prefill_capacity = 512;
-  EXPECT_EQ(PlanSchedules(model, facts, 4096, products, false).products,
-            products);
+  EXPECT_EQ(PlanSchedules(model, facts, 4096, false).products, products);
   model.layers.back().value_head_width = 256;
-  EXPECT_EQ(PlanSchedules(model, facts, 4096, products, true).products,
-            products);
+  EXPECT_EQ(PlanSchedules(model, facts, 4096, true).products, products);
 
   for (auto &attention : model.layers)
     attention.key_head_width = attention.value_head_width = 64;
   for (auto family : {"lfm2", "qwen2", "qwen3"}) {
     model.family = family;
-    EXPECT_EQ(PlanSchedules(model, facts, 4096, products, true).products,
-              plan.products);
+    EXPECT_EQ(PlanSchedules(model, facts, 4096, true).products, plan.products);
   }
   model.family = "gemma4";
   model.layers[0].key_head_width = model.layers[0].value_head_width = 256;
   model.layers[1].key_head_width = model.layers[1].value_head_width = 512;
   EXPECT_EQ(
-      PlanSchedules(model, facts, 4096, products, true).products,
+      PlanSchedules(model, facts, 4096, true).products,
       (std::vector<const char *>{resources::kGfx11AttentionDecode,
                                  resources::kGfx11AttentionH512Schedule}));
   model.layers[0].key_head_width = model.layers[0].value_head_width = 128;
-  EXPECT_EQ(PlanSchedules(model, facts, 4096, products, true).products,
+  EXPECT_EQ(PlanSchedules(model, facts, 4096, true).products,
             (std::vector<const char *>{resources::kGfx11AttentionDecode,
                                        resources::kGfx11AttentionH512Schedule,
                                        resources::kGfx11AttentionH128Gqa2}));
 }
 TEST(ScheduleRouterTest, SelectsProductsForTheirConsumerArchitectures) {
-  const std::vector<const char *> stock = {resources::kGfx11AttentionDecode,
-                                           resources::kGfx11AttentionPaged16,
-                                           resources::kGfx11Inkling2};
+  auto platform = *SelectPlatform("amdgpu:gfx1151");
+  platform.products = {resources::kGfx11AttentionDecode,
+                       resources::kGfx11AttentionPaged16,
+                       resources::kGfx11Inkling2};
   model::ModelDescriptor model;
   for (bool selective : {false, true}) {
     for (const char *family : {"gemma3", "gemma4", "flint", "spark2_5"}) {
       model.family = family;
-      EXPECT_EQ(
-          PlanSchedules(model, {"amdgpu:gfx1151", 512}, 4096, stock, selective)
-              .products,
-          (std::vector<const char *>{resources::kGfx11AttentionDecode,
-                                     resources::kGfx11AttentionPaged16}));
+      EXPECT_EQ(PlanSchedules(model, {platform, 512}, 4096, selective).products,
+                (std::vector<const char *>{resources::kGfx11AttentionDecode,
+                                           resources::kGfx11AttentionPaged16}));
     }
     model.family = "inkling2_loop";
-    EXPECT_EQ(PlanSchedules(model, {"amdgpu:gfx11-generic", 512}, 4096, stock,
-                            selective)
-                  .products,
+    EXPECT_EQ(PlanSchedules(model, {platform, 512}, 4096, selective).products,
               (std::vector<const char *>{resources::kGfx11AttentionDecode,
                                          resources::kGfx11Inkling2}));
     model.family = "llama";
-    EXPECT_EQ(
-        PlanSchedules(model, {"amdgpu:gfx1151", 512}, 4096, stock, selective)
-            .products,
-        (std::vector<const char *>{resources::kGfx11AttentionDecode}));
+    EXPECT_EQ(PlanSchedules(model, {platform, 512}, 4096, selective).products,
+              (std::vector<const char *>{resources::kGfx11AttentionDecode}));
   }
+}
+
+TEST(ScheduleRouter, InheritsSchedulesFromSyntheticGpuCapabilities) {
+  constexpr const char *narrow = "test-gpu/narrow.loombc";
+  constexpr const char *wide = "test-gpu/wide.loombc";
+  constexpr const char *flash = "test-gpu/flash2.loombc";
+  constexpr const char *binding = "test-gpu.prefill";
+  PlatformProfile synthetic{
+      "test-gpu:second",
+      "test-gpu",
+      "test-gpu/targets.loombc",
+      {narrow, wide},
+      {.attention_narrow = narrow,
+       .attention_wide = wide,
+       .attention_h256_flash2 = flash,
+       .early_bindings = {{binding, 128}}},
+  };
+  EXPECT_EQ(SelectPlatform(synthetic.selector), nullptr);
+
+  model::ModelDescriptor model;
+  auto &layer = model.layers.emplace_back();
+  layer.kind = model::LayerKind::kAttention;
+  layer.key_head_width = layer.value_head_width = 256;
+  layer.kv_heads = 2;
+  layer.query_heads = 16;
+
+  const auto enabled = PlanSchedules(model, {synthetic, 128}, 4096, true);
+  EXPECT_EQ(enabled.products, (std::vector<const char *>{wide, flash}));
+  EXPECT_EQ(enabled.early_bindings, std::vector<const char *>{binding});
+  EXPECT_TRUE(PlanSchedules(model, {synthetic, 512}, 4096, true)
+                  .early_bindings.empty());
+
+  synthetic.capabilities.attention_h256_flash2 = nullptr;
+  synthetic.capabilities.early_bindings.clear();
+  const auto disabled = PlanSchedules(model, {synthetic, 128}, 4096, true);
+  EXPECT_EQ(disabled.products, std::vector<const char *>{wide});
+  EXPECT_TRUE(disabled.early_bindings.empty());
+}
+
+TEST(ScheduleRouter, MaintainedPlatformDiagnosticUsesRegistryOrder) {
+  EXPECT_EQ(MaintainedPlatforms(), "amdgpu:gfx11-generic, amdgpu:gfx1151");
 }
 } // namespace
 } // namespace hrx::loomify_gguf

@@ -190,8 +190,7 @@ bool GgufModelBuilder::ConfigureNumericalImpl(
   const auto *platform = SelectPlatform(options.platform);
   if (!platform)
     return Fail(error, "unsupported generation platform: " + options.platform +
-                           "; maintained platforms: amdgpu:gfx11-generic, "
-                           "amdgpu:gfx1151");
+                           "; maintained platforms: " + MaintainedPlatforms());
   const auto &m = descriptor();
   const auto *architecture = SelectArchitecture(m.family);
   if (!architecture)
@@ -232,10 +231,9 @@ bool GgufModelBuilder::ConfigureNumericalImpl(
   std::vector<uint64_t> prefill_buckets;
   for (const auto &bucket : architecture->clamped_prefill_buckets)
     prefill_buckets.push_back(bucket.rows);
-  prepared->schedule =
-      PlanSchedules(m, {platform->selector, options.prefill_capacity},
-                    options.context_capacity, platform->products,
-                    options.selective_platform_products, prefill_buckets);
+  prepared->schedule = PlanSchedules(
+      m, {*platform, options.prefill_capacity}, options.context_capacity,
+      options.selective_platform_products, prefill_buckets);
   auto configured = std::unique_ptr<GgufConfiguration>(
       new GgufConfiguration(std::move(prepared)));
   *out = std::move(configured);

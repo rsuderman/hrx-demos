@@ -50,7 +50,7 @@ struct GgufConfiguration::Impl {
   std::string source_alias;
   GgufBuildOptions options;
   const ArchitectureFiles *architecture = nullptr;
-  const PlatformFiles *platform = nullptr;
+  const PlatformProfile *platform = nullptr;
   SchedulePlan schedule;
   std::shared_ptr<PackageConfiguration> package;
 };

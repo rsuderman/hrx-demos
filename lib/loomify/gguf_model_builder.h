@@ -15,7 +15,7 @@ struct GgufBuildOptions {
   uint64_t prefill_capacity = 128;
   uint64_t context_capacity = 512;
   // Maintained generation recipe. The default is portable among supported
-  // gfx11 devices. Exact gfx1151 kernels require a compatible live device.
+  // gfx11 devices. Tuned kernels require a compatible live device.
   std::string platform = "amdgpu:gfx11-generic";
   // Disable for custom provider fixtures that need the full platform list.
   bool selective_platform_products = true;

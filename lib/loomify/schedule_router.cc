@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/schedule_router.h"
 
-#include "lib/serving/library_resources.h"
+#include "lib/loomify/platforms.h"
 #include "tools/model/model_descriptor.h"
 #include <algorithm>
 #include <array>
@@ -10,48 +10,24 @@
 namespace hrx::loomify_gguf {
 namespace {
 
-struct EarlyBindingRule {
-  const char *key;
-  uint64_t capacity = 0;
-};
-
-constexpr EarlyBindingRule kGfx1151Bindings[] = {
-    {"llm.platform.normalization.flat_scaled_f16_prefill"},
-    {"llm.platform.projection.cooperative_raw_singleton"},
-    {"llm.platform.projection.decode_rows_enabled"},
-    {"llm.platform.projection.checked_gated_prefill", 512},
-    {"llm.platform.projection.donor_q4_prefill_shapes", 512},
-    {"llm.platform.projection.m256", 512},
-    {"llm.platform.attention.paged16.enabled"},
-    {"llm.platform.projection.singleton_qkv"},
-    // Gemma4 owns the PLE callers and checks their row, layout and codec
-    // policy.
-    {"llm.platform.projection.gemma4_singleton_gemv"},
-    {"llm.platform.projection.raw_bulk_prefill"},
-    // The projection consumers check the operand geometry and execution policy.
-    {"llm.platform.projection.split_q8_t4", 4},
-    {"llm.platform.projection.split_q8_t8", 8},
-    {"llm.platform.projection.q4_0_attention_residual", 128},
-    {"llm.platform.attention.direct_flash2", 512},
-    // These Llama attention callers check head geometry and cache layout.
-    {"llm.platform.attention.llama_short_split"},
-    {"llm.platform.attention.llama_direct_value_cache", 512},
-    {"llm.platform.attention.llama_fused_rope", 512},
-};
-
 // The shared wide product provides H256 and H512 decode. The separate H256
 // product supplies the non-Gemma WMMA prefill schedule.
+bool MatchesProduct(std::string_view path, const char *product) {
+  return product && path == product;
+}
+
 struct AttentionProducts {
   bool narrow = false;
   bool wide = false;
   bool wmma_h256 = false;
 
-  bool Includes(std::string_view product) const {
-    if (product == resources::kGfx11AttentionH128Gqa2)
+  bool Includes(std::string_view product,
+                const PlatformCapabilities &capabilities) const {
+    if (MatchesProduct(product, capabilities.attention_narrow))
       return narrow;
-    if (product == resources::kGfx11AttentionH512Schedule)
+    if (MatchesProduct(product, capabilities.attention_wide))
       return wide;
-    if (product == resources::kGfx11AttentionH256Schedule)
+    if (MatchesProduct(product, capabilities.attention_h256_wmma))
       return wmma_h256;
     return true;
   }
@@ -78,11 +54,9 @@ AttentionProducts SelectAttentionProducts(const model::ModelDescriptor &model) {
   return selected;
 }
 
-bool HasH256Flash2(const model::ModelDescriptor &model, ScheduleFacts facts,
-                   uint64_t context_capacity) {
-  if ((facts.platform != "amdgpu:gfx11-generic" &&
-       facts.platform != "amdgpu:gfx1151") ||
-      facts.prefill_capacity < 128 || context_capacity > 32768)
+bool HasH256Flash2(const model::ModelDescriptor &model,
+                   uint64_t prefill_capacity, uint64_t context_capacity) {
+  if (prefill_capacity < 128 || context_capacity > 32768)
     return false;
   return std::any_of(
       model.layers.begin(), model.layers.end(), [&](const auto &layer) {
@@ -98,10 +72,9 @@ bool HasH256Flash2(const model::ModelDescriptor &model, ScheduleFacts facts,
       });
 }
 
-bool HasChunkedGdn(const model::ModelDescriptor &model, ScheduleFacts facts) {
-  if ((facts.platform != "amdgpu:gfx11-generic" &&
-       facts.platform != "amdgpu:gfx1151") ||
-      facts.prefill_capacity < 128 || !model.ssm)
+bool HasChunkedGdn(const model::ModelDescriptor &model,
+                   uint64_t prefill_capacity) {
+  if (prefill_capacity < 128 || !model.ssm)
     return false;
   const auto &ssm = *model.ssm;
   // The wave32 scan uses H128, with complete head groups and an ordinary
@@ -127,10 +100,8 @@ constexpr OperationRoles kProjectionRoles[] = {
     {"shared_ffn", {"shared_gate", "shared_up", "shared_down"}},
 };
 
-bool HasIndexedExpertsR8(const model::ModelDescriptor &model,
-                         std::string_view platform) {
-  if ((platform != "amdgpu:gfx11-generic" && platform != "amdgpu:gfx1151") ||
-      !model.routed_experts || model.routed_experts->experts_per_token != 8)
+bool HasIndexedExpertsR8(const model::ModelDescriptor &model) {
+  if (!model.routed_experts || model.routed_experts->experts_per_token != 8)
     return false;
   constexpr uint32_t q4_k = 12;
   constexpr uint32_t q6_k = 14;
@@ -188,9 +159,7 @@ std::string ProjectionSignature(const model::LayerDescriptor &layer,
 
 std::vector<const char *> SelectEarlyScheduleBindings(ScheduleFacts facts) {
   std::vector<const char *> bindings;
-  if (facts.platform != "amdgpu:gfx1151")
-    return bindings;
-  for (const auto &rule : kGfx1151Bindings) {
+  for (const auto &rule : facts.platform.capabilities.early_bindings) {
     if (rule.capacity == 0 || rule.capacity == facts.prefill_capacity)
       bindings.push_back(rule.key);
   }
@@ -199,15 +168,18 @@ std::vector<const char *> SelectEarlyScheduleBindings(ScheduleFacts facts) {
 
 std::vector<const char *>
 SelectArchitectureProducts(std::string_view family,
-                           const std::vector<const char *> &stock_products) {
+                           const PlatformProfile &platform) {
+  const auto &capabilities = platform.capabilities;
   std::vector<const char *> products;
-  products.reserve(stock_products.size());
-  for (const char *product : stock_products) {
+  products.reserve(platform.products.size());
+  for (const char *product : platform.products) {
     const std::string_view path = product ? product : "";
-    if (path == resources::kGfx11AttentionPaged16 && family != "gemma3" &&
-        family != "gemma4" && family != "flint" && family != "spark2_5")
+    if (MatchesProduct(path, capabilities.attention_paged16) &&
+        family != "gemma3" && family != "gemma4" && family != "flint" &&
+        family != "spark2_5")
       continue;
-    if (path == resources::kGfx11Inkling2 && family != "inkling2_loop")
+    if (MatchesProduct(path, capabilities.inkling2) &&
+        family != "inkling2_loop")
       continue;
     products.push_back(product);
   }
@@ -216,11 +188,11 @@ SelectArchitectureProducts(std::string_view family,
 
 SchedulePlan PlanSchedules(const model::ModelDescriptor &model,
                            ScheduleFacts facts, uint64_t context_capacity,
-                           const std::vector<const char *> &stock_products,
                            bool selective_platform_products,
                            const std::vector<uint64_t> &prefill_buckets) {
+  const auto &capabilities = facts.platform.capabilities;
   SchedulePlan plan{
-      .products = SelectArchitectureProducts(model.family, stock_products),
+      .products = SelectArchitectureProducts(model.family, facts.platform),
       .early_bindings = SelectEarlyScheduleBindings(facts),
       .route_layers = {},
   };
@@ -229,16 +201,18 @@ SchedulePlan PlanSchedules(const model::ModelDescriptor &model,
     plan.products.erase(
         std::remove_if(plan.products.begin(), plan.products.end(),
                        [&](const char *product) {
-                         return product && !selected.Includes(product);
+                         return product &&
+                                !selected.Includes(product, capabilities);
                        }),
         plan.products.end());
   }
-  if (HasIndexedExpertsR8(model, facts.platform))
-    plan.products.push_back(resources::kGfx11IndexedExpertsR8);
-  if (HasH256Flash2(model, facts, context_capacity))
-    plan.products.push_back(resources::kGfx11AttentionH256Flash2);
-  if (HasChunkedGdn(model, facts))
-    plan.products.push_back(resources::kGfx11ChunkedGdn);
+  if (capabilities.indexed_experts_r8 && HasIndexedExpertsR8(model))
+    plan.products.push_back(capabilities.indexed_experts_r8);
+  if (capabilities.attention_h256_flash2 &&
+      HasH256Flash2(model, facts.prefill_capacity, context_capacity))
+    plan.products.push_back(capabilities.attention_h256_flash2);
+  if (capabilities.chunked_gdn && HasChunkedGdn(model, facts.prefill_capacity))
+    plan.products.push_back(capabilities.chunked_gdn);
   const auto add = [&](std::string_view operation, uint32_t layer,
                        uint64_t rows, std::string_view phase) {
     std::string key(phase);

@@ -388,13 +388,22 @@ cc_test(
     ],
 )
 
+iree_cc_library(
+    name = "platforms",
+    srcs = ["platforms.cc"],
+    cxxopts = _CXXOPTS,
+    deps = [
+        ":architecture_types",
+        "//lib/serving:library_resources",
+    ],
+)
+
 # Numerical selection/linking has no package compiler or tokenizer dependency.
 iree_cc_library(
     name = "gguf_numerical_builder",
     srcs = [
         "gguf_model_builder.cc",
         "gguf_sources.cc",
-        "platforms.cc",
     ],
     hdrs = [
         "gguf_model_builder.h",
@@ -407,6 +416,7 @@ iree_cc_library(
         ":architecture_types",
         ":configuration",
         ":native_linking",
+        ":platforms",
         ":schedule_router",
         "//lib/serving:library_resources",
         "//tools/model:model_descriptor",
@@ -457,7 +467,7 @@ iree_cc_library(
     cxxopts = _CXXOPTS,
     visibility = ["//lib/loomify/testing:__pkg__"],
     deps = [
-        "//lib/serving:library_resources",
+        ":architecture_types",
         "//tools/model:model_descriptor",
     ],
 )
@@ -468,6 +478,8 @@ cc_test(
     srcs = ["//lib/loomify/testing:schedule_router_test.cc"],
     copts = _CXXOPTS,
     deps = [
+        ":architecture_types",
+        ":platforms",
         ":schedule_router",
         "//lib/serving:library_resources",
         "//tools/model:model_descriptor",

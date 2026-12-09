@@ -1157,8 +1157,7 @@ TEST_P(LinkedConfigTest, MellumPrefillPreservesActualWindowMapAndLatePool) {
   std::vector<std::string> products{
       Fragment("lib/architectures/mellum", "implementation"),
       Product(platform->targets)};
-  for (const auto *provider :
-       SelectArchitectureProducts("mellum", platform->products))
+  for (const auto *provider : SelectArchitectureProducts("mellum", *platform))
     products.push_back(Product(provider));
   loomc_module_t *raw = nullptr;
   ASSERT_TRUE(LinkConfiguredProducts(
@@ -1314,8 +1313,7 @@ TEST_P(LinkedConfigTest, GatedPrefillSupportsLfm3LatePoolGlobalAndLocalPolicy) {
   std::vector<std::string> products{
       Fragment("lib/architectures/lfm3", "implementation"),
       Product(platform->targets)};
-  for (const auto *provider :
-       SelectArchitectureProducts("lfm3", platform->products))
+  for (const auto *provider : SelectArchitectureProducts("lfm3", *platform))
     products.push_back(Product(provider));
   const std::string root = "generated.lfm3_epoch";
   loomc_module_t *raw = nullptr;
@@ -1849,7 +1847,7 @@ TEST_P(LinkedConfigTest, OrdinaryGroupedPrefillRetainsCheckedLatePoolRoutes) {
                    "implementation"),
           Product(platform->targets)};
       for (const auto *provider :
-           SelectArchitectureProducts(descriptor.family, platform->products))
+           SelectArchitectureProducts(descriptor.family, *platform))
         products.push_back(Product(provider));
       loomc_module_t *raw = nullptr;
       ASSERT_TRUE(LinkConfiguredProducts(context.get(), workspace.get(),
@@ -1982,7 +1980,7 @@ TEST_P(LinkedConfigTest, ProductionPlatformProductsRejectEmptyAndDuplicates) {
   ASSERT_NE(arch, nullptr);
   ASSERT_NE(actual_platform, nullptr);
   ASSERT_EQ(actual_platform->products.size(), 7u);
-  auto expect_failure = [&](const PlatformFiles &platform,
+  auto expect_failure = [&](const PlatformProfile &platform,
                             const char *message) {
     loomc_module_t *out = nullptr;
     std::string error;
@@ -2187,7 +2185,7 @@ TEST_P(LinkedConfigTest,
                    "implementation"),
           Product(platform->targets)};
       for (const auto *provider :
-           SelectArchitectureProducts(descriptor.family, platform->products))
+           SelectArchitectureProducts(descriptor.family, *platform))
         products.push_back(Product(provider));
       loomc_module_t *raw = nullptr;
       ASSERT_TRUE(LinkConfiguredProducts(context.get(), workspace.get(),
@@ -2318,7 +2316,7 @@ TEST_P(LinkedConfigTest, LlamaAndGemmaBucketsReduceActualEmbeddingRows) {
                    "implementation"),
           Product(platform->targets)};
       for (const auto *provider :
-           SelectArchitectureProducts(descriptor.family, platform->products))
+           SelectArchitectureProducts(descriptor.family, *platform))
         products.push_back(Product(provider));
       loomc_module_t *raw = nullptr;
       ASSERT_TRUE(LinkConfiguredProducts(context.get(), workspace.get(),
@@ -2404,8 +2402,7 @@ TEST_P(LinkedConfigTest, LlamaPrefillPreservesFreshPrecisionAndFallback) {
     std::vector<std::string> products{
         Fragment("lib/architectures/llama", "implementation"),
         Product(platform->targets)};
-    for (const auto *provider :
-         SelectArchitectureProducts("llama", platform->products))
+    for (const auto *provider : SelectArchitectureProducts("llama", *platform))
       products.push_back(Product(provider));
     auto module = Link(source.str(), products);
     ASSERT_NE(module, nullptr);
@@ -2477,7 +2474,7 @@ TEST_P(LinkedConfigTest, SharedSingletonSelectionPreservesLlamaPolicy) {
                    "implementation"),
           Product(platform->targets)};
       for (const auto *provider :
-           SelectArchitectureProducts(descriptor.family, platform->products))
+           SelectArchitectureProducts(descriptor.family, *platform))
         products.push_back(Product(provider));
       loomc_module_t *raw = nullptr;
       ASSERT_TRUE(LinkConfiguredProducts(
@@ -2582,7 +2579,7 @@ TEST_P(LinkedConfigTest, NativeSingletonUsesStructuralCapacityAndPool) {
                  "implementation"),
         Product(platform->targets)};
     for (const auto *provider :
-         SelectArchitectureProducts(descriptor.family, platform->products))
+         SelectArchitectureProducts(descriptor.family, *platform))
       products.push_back(Product(provider));
     loomc_module_t *raw = nullptr;
     ASSERT_TRUE(LinkConfiguredProducts(
@@ -3140,8 +3137,7 @@ TEST_P(LinkedConfigTest, LagunaPrefillPreservesActualWindowMapAndLatePool) {
   std::vector<std::string> products{
       Fragment("lib/architectures/laguna", "implementation"),
       Product(platform->targets)};
-  for (const auto *provider :
-       SelectArchitectureProducts("laguna", platform->products))
+  for (const auto *provider : SelectArchitectureProducts("laguna", *platform))
     products.push_back(Product(provider));
   loomc_module_t *raw = nullptr;
   ASSERT_TRUE(LinkConfiguredProducts(
@@ -3535,8 +3531,7 @@ TEST_P(LinkedConfigTest, Qwen2VlG7PrefillUsesCanonicalTextProductsAndLatePool) {
   std::vector<std::string> products{
       Fragment("lib/architectures/qwen2vl", "implementation"),
       Product(platform->targets)};
-  for (const auto *provider :
-       SelectArchitectureProducts("qwen2vl", platform->products))
+  for (const auto *provider : SelectArchitectureProducts("qwen2vl", *platform))
     products.push_back(Product(provider));
   loomc_module_t *raw = nullptr;
   ASSERT_TRUE(LinkConfiguredProducts(
@@ -3895,8 +3890,7 @@ TEST_P(LinkedConfigTest, Phi3G3PrefillPreservesPartialFactorsAndLatePool) {
     std::vector<std::string> products{
         Fragment("lib/architectures/phi3", "implementation"),
         Product(platform->targets)};
-    for (const auto *provider :
-         SelectArchitectureProducts("phi3", platform->products))
+    for (const auto *provider : SelectArchitectureProducts("phi3", *platform))
       products.push_back(Product(provider));
     loomc_module_t *raw = nullptr;
     ASSERT_TRUE(LinkConfiguredProducts(
@@ -3962,8 +3956,7 @@ TEST_P(LinkedConfigTest, Phi3NonG3PrefillKeepsNativeOwner) {
   std::vector<std::string> products{
       Fragment("lib/architectures/phi3", "implementation"),
       Product(platform->targets)};
-  for (const auto *provider :
-       SelectArchitectureProducts("phi3", platform->products))
+  for (const auto *provider : SelectArchitectureProducts("phi3", *platform))
     products.push_back(Product(provider));
   loomc_module_t *raw = nullptr;
   ASSERT_TRUE(LinkConfiguredProducts(

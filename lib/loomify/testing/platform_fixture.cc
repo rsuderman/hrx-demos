@@ -88,8 +88,8 @@ void CheckPlatformMaterialization(const model::ModelDescriptor &m,
                      std::getenv("TEST_WORKSPACE"))
                         .string();
   loomc_module_t *raw = nullptr;
-  const auto schedule = PlanSchedules(m, {platform->selector, prefill_capacity},
-                                      512, platform->products, false);
+  const auto schedule =
+      PlanSchedules(m, {*platform, prefill_capacity}, 512, false);
   ASSERT_TRUE(LinkNumericalProducts(c, w, root, source, *arch, *platform, &raw,
                                     &error, false, nullptr, nullptr, {},
                                     prefill_capacity, &schedule))

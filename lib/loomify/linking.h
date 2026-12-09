@@ -9,14 +9,14 @@
 #include <vector>
 namespace hrx::loomify_gguf {
 struct ArchitectureFiles;
-struct PlatformFiles;
+struct PlatformProfile;
 struct SchedulePlan;
 // The common numerical composition path. Platform operation products are
 // required BUILD-owned inputs, selected before native materialization.
 bool LinkNumericalProducts(loomc_context_t *, loomc_workspace_t *,
                            const std::string &library_root,
                            const std::string &configuration,
-                           const ArchitectureFiles &, const PlatformFiles &,
+                           const ArchitectureFiles &, const PlatformProfile &,
                            loomc_module_t **out, std::string *error,
                            bool retain_source_identity = false,
                            bool *resources_unavailable = nullptr,
@@ -26,7 +26,7 @@ bool LinkNumericalProducts(loomc_context_t *, loomc_workspace_t *,
 bool LinkNumericalProducts(
     loomc_context_t *context, loomc_workspace_t *workspace,
     const std::string &library_root, const std::string &configuration,
-    const ArchitectureFiles &architecture, const PlatformFiles &platform,
+    const ArchitectureFiles &architecture, const PlatformProfile &platform,
     loomc_module_t **out, std::string *error, bool retain_source_identity,
     bool *resources_unavailable, bool *internal_error,
     const hrx::loom::LateConfiguration &late, uint64_t prefill_capacity,

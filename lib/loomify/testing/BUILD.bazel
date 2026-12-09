@@ -236,6 +236,7 @@ _PUBLIC_BUILDER_PLATFORM_DATA = [
     "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
     "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
     "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
+    "//lib/platforms/amdgpu/gfx11:attention_h256_flash2_implementation",
     "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
     "//lib/platforms/amdgpu/gfx11/projection:implementation",
 ]
