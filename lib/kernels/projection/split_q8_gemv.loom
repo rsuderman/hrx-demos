@@ -453,21 +453,12 @@ template.def<@llm.platform.projection.split_q8_launch> @llm_platform_projection_
   template.return
 }
 
-template.decl @llm.platform.projection.split_q8_project(%tag: index, %k: index, %n: index, %weight_bytes: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+template.decl @llm.platform.projection.split_q8_packed_project(%tag: index, %k: index, %n: index, %weight_bytes: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
-template.def<@llm.platform.projection.split_q8_project> @llm_platform_projection_split_q8_project(%tag: index, %k: index, %n: index, %weight_bytes: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [range(%k, 256, 32768), multiple_of(%k, 32), range(%n, 1, 262144)] {
-  %one = index.constant 1 : index
-  %legacy_groups = func.call pure @ggml.q8_1_x4.groups_per_row(%k) : (index) -> (index)
-  %legacy_capacity = config.get @ggml.quantize_q8_1_x4.group_capacity : index
-  template.apply<@llm.projection.packed_capacity>(%legacy_groups, %legacy_capacity) : (index, index)
-  %group = index.constant 32 : index
-  %packet = index.constant 40 : offset
-  %groups = index.div %k, %group : index
-  %packed_bytes = index.scale %groups, %packet : index, offset -> offset
-  %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
-
+template.def<@llm.platform.projection.split_q8_packed_project> @llm_platform_projection_split_q8_packed_project(%tag: index, %k: index, %n: index, %weight_bytes: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [range(%k, 256, 32768), multiple_of(%k, 32), range(%n, 1, 262144)] {
   // The donor Q4_K and Q6_K down shapes use R1 and R4, respectively.
   // Wider inputs use additional K lanes and amortize loading them over R8.
+  %one = index.constant 1 : index
   %c2 = index.constant 2 : index
   %c4 = index.constant 4 : index
   %c8 = index.constant 8 : index
@@ -489,7 +480,22 @@ template.def<@llm.platform.projection.split_q8_project> @llm_platform_projection
   %short_tile = scf.select %is_q4, %one, %c2 : index
   %wide_tile = scf.select %long, %c8, %c4 : index
   %tile = scf.select %short, %short_tile, %wide_tile : index
-  kernel.launch @llm.platform.projection.pack_split_q8_singleton[%k](%k, %fixed_count, %strict, %count, %input, %packed) : [index](index, i32, i1, buffer, buffer, buffer)
   template.apply<@llm.platform.projection.split_q8_launch>(%tag, %k, %n, %workers, %tile, %accumulate, %fixed_count, %strict, %count, %packed, %weight_bytes, %weight, %output) : (index, index, index, index, index, i32, i32, i1, buffer, buffer, index, view<[%weight_bytes]xi8>, buffer)
+  template.return
+}
+
+template.decl @llm.platform.projection.split_q8_project(%tag: index, %k: index, %n: index, %weight_bytes: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.def<@llm.platform.projection.split_q8_project> @llm_platform_projection_split_q8_project(%tag: index, %k: index, %n: index, %weight_bytes: index, %accumulate: i32, %fixed_count: i32, %strict: i1, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [range(%k, 256, 32768), multiple_of(%k, 32), range(%n, 1, 262144)] {
+  %legacy_groups = func.call pure @ggml.q8_1_x4.groups_per_row(%k) : (index) -> (index)
+  %legacy_capacity = config.get @ggml.quantize_q8_1_x4.group_capacity : index
+  template.apply<@llm.projection.packed_capacity>(%legacy_groups, %legacy_capacity) : (index, index)
+  %group = index.constant 32 : index
+  %packet = index.constant 40 : offset
+  %groups = index.div %k, %group : index
+  %packed_bytes = index.scale %groups, %packet : index, offset -> offset
+  %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
+  kernel.launch @llm.platform.projection.pack_split_q8_singleton[%k](%k, %fixed_count, %strict, %count, %input, %packed) : [index](index, i32, i1, buffer, buffer, buffer)
+  template.apply<@llm.platform.projection.split_q8_packed_project>(%tag, %k, %n, %weight_bytes, %accumulate, %fixed_count, %strict, %count, %packed, %weight, %output) : (index, index, index, index, i32, i32, i1, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
   template.return
 }
