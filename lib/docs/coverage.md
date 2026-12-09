@@ -284,6 +284,13 @@ buffer origins, guards, exact inactive zeros and explicit64 fallback for logical
 physical192. SOURCE/bytecode modules and checks live in the adjacent BUILD file.
 Measured complete-operation improvement of the256 schedule over its original
 unrolled policy does not establish superiority over64/128 or model throughput.
+On gfx1151, full unpadded Q4_K rows select M256 regular/residual storage only at
+C>=256, K>=2048 and N>=2048 with the kernel's native divisibility. Smaller or
+skinny shapes retain the existing schedule. Direct checked gated preparation
+uses M256 for K>=1536 and either C>=512 with N>=3072 or C>=256 with N>=6144;
+its runtime rejection flag still replays overflowed full rows and every partial
+row through the prior fallback.
+These are measured hardware contracts, not model-family or exact-shape lists.
 
 The experimental [paired Q4_K/Q8_1 schedule](../platforms/amdgpu/gfx11/projection/q4k_q8_pair.loom)
 is available through explicit source linking only; model routing does not select

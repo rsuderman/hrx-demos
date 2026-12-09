@@ -245,6 +245,30 @@ func.def readonly inline @llm.projection.q4_donor_full_rows(%rows: index, %count
   func.return %full_rows, %fallback_rows : index, index
 }
 
+func.def pure inline @llm.projection.q4_m256_eligible(%rows: index, %padded: index, %K: index, %N: index) -> (i1) {
+  %zero = index.constant 0 : index
+  %m256 = index.constant 256 : index
+  %minimum = index.constant 2048 : index
+  %n_alignment = index.constant 64 : index
+  %enough_rows = index.cmp uge, %rows, %m256 : index
+  %row_remainder = index.rem %rows, %m256 : index
+  %rows_aligned = index.cmp eq, %row_remainder, %zero : index
+  %full = index.cmp eq, %rows, %padded : index
+  %enough_k = index.cmp uge, %K, %minimum : index
+  %k_remainder = index.rem %K, %m256 : index
+  %k_aligned = index.cmp eq, %k_remainder, %zero : index
+  %enough_n = index.cmp uge, %N, %minimum : index
+  %n_remainder = index.rem %N, %n_alignment : index
+  %n_aligned = index.cmp eq, %n_remainder, %zero : index
+  %row_floor = scalar.andi %enough_rows, %rows_aligned : i1
+  %row_shape = scalar.andi %row_floor, %full : i1
+  %k_shape = scalar.andi %enough_k, %k_aligned : i1
+  %n_shape = scalar.andi %enough_n, %n_aligned : i1
+  %dimensions = scalar.andi %k_shape, %n_shape : i1
+  %eligible = scalar.andi %row_shape, %dimensions : i1
+  func.return %eligible : i1
+}
+
 kernel.decl @llm.platform.q4k_scaled_f16_add_residual(%rows: index, %k: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %residual: buffer)
 
 template.decl @llm.platform.projection.q6k_residual_store(%rows: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %residual: buffer)
@@ -375,14 +399,7 @@ template.def<@llm.projection.matrix_residual> @llm_projection_matrix_residual(%a
       scf.if %q4k_q6k_aligned {
         scf.if %is_q4 {
           %enabled = template.apply<@llm.platform.projection.m256_enabled>() : () -> (i1)
-          %r512 = index.constant 512 : index
-          %k14336 = index.constant 14336 : index
-          %n4096 = index.constant 4096 : index
-          %rfit = index.cmp eq, %capacity, %r512 : index
-          %kfit = index.cmp eq, %k, %k14336 : index
-          %nfit = index.cmp eq, %n, %n4096 : index
-          %dims = scalar.andi %kfit, %nfit : i1
-          %shape = scalar.andi %rfit, %dims : i1
+          %shape = func.call pure @llm.projection.q4_m256_eligible(%capacity, %padded, %k, %n) : (index, index, index, index) -> (i1)
           %donor = scalar.andi %enabled, %shape : i1
           scf.if %donor {
             %full, %fallback = func.call readonly @llm.projection.q4_donor_full_rows(%capacity, %count) : (index, buffer) -> (index, index)
@@ -443,24 +460,11 @@ template.def<@llm.projection.regular_store> @llm_projection_regular_store(%C: in
   %schedule = config.get @llm.platform.projection.donor_q4_prefill_shapes : index
   %one = index.constant 1 : index
   %q4 = index.constant 12 : index
-  %k1536 = index.constant 1536 : index
-  %k12288 = index.constant 12288 : index
-  %n2048 = index.constant 2048 : index
   %configured = index.cmp eq, %schedule, %one : index
   %format = index.cmp eq, %tag, %q4 : index
-  %full_capacity = index.cmp eq, %C, %max_rows : index
-  %no_padding = index.cmp eq, %P, %C : index
-  %q_input = index.cmp eq, %K, %k1536 : index
-  %q_output = index.cmp eq, %N, %n2048 : index
-  %down_input = index.cmp eq, %K, %k12288 : index
-  %down_output = index.cmp eq, %N, %k1536 : index
-  %q_shape = scalar.andi %q_input, %q_output : i1
-  %down_shape = scalar.andi %down_input, %down_output : i1
-  %shape = scalar.ori %q_shape, %down_shape : i1
+  %shape = func.call pure @llm.projection.q4_m256_eligible(%C, %P, %K, %N) : (index, index, index, index) -> (i1)
   %backend = scalar.andi %configured, %format : i1
-  %capacity = scalar.andi %full_capacity, %no_padding : i1
-  %layout = scalar.andi %capacity, %shape : i1
-  %use_m256 = scalar.andi %backend, %layout : i1
+  %use_m256 = scalar.andi %backend, %shape : i1
   scf.if %use_m256 {
     %full, %tail = func.call readonly @llm.projection.q4_donor_full_rows(%P, %count) : (index, buffer) -> (index, index)
     kernel.launch @llm.platform.q4k_donor_m256[%full, %N](%P, %K, %N, %input, %scales, %weight, %output) : [index, index](index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
@@ -658,12 +662,35 @@ config.def @llm.platform.projection.checked_gated_prefill = 0 : %enabled: index 
 
 func.def public pure inline @llm.projection.checked_gate_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index, %dt: index, %GB: index, %UB: index, %DB: index, %gelu: i1) -> (i1) {
   %target = config.get @llm.platform.projection.checked_gated_prefill : index
+  %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %rows = index.constant 512 : index
+  %m256 = index.constant 256 : index
+  %m512 = index.constant 512 : index
+  %minimum_k = index.constant 1536 : index
+  %minimum_n = index.constant 3072 : index
+  %minimum_n_m256 = index.constant 6144 : index
+  %n_alignment = index.constant 64 : index
   %q4 = index.constant 12 : index
   %q6 = index.constant 14 : index
   %enabled = index.cmp eq, %target, %one : index
-  %bulk = index.cmp eq, %C, %rows : index
+  %enough_rows = index.cmp uge, %C, %m256 : index
+  %enough_rows_m512 = index.cmp uge, %C, %m512 : index
+  %row_remainder = index.rem %C, %m256 : index
+  %rows_aligned = index.cmp eq, %row_remainder, %zero : index
+  %enough_k = index.cmp uge, %K, %minimum_k : index
+  %k_remainder = index.rem %K, %m256 : index
+  %k_aligned = index.cmp eq, %k_remainder, %zero : index
+  %enough_n = index.cmp uge, %N, %minimum_n : index
+  %enough_n_m256 = index.cmp uge, %N, %minimum_n_m256 : index
+  %n_remainder = index.rem %N, %n_alignment : index
+  %n_aligned = index.cmp eq, %n_remainder, %zero : index
+  %row_shape = scalar.andi %enough_rows, %rows_aligned : i1
+  %work_floor = scalar.ori %enough_rows_m512, %enough_n_m256 : i1
+  %row_work = scalar.andi %row_shape, %work_floor : i1
+  %k_shape = scalar.andi %enough_k, %k_aligned : i1
+  %n_shape = scalar.andi %enough_n, %n_aligned : i1
+  %dimensions = scalar.andi %k_shape, %n_shape : i1
+  %shape = scalar.andi %row_work, %dimensions : i1
   %gate_q4 = index.cmp eq, %gt, %q4 : index
   %up_q4 = index.cmp eq, %ut, %q4 : index
   %down_q4 = index.cmp eq, %dt, %q4 : index
@@ -671,24 +698,9 @@ func.def public pure inline @llm.projection.checked_gate_eligible(%C: index, %K:
   %pair = scalar.andi %gate_q4, %up_q4 : i1
   %down = scalar.ori %down_q4, %down_q6 : i1
   %weights = scalar.andi %pair, %down : i1
-  %hardware = scalar.andi %enabled, %bulk : i1
+  %hardware = scalar.andi %enabled, %shape : i1
   %supported = scalar.andi %weights, %hardware : i1
-  %shape = scf.if %gelu -> (i1) {
-    %k = index.constant 2560 : index
-    %n = index.constant 10240 : index
-    %k_ok = index.cmp eq, %K, %k : index
-    %n_ok = index.cmp eq, %N, %n : index
-    %dims = scalar.andi %k_ok, %n_ok : i1
-    scf.yield %dims : i1
-  } else {
-    %k = index.constant 1536 : index
-    %n = index.constant 8960 : index
-    %k_ok = index.cmp eq, %K, %k : index
-    %n_ok = index.cmp eq, %N, %n : index
-    %dims = scalar.andi %k_ok, %n_ok : i1
-    scf.yield %dims : i1
-  }
-  %sizes_match = scf.if %shape -> (i1) {
+  %sizes_match = scf.if %supported -> (i1) {
     %block = index.constant 256 : index
     %q4_bytes = index.constant 144 : index
     %q6_bytes = index.constant 210 : index
@@ -709,8 +721,7 @@ func.def public pure inline @llm.projection.checked_gate_eligible(%C: index, %K:
     %false = scalar.constant false : i1
     scf.yield %false : i1
   }
-  %eligible = scalar.andi %supported, %sizes_match : i1
-  func.return %eligible : i1
+  func.return %sizes_match : i1
 }
 
 kernel.decl @llm.platform.paired_projection.donor_m256_geglu_f16(%rows: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer, %factors: buffer, %reject: buffer)
