@@ -54,6 +54,7 @@ cc_test(
         ":layer_fixture",
         "//lib/platforms/amdgpu/gfx11:targets",
         "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
+        "//lib/platforms/amdgpu/gfx11:attention_paged16_implementation",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
     linkstatic = True,

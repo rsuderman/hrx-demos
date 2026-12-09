@@ -24,9 +24,9 @@ config.decl @llm.platform.projection.gemma4_singleton_gemv : index
 
 kernel.decl @llm.projection.singleton_quant_q8(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %input: buffer, %packed: buffer, %count: buffer)
 
-kernel.decl @llm.projection.singleton_q4k_k12288(%columns: index, %rows: index) launch(%columns_arg: index, %rows_arg: index, %accumulate: i32, %input: buffer, %weight: buffer, %output: buffer, %count: buffer)
+template.decl @llm.projection.singleton_q4k(%k: index, %n: index, %rows: index, %bytes: index, %accumulate: i32, %x: buffer, %w: view<[%bytes]xi8>, %y: buffer, %count: buffer)
 
-kernel.decl @llm.projection.singleton_q6k_k12288(%columns: index, %rows: index) launch(%columns_arg: index, %rows_arg: index, %accumulate: i32, %input: buffer, %weight: buffer, %output: buffer, %count: buffer)
+template.decl @llm.projection.singleton_q6k(%k: index, %n: index, %rows: index, %bytes: index, %accumulate: i32, %x: buffer, %w: view<[%bytes]xi8>, %y: buffer, %count: buffer)
 
 func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
@@ -189,38 +189,53 @@ command.def @loomify.gemma4.ffn_prepared(%layer: index, %C: index, %scaled: i1) 
       %singleton_schedule = config.get @llm.platform.projection.gemma4_singleton_gemv : index
       %one = index.constant 1 : index
       %singleton_target = index.cmp eq, %singleton_schedule, %one : index
-      %k = index.constant 12288 : index
-      %n = index.constant 1536 : index
-      %q6 = index.constant 14 : index
-      %weight_bytes = index.constant 15482880 : index
-      %one_row = index.cmp eq, %C, %one : index
-      %width_matches = index.cmp eq, %F, %k : index
-      %columns_match = index.cmp eq, %E, %n : index
-      %is_q6 = index.cmp eq, %dt, %q6 : index
-      %extent_matches = index.cmp eq, %db, %weight_bytes : index
-      %target_matches = scalar.andi %one_row, %singleton_target : i1
-      %shape_matches = scalar.andi %width_matches, %columns_match : i1
-      %format_matches = scalar.andi %is_q6, %extent_matches : i1
-      %case_matches = scalar.andi %shape_matches, %format_matches : i1
-      %q6_selected = scalar.andi %target_matches, %case_matches : i1
       %q4 = index.constant 12 : index
-      %q4_weight_bytes = index.constant 10616832 : index
+      %q6 = index.constant 14 : index
+      %block = index.constant 256 : index
+      %maximum_width = index.constant 32768 : index
+      %two = index.constant 2 : index
+      %zero_index = index.constant 0 : index
+      %width_tail = index.rem %F, %block : index
+      %width_aligned = index.cmp eq, %width_tail, %zero_index : index
+      %columns_tail = index.rem %E, %two : index
+      %columns_aligned = index.cmp eq, %columns_tail, %zero_index : index
+      %width_enough = index.cmp uge, %F, %block : index
+      %width_fits = index.cmp ule, %F, %maximum_width : index
+      %width_bounded = scalar.andi %width_enough, %width_fits : i1
+      %aligned = scalar.andi %width_aligned, %columns_aligned : i1
+      %shape_matches = scalar.andi %width_bounded, %aligned : i1
+      %one_row = index.cmp eq, %C, %one : index
+      %target_matches = scalar.andi %one_row, %singleton_target : i1
+      %eligible = scalar.andi %target_matches, %shape_matches : i1
+      %q4_wire = index.constant 144 : index
+      %q6_wire = index.constant 210 : index
+      %blocks = index.div %F, %block : index
+      %matrix_blocks = index.mul %E, %blocks : index
+      %q4_weight_bytes = index.mul %matrix_blocks, %q4_wire : index
+      %q6_weight_bytes = index.mul %matrix_blocks, %q6_wire : index
       %is_q4 = index.cmp eq, %dt, %q4 : index
+      %is_q6 = index.cmp eq, %dt, %q6 : index
       %q4_extent = index.cmp eq, %db, %q4_weight_bytes : index
+      %q6_extent = index.cmp eq, %db, %q6_weight_bytes : index
       %q4_format = scalar.andi %is_q4, %q4_extent : i1
-      %q4_case = scalar.andi %shape_matches, %q4_format : i1
-      %q4_selected = scalar.andi %target_matches, %q4_case : i1
+      %q6_format = scalar.andi %is_q6, %q6_extent : i1
+      %q4_selected = scalar.andi %eligible, %q4_format : i1
+      %q6_selected = scalar.andi %eligible, %q6_format : i1
       %selected = scalar.ori %q6_selected, %q4_selected : i1
       scf.if %selected {
-        // 12,288 packed bytes followed by 384 F32 pairs for scales and sums.
-        %packet_bytes = index.constant 15360 : offset
+        %group = index.constant 32 : index
+        %pair_bytes = index.constant 8 : offset
+        %groups = index.div %F, %group : index
+        %metadata = index.scale %groups, %pair_bytes : index, offset -> offset
+        %payload = index.cast %F : index to offset
+        %packet_bytes = index.add %payload, %metadata : offset
         %packet = buffer.alloca<global> align(256) %packet_bytes : buffer
         %overwrite = scalar.constant 0 : i32
-        kernel.launch @llm.projection.singleton_quant_q8[%one, %k](%one, %k, %active, %packet, %count) : [index, index](index, index, buffer, buffer, buffer)
+        kernel.launch @llm.projection.singleton_quant_q8[%one, %F](%one, %F, %active, %packet, %count) : [index, index](index, index, buffer, buffer, buffer)
         scf.if %q4_selected {
-          kernel.launch @llm.projection.singleton_q4k_k12288[%n, %one](%n, %one, %overwrite, %packet, %dw, %down, %count) : [index, index](index, index, i32, buffer, view<[%db]xi8>, buffer, buffer)
+          template.apply<@llm.projection.singleton_q4k>(%F, %E, %one, %db, %overwrite, %packet, %dw, %down, %count) : (index, index, index, index, i32, buffer, view<[%db]xi8>, buffer, buffer)
         } else {
-          kernel.launch @llm.projection.singleton_q6k_k12288[%n, %one](%n, %one, %overwrite, %packet, %dw, %down, %count) : [index, index](index, index, i32, buffer, view<[%db]xi8>, buffer, buffer)
+          template.apply<@llm.projection.singleton_q6k>(%F, %E, %one, %db, %overwrite, %packet, %dw, %down, %count) : (index, index, index, index, i32, buffer, view<[%db]xi8>, buffer, buffer)
         }
       } else {
         template.apply<@llm.projection.matrix>(%C, %F, %E, %dt, %db, %count, %active, %dw, %down) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)

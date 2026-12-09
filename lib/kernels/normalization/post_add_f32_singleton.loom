@@ -4,32 +4,48 @@
 // g_post_add_norm at 1504485a07eaf6a85ac8fc5f9603026ae287ccc9.
 func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
 
+func.def pure inline @llm.rmsnorm.singleton_width_supported(%width: index) -> (i1) {
+  %zero = index.constant 0 : index
+  %vector_width = index.constant 32 : index
+  %limit = index.constant 8192 : index
+  %rem = index.rem %width, %vector_width : index
+  %aligned = index.cmp eq, %rem, %zero : index
+  %enough = index.cmp uge, %width, %vector_width : index
+  %fits = index.cmp ule, %width, %limit : index
+  %bounded = scalar.andi %enough, %fits : i1
+  %eligible = scalar.andi %aligned, %bounded : i1
+  func.return %eligible : i1
+}
+
 // The two F32 gamma rows are stored weights. Inactive packets preserve the
 // residual and publish a zero FFN input without reading activation or weights.
-kernel.def @llm.rmsnorm.post_add_f32_singleton() {
+kernel.def @llm.rmsnorm.post_add_f32_singleton(%width: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%epsilon: f32, %validated_count: buffer, %y: buffer, %w_post: buffer, %x: buffer, %w_next: buffer, %h: buffer) {
+} launch(%width_arg: index, %epsilon: f32, %validated_count: buffer, %y: buffer, %w_post: buffer, %x: buffer, %w_next: buffer, %h: buffer) {
   %tokens = index.constant 1 : index
   %token = index.constant 0 : index
   %lane_id = kernel.workitem.id<x> : index
   %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
   %zero = index.constant 0 : offset
   %c0 = index.constant 0 : index
-  %groups = index.constant 48 : index
+  %width = index.assume %width_arg [range(%width_arg, 32, 8192), multiple_of(%width_arg, 32)] : index
+  %vector_width = index.constant 32 : index
+  %groups = index.div %width, %vector_width : index
   %zero_f = scalar.constant 0.0 : f32
   %zero32 = vector.splatf 0.0 : vector<32xf32>
-  %count = scalar.constant 1536.0 : f32
+  %width32 = index.cast %width : index to i32
+  %count = scalar.uitofp %width32 : i32 to f32
   %active = index.cmp ult, %lane, %groups : index
-  %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x48x32xf32>
-  %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x48x32xf32>
+  %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x[%groups]x32xf32>
+  %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x[%groups]x32xf32>
   %count_ok = func.call @llm.decoder.active_row(%token, %tokens, %validated_count) : (index, index, buffer) -> (i1)
   scf.if %count_ok {
     %yv, %xv = scf.if %active -> (vector<32xf32>, vector<32xf32>) {
-      %bl = index.assume %lane [range(%lane, 0, 47)] : index
-      %a = vector.load %y_view[%token, %bl, %c0] : view<[%tokens]x48x32xf32> -> vector<32xf32>
-      %b = vector.load %x_view[%token, %bl, %c0] : view<[%tokens]x48x32xf32> -> vector<32xf32>
+      %bl = index.assume %lane [lt(%lane, %groups)] : index
+      %a = vector.load %y_view[%token, %bl, %c0] : view<[%tokens]x[%groups]x32xf32> -> vector<32xf32>
+      %b = vector.load %x_view[%token, %bl, %c0] : view<[%tokens]x[%groups]x32xf32> -> vector<32xf32>
       scf.yield %a, %b : vector<32xf32>, vector<32xf32>
     } else {
       scf.yield %zero32, %zero32 : vector<32xf32>, vector<32xf32>
@@ -41,15 +57,15 @@ kernel.def @llm.rmsnorm.post_add_f32_singleton() {
     %ystable = scalar.addf %ymean, %epsilon : f32
     %yinv = scalar.rsqrtf %ystable : f32
     %yinvs = vector.splat %yinv : vector<32xf32>
-    %w_post_view = buffer.view %w_post[%zero] : buffer -> view<48x32xf32>
-    %w_next_view = buffer.view %w_next[%zero] : buffer -> view<48x32xf32>
+    %w_post_view = buffer.view %w_post[%zero] : buffer -> view<[%groups]x32xf32>
+    %w_next_view = buffer.view %w_next[%zero] : buffer -> view<[%groups]x32xf32>
     %xn = scf.if %active -> (vector<32xf32>) {
-      %bl = index.assume %lane [range(%lane, 0, 47)] : index
-      %wp = vector.load %w_post_view[%bl, %c0] : view<48x32xf32> -> vector<32xf32>
+      %bl = index.assume %lane [lt(%lane, %groups)] : index
+      %wp = vector.load %w_post_view[%bl, %c0] : view<[%groups]x32xf32> -> vector<32xf32>
       %yn = vector.mulf %yv, %yinvs : vector<32xf32>
       %r = vector.mulf %yn, %wp : vector<32xf32>
       %sum = vector.addf %xv, %r : vector<32xf32>
-      vector.store %sum, %x_view[%token, %bl, %c0] : vector<32xf32>, view<[%tokens]x48x32xf32>
+      vector.store %sum, %x_view[%token, %bl, %c0] : vector<32xf32>, view<[%tokens]x[%groups]x32xf32>
       scf.yield %sum : vector<32xf32>
     } else {
       scf.yield %zero32 : vector<32xf32>
@@ -62,20 +78,19 @@ kernel.def @llm.rmsnorm.post_add_f32_singleton() {
     %xinv = scalar.rsqrtf %xstable : f32
     %xinvs = vector.splat %xinv : vector<32xf32>
     scf.if %active {
-      %bl = index.assume %lane [range(%lane, 0, 47)] : index
-      %wn = vector.load %w_next_view[%bl, %c0] : view<48x32xf32> -> vector<32xf32>
+      %bl = index.assume %lane [lt(%lane, %groups)] : index
+      %wn = vector.load %w_next_view[%bl, %c0] : view<[%groups]x32xf32> -> vector<32xf32>
       %xnn = vector.mulf %xn, %xinvs : vector<32xf32>
       %hv = vector.mulf %xnn, %wn : vector<32xf32>
-      %h_view = buffer.view %h[%zero] : buffer -> view<[%tokens]x48x32xf32>
-      vector.store %hv, %h_view[%token, %bl, %c0] : vector<32xf32>, view<[%tokens]x48x32xf32>
+      %h_view = buffer.view %h[%zero] : buffer -> view<[%tokens]x[%groups]x32xf32>
+      vector.store %hv, %h_view[%token, %bl, %c0] : vector<32xf32>, view<[%tokens]x[%groups]x32xf32>
     }
   } else {
-    %width = index.constant 1536 : index
     %step = index.constant 256 : index
-    %out_dead = buffer.view %h[%zero] : buffer -> view<[%tokens]x1536xf32>
+    %out_dead = buffer.view %h[%zero] : buffer -> view<[%tokens]x[%width]xf32>
     scf.for %col = [%lane to %width step %step] {
       %bounded = index.assume %col [lt(%col, %width)] : index
-      view.store %zero_f, %out_dead[%token, %bounded] : f32, view<[%tokens]x1536xf32>
+      view.store %zero_f, %out_dead[%token, %bounded] : f32, view<[%tokens]x[%width]xf32>
     }
   }
   kernel.return

@@ -14,9 +14,9 @@ config.def @llm.platform.projection.raw_bulk_prefill = 0 : index
 
 config.decl @llm.platform.projection.gemma4_singleton_gemv : index
 
-kernel.decl @llm.projection.singleton_bf16_k1536(%columns: index, %rows: index) launch(%columns_arg: index, %rows_arg: index, %accumulate: i32, %input: buffer, %weight: buffer, %output: buffer, %count: buffer)
+template.decl @llm.projection.singleton_bf16(%k: index, %n: index, %rows: index, %bytes: index, %accumulate: i32, %x: buffer, %w: view<[%bytes]xi8>, %y: buffer, %count: buffer)
 
-kernel.decl @llm.projection.singleton_f32_ple_gate(%columns: index, %rows: index) launch(%columns_arg: index, %rows_arg: index, %accumulate: i32, %input: buffer, %weight: buffer, %output: buffer, %layer: index, %ple: buffer, %count: buffer)
+kernel.decl @llm.projection.singleton_f32_ple_gate(%width: index, %columns: index, %rows: index, %layers: index) launch(%width_arg: index, %columns_arg: index, %rows_arg: index, %layers_arg: index, %accumulate: i32, %input: buffer, %weight: buffer, %output: buffer, %layer: index, %ple: buffer, %count: buffer)
 
 kernel.decl @llm.projection.singleton_f32_k256(%columns: index, %rows: index) launch(%columns_arg: index, %rows_arg: index, %accumulate: i32, %input: buffer, %weight: buffer, %output: buffer, %count: buffer)
 
@@ -127,23 +127,32 @@ command.def @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%para
   %singleton_schedule = config.get @llm.platform.projection.gemma4_singleton_gemv : index
   %one = index.constant 1 : index
   %singleton_target = index.cmp eq, %singleton_schedule, %one : index
-  %hidden = index.constant 1536 : index
-  %columns = index.constant 8960 : index
   %bf16 = index.constant 30 : index
-  %weight_bytes = index.constant 27525120 : index
-  %one_row = index.cmp eq, %C, %one : index
-  %width_matches = index.cmp eq, %E, %hidden : index
-  %columns_match = index.cmp eq, %D, %columns : index
+  %two = index.constant 2 : index
+  %group = index.constant 32 : index
+  %width_limit = index.constant 8192 : index
+  %zero_index = index.constant 0 : index
+  %elements = index.mul %E, %D : index
+  %weight_bytes = index.mul %elements, %two : index
+  %width_tail = index.rem %E, %group : index
+  %columns_tail = index.rem %D, %two : index
+  %width_aligned = index.cmp eq, %width_tail, %zero_index : index
+  %columns_aligned = index.cmp eq, %columns_tail, %zero_index : index
+  %width_enough = index.cmp uge, %E, %group : index
+  %width_fits = index.cmp ule, %E, %width_limit : index
+  %width_bounded = scalar.andi %width_enough, %width_fits : i1
+  %aligned = scalar.andi %width_aligned, %columns_aligned : i1
+  %shape_matches = scalar.andi %width_bounded, %aligned : i1
   %is_bf16 = index.cmp eq, %pt, %bf16 : index
   %extent_matches = index.cmp eq, %pb, %weight_bytes : index
-  %target_matches = scalar.andi %one_row, %singleton_target : i1
-  %shape_matches = scalar.andi %width_matches, %columns_match : i1
   %format_matches = scalar.andi %is_bf16, %extent_matches : i1
+  %one_row = index.cmp eq, %C, %one : index
+  %target_matches = scalar.andi %one_row, %singleton_target : i1
   %case_matches = scalar.andi %shape_matches, %format_matches : i1
   %selected = scalar.andi %target_matches, %case_matches : i1
   scf.if %selected {
     %overwrite = scalar.constant 0 : i32
-    kernel.launch @llm.projection.singleton_bf16_k1536[%columns, %one](%columns, %one, %overwrite, %residual, %pw, %projected, %count) : [index, index](index, index, i32, buffer, view<[%pb]xi8>, buffer, buffer)
+    template.apply<@llm.projection.singleton_bf16>(%E, %D, %one, %pb, %overwrite, %residual, %pw, %projected, %count) : (index, index, index, index, i32, buffer, view<[%pb]xi8>, buffer, buffer)
   } else {
     template.apply<@gemma4.ple_project>(%C, %E, %D, %pt, %pb, %count, %residual, %pw, %projected) : (index, index, index, index, index, buffer, buffer, view<[%pb]xi8>, buffer)
   }
@@ -176,23 +185,26 @@ command.def @loomify.gemma4.ple_project_layer(%layer: index, %C: index) launch(%
   %singleton = config.get @llm.platform.projection.gemma4_singleton_gemv : index
   %target_match = index.cmp eq, %singleton, %one : index
   %use_singleton = scalar.andi %rows_match, %target_match : i1
-  %hidden_1536 = index.constant 1536 : index
+  %zero_index = index.constant 0 : index
+  %four = index.constant 4 : index
+  %gate_tile = index.constant 128 : index
+  %width_limit = index.constant 8192 : index
   %ple_width_256 = index.constant 256 : index
-  %layers_35 = index.constant 35 : index
-  %weight_extent = index.constant 1572864 : index
-  %width_matches = index.cmp eq, %P, %ple_width_256 : index
-  %hidden_matches = index.cmp eq, %E, %hidden_1536 : index
-  %geometry = scalar.andi %width_matches, %hidden_matches : i1
-  %singleton_geometry = scalar.andi %use_singleton, %geometry : i1
-
+  %weight_elements = index.mul %E, %P : index
+  %weight_extent = index.mul %weight_elements, %four : index
+  %tail = index.rem %E, %gate_tile : index
+  %width_aligned = index.cmp eq, %tail, %zero_index : index
+  %width_enough = index.cmp uge, %E, %gate_tile : index
+  %width_fits = index.cmp ule, %E, %width_limit : index
+  %width_bounded = scalar.andi %width_enough, %width_fits : i1
+  %gate_geometry = scalar.andi %width_aligned, %width_bounded : i1
   %gate_format = index.cmp eq, %gt, %f32 : index
   %gate_extent = index.cmp eq, %gb, %weight_extent : index
   %gate_storage = scalar.andi %gate_format, %gate_extent : i1
-  %layers_match = index.cmp eq, %L, %layers_35 : index
-  %gate_layout = scalar.andi %layers_match, %gate_storage : i1
-  %fused_gate = scalar.andi %singleton_geometry, %gate_layout : i1
+  %gate_layout = scalar.andi %gate_geometry, %gate_storage : i1
+  %fused_gate = scalar.andi %use_singleton, %gate_layout : i1
   scf.if %fused_gate {
-    kernel.launch @llm.projection.singleton_f32_ple_gate[%P, %one](%P, %one, %overwrite, %residual, %gw, %active, %layer, %ple, %count) : [index, index](index, index, i32, buffer, view<[%gb]xi8>, buffer, index, buffer, buffer)
+    kernel.launch @llm.projection.singleton_f32_ple_gate[%E, %P, %one, %L](%E, %P, %one, %L, %overwrite, %residual, %gw, %active, %layer, %ple, %count) : [index, index, index, index](index, index, index, index, i32, buffer, view<[%gb]xi8>, buffer, index, buffer, buffer)
   } else {
     template.apply<@gemma4.ple_project>(%C, %E, %P, %gt, %gb, %count, %residual, %gw, %gate) : (index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, buffer)
     kernel.launch @gemma4_ple_slice[%C, %L](%C, %L, %layer, %count, %ple, %slice) : [index, index](index, index, index, buffer, buffer, buffer)
@@ -202,7 +214,12 @@ command.def @loomify.gemma4.ple_project_layer(%layer: index, %C: index) launch(%
   %out_format = index.cmp eq, %pt, %f32 : index
   %out_extent = index.cmp eq, %pb, %weight_extent : index
   %out_storage = scalar.andi %out_format, %out_extent : i1
-  %use_out_gemv = scalar.andi %singleton_geometry, %out_storage : i1
+  %out_width = index.cmp eq, %P, %ple_width_256 : index
+  %out_tail = index.rem %E, %four : index
+  %out_aligned = index.cmp eq, %out_tail, %zero_index : index
+  %out_geometry = scalar.andi %out_width, %out_aligned : i1
+  %out_layout = scalar.andi %out_geometry, %out_storage : i1
+  %use_out_gemv = scalar.andi %use_singleton, %out_layout : i1
   scf.if %use_out_gemv {
     kernel.launch @llm.projection.singleton_f32_k256[%E, %one](%E, %one, %overwrite, %active, %pw, %projected, %count) : [index, index](index, index, i32, buffer, view<[%pb]xi8>, buffer, buffer)
   } else {

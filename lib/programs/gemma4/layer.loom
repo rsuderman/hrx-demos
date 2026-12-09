@@ -1,12 +1,14 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
+func.decl pure @llm.rmsnorm.singleton_width_supported(%width: index) -> (i1)
+
 kernel.decl @llm.decoder.rmsnorm_active(%C: index, %E: index) launch(%C0: index, %E0: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
 kernel.decl @llm.decoder.residual(%C: index, %E: index) launch(%E0: index, %count: buffer, %source: buffer, %residual: buffer)
 
 kernel.decl @llm.rmsnorm.post_add_scaled_f16(%capacity: index, %padded: index, %width: index) launch(%capacity_arg: index, %padded_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %delta: buffer, %post_gamma: buffer, %residual: buffer, %gamma: buffer, %scales: buffer, %output: buffer)
 
-kernel.decl @llm.rmsnorm.post_add_f32_singleton() launch(%epsilon: f32, %validated_count: buffer, %delta: buffer, %post_gamma: buffer, %residual: buffer, %gamma: buffer, %output: buffer)
+kernel.decl @llm.rmsnorm.post_add_f32_singleton(%width: index) launch(%width_arg: index, %epsilon: f32, %validated_count: buffer, %delta: buffer, %post_gamma: buffer, %residual: buffer, %gamma: buffer, %output: buffer)
 
 func.decl pure @loomify.gemma4.ffn_scaled_pair(%layer: index, %C: index, %P: index, %E: index) -> (i1)
 
@@ -36,7 +38,7 @@ command.decl @loomify.gemma4.ple_inject(%layer: index, %C: index) launch(%parame
 // for this row capacity and descriptor origin.
 command.decl @loomify.gemma4.ple_project_layer(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ple: buffer, %projected: buffer)
 
-kernel.decl @llm.projection.singleton_post_add_scale_norm(%tokens: index) launch(%rows: index, %projected: buffer, %post: buffer, %residual: buffer, %next: buffer, %normalized: buffer, %scale: buffer, %count: buffer, %epsilon: f32)
+kernel.decl @llm.projection.singleton_post_add_scale_norm(%tokens: index, %width: index) launch(%rows: index, %width_arg: index, %projected: buffer, %post: buffer, %residual: buffer, %next: buffer, %normalized: buffer, %scale: buffer, %count: buffer, %epsilon: f32)
 
 command.def @loomify.gemma4.layer_prepared(%layer: index, %C: index, %origin: offset, %use_prepared: i1, %publish_next: i1) launch(%parameters: buffer, %residual: buffer, %ce: buffer, %map: buffer, %cache: buffer, %cc: buffer, %ple: buffer, %prepared: buffer) where [range(%C, 1, 512)] {
   %E = config.get @loomify.model.hidden_size : index
@@ -72,14 +74,13 @@ command.def @loomify.gemma4.layer_prepared(%layer: index, %C: index, %origin: of
     command.launch @loomify.gemma4.ffn_prepared[%layer, %C, %scaled](%parameters, %residual, %cc, %half_rows, %factors) : [index, index, i1](buffer, buffer, buffer, buffer, buffer)
   } else {
     %one_row = index.constant 1 : index
-    %hidden_1536 = index.constant 1536 : index
     %singleton = index.cmp eq, %C, %one_row : index
-    %matching_width = index.cmp eq, %E, %hidden_1536 : index
+    %matching_width = func.call pure @llm.rmsnorm.singleton_width_supported(%E) : (index) -> (i1)
     %fused = scalar.andi %singleton, %matching_width : i1
     scf.if %fused {
       %ffn_gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%E]xf32>
       // Attention has consumed the previous contents of the normal row.
-      kernel.launch @llm.rmsnorm.post_add_f32_singleton(%epsilon, %cc, %mixed, %post_gamma, %residual, %ffn_gamma, %normal) : (f32, buffer, buffer, view<[%E]xf32>, buffer, view<[%E]xf32>, buffer)
+      kernel.launch @llm.rmsnorm.post_add_f32_singleton[%E](%E, %epsilon, %cc, %mixed, %post_gamma, %residual, %ffn_gamma, %normal) : [index](index, f32, buffer, buffer, view<[%E]xf32>, buffer, view<[%E]xf32>, buffer)
       command.launch @loomify.gemma4.ffn_prepared[%layer, %C, %scaled](%parameters, %residual, %cc, %normal, %normal) : [index, index, i1](buffer, buffer, buffer, buffer, buffer)
     } else {
       %post = buffer.alloca<global> align(256) %nb : buffer
@@ -98,7 +99,7 @@ command.def @loomify.gemma4.layer_prepared(%layer: index, %C: index, %origin: of
     command.launch @loomify.gemma4.ple_project_layer[%layer, %C](%parameters, %residual, %cc, %ple, %projected) : [index, index](buffer, buffer, buffer, buffer, buffer)
     %ple_gamma = command.parameter %parameters, "blk.{}.post_norm.weight"[%layer] : view<[%E]xf32>
     %next_gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%next] : view<[%E]xf32>
-    kernel.launch @llm.projection.singleton_post_add_scale_norm[%C](%C, %projected, %ple_gamma, %residual, %next_gamma, %prepared, %scale, %cc, %epsilon) : [index](index, buffer, view<[%E]xf32>, buffer, view<[%E]xf32>, buffer, view<1xf32>, buffer, f32)
+    kernel.launch @llm.projection.singleton_post_add_scale_norm[%C, %E](%C, %E, %projected, %ple_gamma, %residual, %next_gamma, %prepared, %scale, %cc, %epsilon) : [index, index](index, index, buffer, view<[%E]xf32>, buffer, view<[%E]xf32>, buffer, view<1xf32>, buffer, f32)
   } else {
     scf.if %has_inputs {
       command.launch @loomify.gemma4.ple_inject[%layer, %C](%parameters, %residual, %cc, %ple) : [index, index](buffer, buffer, buffer, buffer)

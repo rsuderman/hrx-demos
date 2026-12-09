@@ -26,6 +26,8 @@ template.decl @llm.embedding.ordinary_f32(%rows: index, %hidden: index, %vocabul
 
 command.decl @loomify.gemma4.layer_validated(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %control: buffer, %map: buffer, %cache: buffer, %count: buffer, %ple: buffer)
 
+func.decl pure @llm.rmsnorm.singleton_width_supported(%width: index) -> (i1)
+
 command.decl @loomify.gemma4.layer_prepared(%layer: index, %C: index, %origin: offset, %use_prepared: i1, %publish_next: i1) launch(%parameters: buffer, %residual: buffer, %control: buffer, %map: buffer, %cache: buffer, %count: buffer, %ple: buffer, %prepared: buffer)
 
 config.decl @llm.platform.projection.gemma4_singleton_gemv : index
@@ -75,14 +77,14 @@ command.def @loomify.model.execute(%C: index) launch(%parameters: buffer, %resid
   %schedule = config.get @llm.platform.projection.gemma4_singleton_gemv : index
   %singleton = index.cmp eq, %C, %one : index
   %target_match = index.cmp eq, %schedule, %one : index
-  %hidden_1536 = index.constant 1536 : index
-  %width_match = index.cmp eq, %E, %hidden_1536 : index
+  %width_match = func.call pure @llm.rmsnorm.singleton_width_supported(%E) : (index) -> (i1)
   %target_rows = scalar.andi %singleton, %target_match : i1
   %compatible_model = scalar.andi %width_match, %has_inputs : i1
   %fuse_ple_norm = scalar.andi %target_rows, %compatible_model : i1
   scf.if %fuse_ple_norm {
-    %bytes_1536_f32 = index.constant 6144 : offset
-    %prepared = buffer.alloca<global> align(256) %bytes_1536_f32 : buffer
+    %word = index.constant 4 : offset
+    %prepared_bytes = index.scale %E, %word : index, offset -> offset
+    %prepared = buffer.alloca<global> align(256) %prepared_bytes : buffer
     %last = index.sub %layers, %one : index
     scf.for %layer = [%zero to %layers step %one] unroll {
       %use_prepared = index.cmp ne, %layer, %zero : index
