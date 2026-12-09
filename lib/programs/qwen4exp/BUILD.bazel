@@ -24,7 +24,7 @@ filegroup(
         "//lib/kernels/qwen:ple_hash.loom",
         "//lib/kernels/qwen:ple_lookup.loom",
         "//lib/kernels/qwen:ple_residual.loom",
-        "//lib/kernels/qwen:bf16_projection.loom",
+        ":projection_sources",
         "//lib/architectures/qwen4exp:recurrent_packet.loom",
         "//lib/kernels/projection:bf16_q8.loom",
         "//lib/kernels/projection:q8_values.loom",
@@ -56,9 +56,20 @@ filegroup(
     srcs = [
         "sparse_attention.loom",
         "//lib/kernels/attention/qsa:sources",
-        "//lib/kernels/qwen:bf16_projection.loom",
+        ":projection_sources",
         "//lib/architectures/qwen4exp:recurrent_packet.loom",
         "//lib/kernels/projection:bf16_q8.loom",
         "//lib/kernels/projection:q8_values.loom",
+    ],
+)
+
+filegroup(
+    name = "projection_sources",
+    srcs = [
+        "projection.loom",
+        "//lib/kernels/projection:bf16_q8_packing.loom",
+        "//lib/kernels/quantization:q8_1_x4.loom",
+        "//lib/kernels/qwen:bf16_projection.loom",
+        "//lib/programs/projection:matrix_sources",
     ],
 )

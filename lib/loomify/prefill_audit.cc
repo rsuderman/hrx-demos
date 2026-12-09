@@ -71,7 +71,7 @@ std::optional<Mapping> Classify(const std::string &name) {
     return Mapping{"indexed_expert", 8, 2, 3, 1};
   // bf16_rows is a fixed model-width2560 / hidden640 provider; gated selects N.
   if (name == "llm.experts.bf16_project")
-    return Mapping{"bf16_expert", 5, 0, -1, -1};
+    return Mapping{"bf16_expert", 6, 0, -1, -1};
   if (name == "llm.decoder.attention_rows_h128" ||
       name == "llm.decoder.attention_rows_h64" ||
       Starts(name, "llm.attention.window_rows_h128_") ||

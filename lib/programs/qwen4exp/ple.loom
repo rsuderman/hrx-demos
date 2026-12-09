@@ -8,7 +8,7 @@ kernel.decl @qwen4exp_ple_hash(%spans: index) launch(%origin: offset, %epoch: bu
 
 kernel.decl @qwen4exp_ple_lookup() launch(%epoch: buffer, %ids: buffer, %table: buffer, %embedding: buffer)
 
-kernel.decl @qwen4exp_q8_project(%columns: index) launch(%K: index, %N: index, %weight_base: offset, %epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+command.decl @qwen4exp_project(%K: index, %N: index, %weight_base: offset) launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
 kernel.decl @qwen4exp_ple_gate_normalize() launch(%epoch: buffer, %key: buffer, %value: buffer, %residual: buffer, %kg: buffer, %qg: buffer, %cg: buffer, %gated: buffer, %normalized: buffer)
 
@@ -36,8 +36,8 @@ command.def public @qwen4exp_ple(%token_origin: offset, %conv_origin: offset) la
   %one = index.constant 1 : index
   kernel.launch @qwen4exp_ple_hash[%one](%token_origin, %epoch, %rows, %tokens, %state, %ids) : [index](offset, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_ple_lookup(%epoch, %ids, %table, %embedding) : (buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_q8_project[%S](%E, %S, %weight_origin, %epoch, %embedding, %key_weight, %key) : [index](index, index, offset, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_q8_project[%E](%E, %E, %weight_origin, %epoch, %embedding, %value_weight, %value) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_project[%E, %S, %weight_origin](%epoch, %embedding, %key_weight, %key) : [index, index, offset](buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_project[%E, %E, %weight_origin](%epoch, %embedding, %value_weight, %value) : [index, index, offset](buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_ple_gate_normalize(%epoch, %key, %value, %residual, %kg, %qg, %cg, %gated, %normalized) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_ple_convolve(%conv_origin, %rows, %epoch, %gated, %normalized, %conv_weight, %state, %residual, %output) : (offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return

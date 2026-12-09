@@ -11,7 +11,7 @@ config.decl @loomify.model.query_heads : index
 
 func.decl pure @qwen4exp_qsa_score_layout(%tokens: index, %capacity: index) -> (index, offset, offset)
 
-kernel.decl @qwen4exp_q8_project(%columns$7: index) launch(%width: index, %columns$9: index, %weight_base: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+command.decl @qwen4exp_project(%K: index, %N: index, %weight_base: offset) launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
 kernel.decl @qwen4exp_qsa_index_dot(%count: index, %width$15: index) launch(%width$16: index, %epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
@@ -94,12 +94,12 @@ command.def public @qwen4exp_sparse_attention(%layer_origin: offset) launch(%epo
   kernel.launch @qwen4exp_qsa_pool_blocks[%yes](%tail_origin, %epoch, %epoch, %rows, %rawindex, %state, %pooled) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes](%tail_origin, %index_origin, %epoch, %epoch, %rows, %pooled, %ikn, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_publish_tail[%yes](%tail_origin, %epoch, %rows, %rawindex, %state) : [i1](offset, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_q8_project[%small](%h, %small, %weight_origin, %epoch, %input, %kw, %key) : [index](index, index, offset, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_q8_project[%small](%h, %small, %weight_origin, %epoch, %input, %vw, %value) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_project[%h, %small, %weight_origin](%epoch, %input, %kw, %key) : [index, index, offset](buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_project[%h, %small, %weight_origin](%epoch, %input, %vw, %value) : [index, index, offset](buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_append_kv[%yes](%layer_origin, %value_origin, %epoch, %epoch, %rows, %key, %value, %kn, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_index_dot[%T, %small](%small, %epoch, %input, %iq, %indexqueryraw) : [index, index](index, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_queries[%yes, %four](%i, %four, %i, %epoch, %epoch, %indexqueryraw, %iqn, %indexquery) : [i1, index](index, index, index, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_q8_project[%wide](%h, %wide, %weight_origin, %epoch, %input, %qw, %querygate) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_project[%h, %wide, %weight_origin](%epoch, %input, %qw, %querygate) : [index, index, offset](buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_queries[%yes, %heads](%d, %heads, %small, %epoch, %epoch, %querygate, %qn, %query) : [i1, index](index, index, index, buffer, buffer, buffer, buffer, buffer)
   scf.for %begin = [%zero to %T step %tile] {
     kernel.launch @qwen4exp_qsa_score_blocks[%tile](%begin, %index_origin, %epoch, %epoch, %rows, %indexquery, %state, %scores) : [index](index, offset, buffer, buffer, buffer, buffer, buffer, buffer)
@@ -107,6 +107,6 @@ command.def public @qwen4exp_sparse_attention(%layer_origin: offset) launch(%epo
   }
   kernel.launch @qwen4exp_qsa_attention_partial[%T](%layer_origin, %value_origin, %epoch, %epoch, %rows, %query, %querygate, %state, %selected, %partials) : [index](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_attention_merge[%T](%epoch, %querygate, %partials, %attended) : [index](buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_q8_project[%h](%outwidth, %h, %weight_origin, %epoch, %attended, %ow, %output) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_project[%outwidth, %h, %weight_origin](%epoch, %attended, %ow, %output) : [index, index, offset](buffer, buffer, buffer, buffer)
   command.return
 }

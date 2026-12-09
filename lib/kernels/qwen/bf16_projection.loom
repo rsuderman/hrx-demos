@@ -10,14 +10,13 @@ func.decl pure @qwen4exp_token_workers(%capacity: index, %groups: index, %units:
 
 func.decl @ggml.q8_0.bf16_partial(%width: index, %input_origin: offset, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32)
 
-kernel.def target(@llm.platform.target.wave32) @qwen4exp_q8_project(%columns: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_q8_project(%rows: index, %columns: index) {
   %four = index.constant 4 : index
   %tail = index.constant 3 : index
   %padded = index.add %columns, %tail : index
   %groups = index.div %padded, %four : index
-  %T = config.get @loomify.model.token_capacity : index
   %units = target.execution.unit.count : index
-  %workers = func.call pure @qwen4exp_token_workers(%T, %groups, %units) : (index, index, index) -> (index)
+  %workers = func.call pure @qwen4exp_token_workers(%rows, %groups, %units) : (index, index, index) -> (index)
   %threads = index.constant 128 : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%groups, %workers, %one) workgroup_size(%threads, %one, %one) : index

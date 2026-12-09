@@ -145,7 +145,7 @@ kernel.decl @qwen4exp_gdn_gate(%live_rows: index) launch(%span_arg: buffer, %raw
 
 kernel.decl @qwen4exp_gdn_coefficients(%active_rows: index) launch(%packed_weights: i1, %span_arg: buffer, %input_arg: buffer, %alpha_weight_arg: buffer, %beta_weight_arg: buffer, %alpha_arg: buffer, %beta_arg: buffer)
 
-kernel.decl @qwen4exp_q8_project(%columns: index) launch(%width_arg: index, %columns_arg: index, %weight_base: offset, %count_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer)
+command.decl @qwen4exp_project(%K: index, %N: index, %weight_base: offset) launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
 template.decl @llm.ffn.bf16_routed(%C: index, %E: index, %F: index, %N: index, %EB: index, %FB: index, %gate_tag: index, %up_tag: index, %down_tag: index, %G: index, %U: index, %D: index, %count: view<3xi32>, %input: view<[%C]x[%E]xbf16>, %router: view<[%N]x[%E]xf32>, %shared_gate: view<[%E]xf32>, %gate: view<[%G]xi8>, %up: view<[%U]xi8>, %down: view<[%D]xi8>, %shared_gate_weight: view<[%F]x[%EB]x34xi8>, %shared_up_weight: view<[%F]x[%EB]x34xi8>, %shared_down_weight: view<[%E]x[%FB]x34xi8>, %output: view<[%C]x[%E]xbf16>)
 
@@ -193,8 +193,8 @@ command.def @qwen4exp_gdn(%layer: index, %origin: offset) launch(%parameters: bu
   scf.if %merged {
     %packed_qkv = command.parameter %parameters, "blk.{}.attn_qkv_gate.weight"[%layer] : view<[%merged_bytes]xi8>
     %packed_qkv_base = command.parameter.base %packed_qkv : view<[%merged_bytes]xi8> -> buffer
-    kernel.launch @qwen4exp_q8_project[%conv_width](%E, %conv_width, %zero, %epoch, %input, %packed_qkv_base, %qkv) : [index](index, index, offset, buffer, buffer, buffer, buffer)
-    kernel.launch @qwen4exp_q8_project[%inner](%E, %inner, %z_origin, %epoch, %input, %packed_qkv_base, %z) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_project[%E, %conv_width, %zero](%epoch, %input, %packed_qkv_base, %qkv) : [index, index, offset](buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_project[%E, %inner, %z_origin](%epoch, %input, %packed_qkv_base, %z) : [index, index, offset](buffer, buffer, buffer, buffer)
   } else {
     %qkv_weight_tag, %qkv_weight_bytes = func.call pure @qwen4exp.config.recurrent_qkv(%layer) : (index) -> (index, index)
     %qkv_weight = command.parameter %parameters, "blk.{}.attn_qkv.weight"[%layer] : view<[%qkv_weight_bytes]xi8>
@@ -202,8 +202,8 @@ command.def @qwen4exp_gdn(%layer: index, %origin: offset) launch(%parameters: bu
     %z_weight_tag, %z_weight_bytes = func.call pure @qwen4exp.config.recurrent_gate(%layer) : (index) -> (index, index)
     %z_weight = command.parameter %parameters, "blk.{}.attn_gate.weight"[%layer] : view<[%z_weight_bytes]xi8>
     %z_weight_base = command.parameter.base %z_weight : view<[%z_weight_bytes]xi8> -> buffer
-    kernel.launch @qwen4exp_q8_project[%conv_width](%E, %conv_width, %zero, %epoch, %input, %qkv_weight_base, %qkv) : [index](index, index, offset, buffer, buffer, buffer, buffer)
-    kernel.launch @qwen4exp_q8_project[%inner](%E, %inner, %zero, %epoch, %input, %z_weight_base, %z) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_project[%E, %conv_width, %zero](%epoch, %input, %qkv_weight_base, %qkv) : [index, index, offset](buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_project[%E, %inner, %zero](%epoch, %input, %z_weight_base, %z) : [index, index, offset](buffer, buffer, buffer, buffer)
   }
   %merged_coeff_type, %merged_coeff_bytes = func.call pure @qwen4exp.config.beta_alpha(%layer) : (index) -> (index, index)
   %merged_coeff = index.cmp ne, %merged_coeff_bytes, %zero_index : index
@@ -238,7 +238,7 @@ command.def @qwen4exp_gdn(%layer: index, %origin: offset) launch(%parameters: bu
   kernel.launch @qwen4exp_gdn_convolve[%one](%T, %epoch, %rows, %convolution_origin, %qkv, %conv_base, %state, %convolved, %norm) : [index](index, buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_gdn_recur[%one](%epoch, %rows, %origin, %convolved, %norm, %alpha, %beta, %decay_base, %dt_base, %state, %raw) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_gdn_gate[%T](%epoch, %raw, %z, %norm_weight_base, %gated) : [index](buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_q8_project[%E](%inner, %E, %zero, %epoch, %gated, %out_weight_base, %output) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_project[%inner, %E, %zero](%epoch, %gated, %out_weight_base, %output) : [index, index, offset](buffer, buffer, buffer, buffer)
   command.return
 }
 

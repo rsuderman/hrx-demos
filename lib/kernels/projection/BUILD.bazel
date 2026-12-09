@@ -48,3 +48,5 @@ filegroup(
         ":block32_sources",
     ],
 )
+
+exports_files(["bf16_q8_packing.loom"])
