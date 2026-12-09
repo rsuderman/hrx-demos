@@ -5,6 +5,8 @@
 // F32 Q/O and partial state, F16 KV, dense or Map64 addressing.
 target.decl @llm.platform.target.wave32
 
+config.decl @llm.platform.attention.wide_partition_tokens : %tokens: index where [range(%tokens, 1, 262144)]
+
 func.decl readonly @llm.attention.decode_interval(%capacity: index, %window: index, %slots: index, %co: offset, %control: buffer) -> (i1, index, index, index)
 
 func.decl @qwen38_kv_position(%capacity: index, %map: buffer, %origin: offset, %position: index, %pool: index) -> (index)
@@ -17,8 +19,8 @@ func.def inline @llm.platform.attention.wide_row_interval(%row: index, %rows: in
   %end = index.add %position, %one : index
   %visible0 = scf.select %valid, %end, %one : index
   %visible = index.assume %visible0 [range(%visible0, 1, 262144)] : index
-  %grain = index.constant 32 : index
-  %bias = index.constant 31 : index
+  %grain = config.get @llm.platform.attention.wide_partition_tokens : index
+  %bias = index.sub %grain, %one : index
   %rounded = index.add %visible, %bias : index
   %needed = index.div %rounded, %grain : index
   %parts = index.min %needed, %slots : index

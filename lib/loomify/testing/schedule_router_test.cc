@@ -326,8 +326,9 @@ TEST(ScheduleRouter, InheritsSchedulesFromSyntheticGpuCapabilities) {
       {narrow, wide},
       {.attention_narrow = narrow,
        .attention_wide = wide,
-       .attention_h256_flash2 = flash,
-       .early_bindings = {{binding, 128}}},
+       .attention_h256_flash2 = flash},
+      {},
+      {.early_bindings = {{binding, 128}}},
   };
   EXPECT_EQ(SelectPlatform(synthetic.selector), nullptr);
 
@@ -345,10 +346,38 @@ TEST(ScheduleRouter, InheritsSchedulesFromSyntheticGpuCapabilities) {
                   .early_bindings.empty());
 
   synthetic.capabilities.attention_h256_flash2 = nullptr;
-  synthetic.capabilities.early_bindings.clear();
+  synthetic.tuning.early_bindings.clear();
   const auto disabled = PlanSchedules(model, {synthetic, 128}, 4096, true);
   EXPECT_EQ(disabled.products, std::vector<const char *>{wide});
   EXPECT_TRUE(disabled.early_bindings.empty());
+}
+
+TEST(PlatformProfile, ResolvesLiveAndOfflineTargets) {
+  const auto *generic = SelectPlatform("amdgpu:gfx11-generic");
+  const auto *halo = SelectPlatform("amdgpu:gfx1151");
+  EXPECT_EQ(ResolvePlatform("auto", {}).profile, generic);
+  EXPECT_EQ(ResolvePlatform("auto", {110000}).profile, generic);
+  EXPECT_EQ(ResolvePlatform("auto", {110501, 110501}).profile, halo);
+  EXPECT_EQ(ResolvePlatform("auto", {110000, 110501}).profile, nullptr);
+  EXPECT_EQ(ResolvePlatform("auto", {94002}).profile, nullptr);
+  EXPECT_EQ(ResolvePlatform("amdgpu:gfx1151", {94002}).profile, halo);
+  EXPECT_EQ(ResolvePlatform("invalid", {}).profile, nullptr);
+}
+
+TEST(PlatformProfile, DeviceTuningCannotMakeOtherMmaAbisLegal) {
+  auto tuned = *SelectPlatform("amdgpu:gfx1151");
+  const auto *generic = SelectPlatform("amdgpu:gfx11-generic");
+  EXPECT_EQ(generic->isa.mma, tuned.isa.mma);
+  EXPECT_EQ(generic->tuning.compute_units, 0);
+  EXPECT_EQ(tuned.tuning.compute_units, 40);
+  EXPECT_TRUE(tuned.isa.Supports(tuned.capabilities.required_isa));
+  model::ModelDescriptor model;
+  EXPECT_FALSE(PlanSchedules(model, {tuned, 128}, 4096, true).products.empty());
+  tuned.isa = {true, true, MmaAbi::kWmmaGfx12, true};
+  EXPECT_FALSE(tuned.isa.Supports(tuned.capabilities.required_isa));
+  EXPECT_TRUE(PlanSchedules(model, {tuned, 128}, 4096, true).products.empty());
+  tuned.isa = {false, true, MmaAbi::kMfmaGfx942, true};
+  EXPECT_FALSE(tuned.isa.Supports(tuned.capabilities.required_isa));
 }
 
 TEST(ScheduleRouter, MaintainedPlatformDiagnosticUsesRegistryOrder) {

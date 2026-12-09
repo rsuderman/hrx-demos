@@ -257,6 +257,10 @@ func.def pure inline @llm.platform.attention.paged16.admit(%map_count: index, %c
 
 // Select wide split-KV for bounded row batches. The partition budget remains
 // fixed as the visible context grows.
+config.def @llm.platform.attention.wide_partition_tokens = 32 : %tokens: index where [range(%tokens, 1, 262144)]
+
+config.def @llm.platform.attention.wide_split_min_context = 128 : %tokens: index where [range(%tokens, 1, 262144)]
+
 config.def @llm.platform.attention.wide_split_rows = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
 kernel.decl @llm.platform.attention.decode_wide_rows_state(%QH: index, %KH: index, %parts: index, %rows: index) launch(%C: index, %QH0: index, %KH0: index, %capacity: index, %window: index, %pool: index, %slots: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer)
@@ -275,14 +279,15 @@ func.def readonly inline @llm.attention.wide_row_grids(%rows: index, %heads: ind
   %end = index.add %base, %count : index
   %fits_rows = index.cmp ule, %count, %rows : index
   %fits_cache = index.cmp ule, %end, %capacity : index
-  %minimum = index.constant 128 : index
+  %minimum = config.get @llm.platform.attention.wide_split_min_context : index
   %enough = index.cmp uge, %end, %minimum : index
   %positive = scalar.andi %count_ok, %base_ok : i1
   %inside = scalar.andi %fits_rows, %fits_cache : i1
   %within = scalar.andi %positive, %inside : i1
   %use_split = scalar.andi %within, %enough : i1
-  %grain = index.constant 32 : index
-  %bias = index.constant 31 : index
+  %one = index.constant 1 : index
+  %grain = config.get @llm.platform.attention.wide_partition_tokens : index
+  %bias = index.sub %grain, %one : index
   %rounded = index.add %end, %bias : index
   %needed = index.div %rounded, %grain : index
   %bounded = index.min %needed, %slots : index
@@ -364,7 +369,7 @@ template.def<@llm.attention.decode_wide_padded> @llm_attention_decode_wide_padde
       %policy_ok = scalar.andi %global, %ungated : i1
       %geometry = scalar.andi %head_ok, %small : i1
       %specialized = scalar.andi %geometry, %policy_ok : i1
-      %minimum = index.constant 128 : index
+      %minimum = config.get @llm.platform.attention.wide_split_min_context : index
       %capacity_ok = index.cmp uge, %capacity, %minimum : index
       %enabled = scalar.andi %configured, %capacity_ok : i1
       %admit = scalar.andi %enabled, %specialized : i1

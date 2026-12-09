@@ -5,6 +5,7 @@
 #include "lib/loomify/chat_policy.h"
 #include "lib/loomify/gguf_model_builder.h"
 #include "lib/loomify/linking.h"
+#include "lib/loomify/platforms.h"
 #include "lib/text/serve/template_analysis.h"
 #include "tools/model/text_metadata.h"
 #include "loomc/target/amdgpu.h"
@@ -22,9 +23,8 @@
 #include <vector>
 
 IREE_FLAG(
-    string, platform, "amdgpu:gfx11-generic",
-    "Generation recipe: amdgpu:gfx11-generic (default) or amdgpu:gfx1151. "
-    "Serve uses its live device, which must support the generated kernels.");
+    string, platform, "auto",
+    "Generation recipe: auto (default), amdgpu:gfx11-generic, or amdgpu:gfx1151.");
 IREE_FLAG(string, gguf, nullptr,
           "Input GGUF checkpoint (weights remain external).");
 IREE_FLAG_LIST_NAMED(
@@ -262,8 +262,8 @@ int Run(int argc, char **argv) {
   iree_flags_set_usage(
       "loomify-gguf",
       "Generate a supported complete model from GGUF using maintained Loom products.\n"
-      "Platform recipe: --platform=amdgpu:gfx11-generic (default), or "
-      "--platform=amdgpu:gfx1151 for deployments with that live target.\n"
+      "Platform recipe: --platform=auto (default) detects a live AMD GPU.\n"
+      "For offline export, specify amdgpu:gfx11-generic or amdgpu:gfx1151.\n"
       "  --gguf=MODEL --output=NEW_FILE [--format=bc|loom]\n"
       "  --gguf=MODEL --tokenizer=JSON --output-dir=NEW_DIRECTORY\n"
       "  --gguf=MODEL --configuration-output=NEW_DIRECTORY [--tokenizer=JSON]\n"
@@ -333,8 +333,13 @@ int Run(int argc, char **argv) {
             ? GgufModelBuilder::Open(FLAG_gguf, &builder, &error)
             : GgufModelBuilder::OpenSplit(members, &builder, &error)))
     return Error(error);
+  const auto platform = DetectPlatform(FLAG_platform ? FLAG_platform : "");
+  if (!platform.profile)
+    return Error(platform.diagnostic);
+  if (!platform.diagnostic.empty())
+    std::fprintf(stderr, "loomify-gguf: %s\n", platform.diagnostic.c_str());
   GgufBuildOptions build;
-  build.platform = FLAG_platform;
+  build.platform = platform.profile->selector;
   build.prefill_capacity = FLAG_prefill_capacity;
   build.context_capacity = FLAG_context_capacity;
   // Text-inclusive inspection needs the same declared helpers as export;

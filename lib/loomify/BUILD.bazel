@@ -392,6 +392,7 @@ iree_cc_library(
     name = "platforms",
     srcs = ["platforms.cc"],
     cxxopts = _CXXOPTS,
+    visibility = ["//tools/loomify-gguf:__pkg__"],
     deps = [
         ":architecture_types",
         "//lib/serving:library_resources",

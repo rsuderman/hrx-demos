@@ -159,7 +159,7 @@ std::string ProjectionSignature(const model::LayerDescriptor &layer,
 
 std::vector<const char *> SelectEarlyScheduleBindings(ScheduleFacts facts) {
   std::vector<const char *> bindings;
-  for (const auto &rule : facts.platform.capabilities.early_bindings) {
+  for (const auto &rule : facts.platform.tuning.early_bindings) {
     if (rule.capacity == 0 || rule.capacity == facts.prefill_capacity)
       bindings.push_back(rule.key);
   }
@@ -170,6 +170,8 @@ std::vector<const char *>
 SelectArchitectureProducts(std::string_view family,
                            const PlatformProfile &platform) {
   const auto &capabilities = platform.capabilities;
+  if (!platform.isa.Supports(capabilities.required_isa))
+    return {};
   std::vector<const char *> products;
   products.reserve(platform.products.size());
   for (const char *product : platform.products) {
@@ -206,12 +208,14 @@ SchedulePlan PlanSchedules(const model::ModelDescriptor &model,
                        }),
         plan.products.end());
   }
-  if (capabilities.indexed_experts_r8 && HasIndexedExpertsR8(model))
+  const bool legal = facts.platform.isa.Supports(capabilities.required_isa);
+  if (legal && capabilities.indexed_experts_r8 && HasIndexedExpertsR8(model))
     plan.products.push_back(capabilities.indexed_experts_r8);
-  if (capabilities.attention_h256_flash2 &&
+  if (legal && capabilities.attention_h256_flash2 &&
       HasH256Flash2(model, facts.prefill_capacity, context_capacity))
     plan.products.push_back(capabilities.attention_h256_flash2);
-  if (capabilities.chunked_gdn && HasChunkedGdn(model, facts.prefill_capacity))
+  if (legal && capabilities.chunked_gdn &&
+      HasChunkedGdn(model, facts.prefill_capacity))
     plan.products.push_back(capabilities.chunked_gdn);
   const auto add = [&](std::string_view operation, uint32_t layer,
                        uint64_t rows, std::string_view phase) {

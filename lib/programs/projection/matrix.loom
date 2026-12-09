@@ -108,6 +108,8 @@ kernel.decl @llm.platform.q5_integer_m256(%rows: index, %k: index, %n: index) la
 
 kernel.decl @llm.platform.iq4_xs_integer_m256(%rows: index, %k: index, %n: index) launch(%rows_arg: index, %k_arg: index, %n_arg: index, %packed: buffer, %weight: buffer, %output: buffer)
 
+config.def @llm.platform.projection.integer_m256_min_rows = 256 : %rows: index where [range(%rows, 256, 512)]
+
 // The raw integer path is qualified only where complete-boundary trials beat
 // the scaled-F16 incumbent. Q8/Q5 admit N512 with the existing T/K bucket;
 // IQ4_XS instead requires N1024 but wins from K1024 at every admitted T.
@@ -128,7 +130,8 @@ func.def pure inline @llm.projection.q8_integer_m256_shape(%rows: index, %k: ind
   %is_q8_q5 = scalar.ori %is_q8, %is_q5 : i1
   %row_remainder = index.rem %rows, %m256 : index
   %rows_aligned = index.cmp eq, %row_remainder, %zero : index
-  %enough_rows = index.cmp uge, %rows, %m256 : index
+  %min_rows = config.get @llm.platform.projection.integer_m256_min_rows : index
+  %enough_rows = index.cmp uge, %rows, %min_rows : index
   %k_remainder = index.rem %k, %m256 : index
   %k_aligned = index.cmp eq, %k_remainder, %zero : index
   %enough_k = index.cmp uge, %k, %k1024 : index

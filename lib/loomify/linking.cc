@@ -7,6 +7,7 @@
 #include "lib/loomify/platforms.h"
 #include <algorithm>
 #include <filesystem>
+#include <iterator>
 #include "lib/loomify/materialize_source.h"
 #include "loomc/context.h"
 #include "loomc/module_config.h"
@@ -232,6 +233,8 @@ bool LinkNumericalProducts(
   append(architecture.implementation);
   append(platform.targets);
   std::vector<std::string_view> visited;
+  if (!platform.isa.Supports(platform.capabilities.required_isa))
+    return fail("platform ISA cannot link its schedule products");
   const auto &available = schedule ? schedule->products : platform.products;
   for (const auto *product : available) {
     if (!product || !*product)
@@ -260,7 +263,19 @@ bool LinkNumericalProducts(
   const auto keys =
       schedule ? schedule->early_bindings
                : SelectEarlyScheduleBindings({platform, prefill_capacity});
-  if (aliases.empty() && keys.empty())
+  const auto &tuning = platform.tuning;
+  const std::pair<const char *, uint32_t> values[] = {
+      {"llm.platform.attention.wide_partition_tokens",
+       tuning.wide_partition_tokens},
+      {"llm.platform.attention.wide_split_min_context",
+       tuning.wide_split_min_context},
+      {"llm.platform.projection.integer_m256_min_rows",
+       tuning.integer_m256_min_rows},
+  };
+  const bool configured = tuning.wide_partition_tokens ||
+                          tuning.wide_split_min_context ||
+                          tuning.integer_m256_min_rows;
+  if (aliases.empty() && keys.empty() && !configured)
     return LinkConfiguredProducts(context, workspace, configuration, paths,
                                   roots, true, out, error,
                                   resources_unavailable, internal_error, late);
@@ -271,13 +286,22 @@ bool LinkNumericalProducts(
                                   internal_error))
     return false;
   Module provider(raw_provider, loomc_module_release);
-  if (!keys.empty()) {
+  if (!keys.empty() || configured) {
     // Apply the model-wide schedule before native LINK consumes the defaults.
     std::vector<loomc_config_binding_t> bindings;
-    bindings.reserve(keys.size());
+    bindings.reserve(keys.size() + std::size(values));
+    std::vector<std::string> strings;
+    strings.reserve(std::size(values));
     for (const auto *key : keys) {
       bindings.push_back(
           {loomc_make_cstring_view(key), loomc_make_cstring_view("1")});
+    }
+    for (const auto &[key, value] : values) {
+      if (value) {
+        strings.push_back(std::to_string(value));
+        bindings.push_back({loomc_make_cstring_view(key),
+                            loomc_make_cstring_view(strings.back().c_str())});
+      }
     }
     loomc_module_config_options_t options{};
     options.config.bindings = bindings.data();
