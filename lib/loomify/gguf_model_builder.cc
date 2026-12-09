@@ -4,6 +4,7 @@
 #include "lib/loomify/token_conventions.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/linking.h"
+#include "tools/model/architectures/qwen4exp.h"
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -147,6 +148,9 @@ bool GgufModelBuilder::OpenMembers(const std::vector<std::string> &paths,
       !model::ReadTextMetadata(files[0].get(), catalog, &impl->text_metadata,
                                error))
     return false;
+  if (descriptor.qwen4exp && !model::ResolveQwen4ExpVocabulary(
+                                 files[0].get(), catalog, &descriptor, error))
+    return false;
   const auto *architecture = SelectArchitecture(descriptor.family);
   impl->has_resolved_bindings =
       !architecture || !architecture->source_facts_reader;
@@ -207,7 +211,10 @@ bool GgufModelBuilder::ConfigureNumericalImpl(
       settings.runtime_pool_keys.emplace_back(key);
   for (const auto &member : impl_->members)
     settings.weight_members.push_back(member.alias);
-  if (!DeriveConfiguration(m, impl_->source_asset, settings,
+  const auto &configuration_asset = m.qwen4exp && !impl_->members.empty()
+                                        ? impl_->source_alias
+                                        : impl_->source_asset;
+  if (!DeriveConfiguration(m, configuration_asset, settings,
                            &prepared->numerical, error))
     return false;
   if (!impl_->members.empty()) {

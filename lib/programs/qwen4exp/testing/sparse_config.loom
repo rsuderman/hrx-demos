@@ -1,3 +1,7 @@
+config.def @loomify.model.hidden_size = 2560 : index
+
+config.def @loomify.model.query_heads = 24 : index
+
 config.def @loomify.model.token_capacity = 17 : index
 
 config.def @loomify.model.context_capacity = 64 : index

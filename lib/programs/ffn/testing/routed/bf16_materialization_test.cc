@@ -105,7 +105,7 @@ std::string Probe(const Case &c) {
       "2560x20x34xi8",
       capacity + "x2560xbf16"};
   std::ostringstream s;
-  s << "template.decl @llm.ffn.bf16_routed(%C:index,%GT:index,%UT:index,%DT:index,%G:index,%U:index,%D:index,%count:view<3xi32>,%input:view<[%C]x2560xbf16>,%router:view<512x2560xf32>,%shared_gate:view<2560xf32>,%gate:view<[%G]xi8>,%up:view<[%U]xi8>,%down:view<[%D]xi8>,%sg:view<640x80x34xi8>,%su:view<640x80x34xi8>,%sd:view<2560x20x34xi8>,%output:view<[%C]x2560xbf16>)\ncommand.def public @probe.root() launch(";
+  s << "template.decl @llm.ffn.bf16_routed(%C:index,%E:index,%F:index,%N:index,%EB:index,%FB:index,%GT:index,%UT:index,%DT:index,%G:index,%U:index,%D:index,%count:view<3xi32>,%input:view<[%C]x[%E]xbf16>,%router:view<[%N]x[%E]xf32>,%shared_gate:view<[%E]xf32>,%gate:view<[%G]xi8>,%up:view<[%U]xi8>,%down:view<[%D]xi8>,%sg:view<[%F]x[%EB]x34xi8>,%su:view<[%F]x[%EB]x34xi8>,%sd:view<[%E]x[%FB]x34xi8>,%output:view<[%C]x[%E]xbf16>)\ncommand.def public @probe.root() launch(";
   for (size_t i = 0; i < names.size(); ++i)
     s << (i ? "," : "") << '%' << names[i] << ":buffer";
   s << ") {\n%C=index.constant " << c.capacity << ":index\n%GT=index.constant "
@@ -113,14 +113,14 @@ std::string Probe(const Case &c) {
     << ":index\n%DT=index.constant " << c.down << ":index\n%G=index.constant "
     << sizes[0] << ":index\n%U=index.constant " << sizes[1]
     << ":index\n%D=index.constant " << sizes[2]
-    << ":index\n%origin=index.constant 0:offset\n";
+    << ":index\n%E=index.constant 2560:index\n%F=index.constant 640:index\n%N=index.constant 512:index\n%EB=index.constant 80:index\n%FB=index.constant 20:index\n%origin=index.constant 0:offset\n";
   for (size_t i = 0; i < names.size(); ++i)
     s << "%v" << i << "=buffer.view %" << names[i]
       << "[%origin]:buffer -> view<" << types[i] << ">\n";
-  s << "template.apply<@llm.ffn.bf16_routed>(%C,%GT,%UT,%DT,%G,%U,%D";
+  s << "template.apply<@llm.ffn.bf16_routed>(%C,%E,%F,%N,%EB,%FB,%GT,%UT,%DT,%G,%U,%D";
   for (size_t i = 0; i < names.size(); ++i)
     s << ",%v" << i;
-  s << "):(index,index,index,index,index,index,index";
+  s << "):(index,index,index,index,index,index,index,index,index,index,index,index";
   for (const auto &type : types)
     s << ",view<" << type << '>';
   s << ")\ncommand.return\n}\n";

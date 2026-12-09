@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Sparse packed weights select every stream/rank coordinate without expanding
 // weight matrices; the scalar reference derives each selected product directly.
-command.decl @qwen4exp_hyperconnection() launch(%count: buffer, %residual: buffer, %gamma: view<4x2560xf32>, %down: view<320x320x34xi8>, %up: view<10240x10x34xi8>, %injection_weight: view<4x10240xf32>, %injection: buffer, %mixed: buffer)
+command.decl @qwen4exp_hyperconnection(%packed: i1) launch(%count: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %injection_weight: buffer, %injection: buffer, %mixed: buffer)
 
 command.decl @qwen4exp_hyperconnection_combine() launch(%count: buffer, %residual: buffer, %projected: buffer, %injection: buffer, %output: buffer)
 
@@ -98,11 +98,8 @@ kernel.def @hc.seed_kernel() {
 command.def public @hc.actual() launch(%count: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %iw: buffer, %injection: buffer, %mixed: buffer, %output: buffer) {
   %o = index.constant 0 : offset
   kernel.launch @hc.seed_kernel(%residual, %gamma, %down, %up, %iw) : (buffer, buffer, buffer, buffer, buffer)
-  %g = buffer.view %gamma[%o] : buffer -> view<4x2560xf32>
-  %d = buffer.view %down[%o] : buffer -> view<320x320x34xi8>
-  %u = buffer.view %up[%o] : buffer -> view<10240x10x34xi8>
-  %w = buffer.view %iw[%o] : buffer -> view<4x10240xf32>
-  command.launch @qwen4exp_hyperconnection(%count, %residual, %g, %d, %u, %w, %injection, %mixed) : (buffer, buffer, view<4x2560xf32>, view<320x320x34xi8>, view<10240x10x34xi8>, view<4x10240xf32>, buffer, buffer)
+  %packed = scalar.constant false : i1
+  command.launch @qwen4exp_hyperconnection[%packed](%count, %residual, %gamma, %down, %up, %iw, %injection, %mixed) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.launch @qwen4exp_hyperconnection_combine(%count, %residual, %mixed, %injection, %output) : (buffer, buffer, buffer, buffer, buffer)
   command.return
 }

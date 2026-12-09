@@ -331,6 +331,18 @@ ASSEMBLIES = [
         ],
     ),
     custom_assembly(
+        family = "qwen4exp",
+        resource_stem = "Qwen4Exp",
+        publication = None,
+        context_limit = None,
+        roots = ["generated.qwen4exp_epoch"],
+        products = [
+            "//lib/architectures/qwen4exp:implementation",
+            "//lib/architectures/qwen4exp:prepare_library",
+            "//lib/architectures/qwen4exp:execution",
+        ],
+    ),
+    custom_assembly(
         family = "lfm3-d1",
         resource_stem = "D1",
         publication = None,

@@ -4,8 +4,7 @@
 #define HRX_SOLUTIONS_TOOLS_MODEL_ARCHITECTURES_QWEN4EXP_H_
 #include "tools/model/model_descriptor.h"
 namespace hrx::model {
-// Facts-only checkpoint. Deliberately not selected by the public architecture
-// registry until the family's numerical/prepare products are implemented.
+// Bind the Qwen4Exp trunk and validate any trailing predictor tensors.
 bool ReadQwen4ExpDescriptor(const GgufCatalog &, ModelDescriptor *,
                             std::string *);
 // Derives the nonempty valid prefix from trailing UNUSED token types, borrowing

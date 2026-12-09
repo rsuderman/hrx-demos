@@ -1,7 +1,11 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// Four-stream BF16 E2560/rank320 hyperconnection, ordinary target path.
+// Four-stream BF16 hyperconnection.
 config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]
+
+config.decl @loomify.model.hidden_size : index
+
+config.decl @qwen4exp.model.hyperconnection_rank : index
 
 target.decl @llm.platform.target.wave32
 
@@ -10,6 +14,8 @@ func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
 func.decl pure @qwen4exp_token_workers(%capacity: index, %groups: index, %units: index) -> (index)
 
 func.decl @ggml.q8_0.bf16_batch_partial(%width: index, %group_size: index, %batch_size: index, %first: index, %end: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<[%group_size]xf32>)
+
+func.decl @ggml.q8_0.bf16_partial(%width: index, %input_origin: offset, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32)
 
 kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_normalize(%neural_enabled: i1, %row_capacity: index) {
   %c1 = index.constant 1 : index
@@ -32,42 +38,47 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_normalize(%neural_en
     %origin = index.constant 0 : offset
     %c8 = index.constant 8 : index
     %stride = index.constant 256 : index
-    %width = index.constant 2560 : index
+    %width = config.get @loomify.model.hidden_size : index
     %first = index.mul %lane, %c8 : index
-    %input_view = buffer.view %residual[%origin] : buffer -> view<[%tokens]x4x2560xbf16>
-    %gamma_view = buffer.view %gamma[%origin] : buffer -> view<4x2560xf32>
-    %output_view = buffer.view %normalized[%origin] : buffer -> view<[%tokens]x4x2560xbf16>
+    %input_view = buffer.view %residual[%origin] : buffer -> view<[%tokens]x4x[%width]xbf16>
+    %gamma_view = buffer.view %gamma[%origin] : buffer -> view<4x[%width]xf32>
+    %output_view = buffer.view %normalized[%origin] : buffer -> view<[%tokens]x4x[%width]xbf16>
     %c0 = scalar.constant 0.0 : f32
     %c0_vector = vector.splatf 0.0 : vector<8xf32>
     %partial = scf.for %channel = [%first to %width step %stride](%accumulator = %c0_vector : vector<8xf32>) -> (vector<8xf32>) {
-      %stored = vector.load %input_view[%token, %stream, %channel] : view<[%tokens]x4x2560xbf16> -> vector<8xbf16>
+      %stored = vector.load %input_view[%token, %stream, %channel] : view<[%tokens]x4x[%width]xbf16> -> vector<8xbf16>
       %values = vector.extf %stored : vector<8xbf16> to vector<8xf32>
       %next = vector.fmaf %values, %values, %accumulator : vector<8xf32>
       scf.yield %next : vector<8xf32>
     }
     %lane_sum = vector.reduce<addf> %partial, %c0 : vector<8xf32>, f32
     %sum = kernel.subgroup.reduce<addf> %lane_sum : f32
-    %reciprocal_width = scalar.constant 0.00039062500000000002 : f32
+    %width_i32 = index.cast %width : index to i32
+    %width_f32 = scalar.uitofp %width_i32 : i32 to f32
+    %one_f32 = scalar.constant 1.0 : f32
+    %reciprocal_width = scalar.divf %one_f32, %width_f32 : f32
     %epsilon = scalar.constant 9.9999999999999995e-07 : f32
     %mean = scalar.mulf %sum, %reciprocal_width : f32
     %variance = scalar.addf %mean, %epsilon : f32
     %inverse = scalar.rsqrtf<afn> %variance : f32
     %inverse_vector = vector.splat %inverse : vector<8xf32>
     scf.for %channel = [%first to %width step %stride] {
-      %stored = vector.load %input_view[%token, %stream, %channel] : view<[%tokens]x4x2560xbf16> -> vector<8xbf16>
+      %stored = vector.load %input_view[%token, %stream, %channel] : view<[%tokens]x4x[%width]xbf16> -> vector<8xbf16>
       %values = vector.extf %stored : vector<8xbf16> to vector<8xf32>
-      %scales = vector.load %gamma_view[%stream, %channel] : view<4x2560xf32> -> vector<8xf32>
+      %scales = vector.load %gamma_view[%stream, %channel] : view<4x[%width]xf32> -> vector<8xf32>
       %unit = vector.mulf %values, %inverse_vector : vector<8xf32>
       %scaled = vector.mulf %unit, %scales : vector<8xf32>
       %packed = vector.fptrunc %scaled : vector<8xf32> to vector<8xbf16>
-      vector.store %packed, %output_view[%token, %stream, %channel] : vector<8xbf16>, view<[%tokens]x4x2560xbf16>
+      vector.store %packed, %output_view[%token, %stream, %channel] : vector<8xbf16>, view<[%tokens]x4x[%width]xbf16>
     }
   }
   kernel.return
 }
 
 kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_down(%active_rows: index) {
-  %groups = index.constant 80 : index
+  %rank = config.get @qwen4exp.model.hyperconnection_rank : index
+  %rows_per_group = index.constant 4 : index
+  %groups = index.div %rank, %rows_per_group : index
   %threads = index.constant 128 : index
   %c1 = index.constant 1 : index
   %batch = index.constant 4 : index
@@ -90,10 +101,13 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_down(%active_rows: i
   %row = index.madd %group, %batch, %wave : index
   %first = index.mul %worker, %batch : index
   %stride = index.mul %workers, %batch : index
-  %width = index.constant 10240 : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %streams = index.constant 4 : index
+  %width = index.mul %hidden, %streams : index
+  %rank = config.get @qwen4exp.model.hyperconnection_rank : index
   %wave_size = index.constant 32 : index
   %origin = index.constant 0 : offset
-  %result = buffer.view %output[%origin] : buffer -> view<[%tokens]x320xbf16>
+  %result = buffer.view %output[%origin] : buffer -> view<[%tokens]x[%rank]xbf16>
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %leader = index.cmp eq, %lane, %c0 : index
@@ -114,7 +128,7 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_down(%active_rows: i
           %denominator = scalar.addf %c1_f32, %exponential : f32
           %activated = scalar.divf %scaled, %denominator : f32
           %packed = scalar.fptrunc %activated : f32 to bf16
-          view.store %packed, %result[%token, %row] : bf16, view<[%tokens]x320xbf16>
+          view.store %packed, %result[%token, %row] : bf16, view<[%tokens]x[%rank]xbf16>
         }
       }
     }
@@ -124,7 +138,9 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_down(%active_rows: i
 
 kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_up_mix(%neural_enabled: i1, %row_capacity: index) {
   %tokens = index.assume %row_capacity [range(%row_capacity, 0, 32768)] : index
-  %groups = index.constant 640 : index
+  %width = config.get @loomify.model.hidden_size : index
+  %rows_per_group = index.constant 4 : index
+  %groups = index.div %width, %rows_per_group : index
   %c1 = index.constant 1 : index
   %threads = index.constant 128 : index
   %batch_limit = index.constant 4 : index
@@ -154,7 +170,9 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_up_mix(%neural_enabl
   %tail = index.sub %batch_size, %panel_step : index
   %padded = index.add %end, %tail : index
   %batches = index.div %padded, %batch_size : index
-  %groups = index.constant 640 : index
+  %width = config.get @loomify.model.hidden_size : index
+  %rows_per_group = index.constant 4 : index
+  %groups = index.div %width, %rows_per_group : index
   %panels = index.mul %groups, %batches : index
   scf.for %panel = [%worker to %panels step %workers] {
     %token_group = index.div %panel, %groups : index
@@ -165,13 +183,12 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_up_mix(%neural_enabl
     %c0_index = index.constant 0 : index
     %c4 = index.constant 4 : index
     %cluster = index.constant 8 : index
-    %rank = index.constant 320 : index
-    %hidden = index.constant 2560 : index
+    %rank = config.get @qwen4exp.model.hyperconnection_rank : index
     %origin = index.constant 0 : offset
     %feature = index.madd %group, %c4, %wave : index
     %stream = index.div %lane, %cluster : index
     %cluster_lane = index.rem %lane, %cluster : index
-    %row = index.madd %stream, %hidden, %feature : index
+    %row = index.madd %stream, %width, %feature : index
     %partial = func.call @ggml.q8_0.bf16_batch_partial(%rank, %c4, %batch_size, %first, %end, %row, %cluster_lane, %cluster, %lowrank, %weight) : (index, index, index, index, index, index, index, index, buffer, buffer) -> (vector<[%c4]xf32>)
     %dots = kernel.subgroup.reduce<addf> %partial {cluster_size = 8} : vector<[%c4]xf32>
     %c1 = scalar.constant 1.0 : f32
@@ -189,8 +206,8 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_up_mix(%neural_enabl
           %exponential = scalar.expf<afn> %negative : f32
           %denominator = scalar.addf %c1, %exponential : f32
           %gate = scalar.divf %c1, %denominator : f32
-          %input_view = buffer.view %normalized[%origin] : buffer -> view<[%tokens]x4x2560xbf16>
-          %stored = view.load %input_view[%token, %stream, %feature] : view<[%tokens]x4x2560xbf16> -> bf16
+          %input_view = buffer.view %normalized[%origin] : buffer -> view<[%tokens]x4x[%width]xbf16>
+          %stored = view.load %input_view[%token, %stream, %feature] : view<[%tokens]x4x[%width]xbf16> -> bf16
           %value = scalar.extf %stored : bf16 to f32
           %gated = scalar.mulf %gate, %value : f32
           %updated = vector.insert %gated into %current[%ordinal] : f32, vector<[%c4]xf32>
@@ -214,8 +231,8 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_up_mix(%neural_enabl
           %sum = vector.extract %sums[%ordinal] : vector<[%c4]xf32> -> f32
           %mean = scalar.mulf %sum, %quarter : f32
           %packed = scalar.fptrunc %mean : f32 to bf16
-          %output = buffer.view %mixed[%origin] : buffer -> view<[%tokens]x2560xbf16>
-          view.store %packed, %output[%token, %feature] : bf16, view<[%tokens]x2560xbf16>
+          %output = buffer.view %mixed[%origin] : buffer -> view<[%tokens]x[%width]xbf16>
+          view.store %packed, %output[%token, %feature] : bf16, view<[%tokens]x[%width]xbf16>
         }
       }
     }
@@ -224,7 +241,9 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_up_mix(%neural_enabl
 }
 
 kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_combine(%neural_enabled: i1) {
-  %groups = index.constant 20 : index
+  %width = config.get @loomify.model.hidden_size : index
+  %channels_per_group = index.constant 128 : index
+  %groups = index.div %width, %channels_per_group : index
   %tokens = config.get @loomify.model.token_capacity : index
   %units = target.execution.unit.count : index
   %groups_per_unit = index.constant 32 : index
@@ -246,7 +265,9 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_combine(%neural_enab
   %lane = kernel.workitem.id<x> : index
   %units = target.execution.unit.count : index
   %groups_per_unit = index.constant 32 : index
-  %groups = index.constant 20 : index
+  %width = config.get @loomify.model.hidden_size : index
+  %channels_per_group = index.constant 128 : index
+  %groups = index.div %width, %channels_per_group : index
   %budget = index.mul %units, %groups_per_unit : index
   %row_budget = index.div %budget, %groups : index
   %direct = index.cmp ule, %tokens, %row_budget : index
@@ -266,26 +287,30 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_combine(%neural_enab
 template.decl @qwen4exp.hc_combine.panel(%tokens: index, %token: index, %group: index, %lane: index, %residual: buffer, %projected: buffer, %injection: buffer, %output: buffer)
 
 template.def<@qwen4exp.hc_combine.panel> device @qwen4exp_hc_combine_panel(%tokens: index, %token: index, %group: index, %lane: index, %residual: buffer, %projected: buffer, %injection: buffer, %output: buffer) {
-  %c5 = index.constant 5 : index
+  %width = config.get @loomify.model.hidden_size : index
+  %channels_per_group = index.constant 512 : index
+  %groups_per_stream = index.div %width, %channels_per_group : index
+  %c8 = index.constant 8 : index
+  %chunks = index.div %width, %c8 : index
   %threads = index.constant 64 : index
-  %stream = index.div %group, %c5 : index
-  %feature_group = index.rem %group, %c5 : index
+  %stream = index.div %group, %groups_per_stream : index
+  %feature_group = index.rem %group, %groups_per_stream : index
   %block = index.madd %feature_group, %threads, %lane : index
   %c0 = index.constant 0 : index
   %origin = index.constant 0 : offset
-  %residual_view = buffer.view %residual[%origin] : buffer -> view<[%tokens]x4x320x8xbf16>
-  %projected_view = buffer.view %projected[%origin] : buffer -> view<[%tokens]x320x8xbf16>
+  %residual_view = buffer.view %residual[%origin] : buffer -> view<[%tokens]x4x[%chunks]x8xbf16>
+  %projected_view = buffer.view %projected[%origin] : buffer -> view<[%tokens]x[%chunks]x8xbf16>
   %injection_view = buffer.view %injection[%origin] : buffer -> view<[%tokens]x4xf32>
-  %output_view = buffer.view %output[%origin] : buffer -> view<[%tokens]x4x320x8xbf16>
-  %stored_residual = vector.load %residual_view[%token, %stream, %block, %c0] : view<[%tokens]x4x320x8xbf16> -> vector<8xbf16>
-  %stored_projected = vector.load %projected_view[%token, %block, %c0] : view<[%tokens]x320x8xbf16> -> vector<8xbf16>
+  %output_view = buffer.view %output[%origin] : buffer -> view<[%tokens]x4x[%chunks]x8xbf16>
+  %stored_residual = vector.load %residual_view[%token, %stream, %block, %c0] : view<[%tokens]x4x[%chunks]x8xbf16> -> vector<8xbf16>
+  %stored_projected = vector.load %projected_view[%token, %block, %c0] : view<[%tokens]x[%chunks]x8xbf16> -> vector<8xbf16>
   %gate = view.load %injection_view[%token, %stream] : view<[%tokens]x4xf32> -> f32
   %residual_values = vector.extf %stored_residual : vector<8xbf16> to vector<8xf32>
   %projected_values = vector.extf %stored_projected : vector<8xbf16> to vector<8xf32>
   %gates = vector.splat %gate : vector<8xf32>
   %sum = vector.fmaf %projected_values, %gates, %residual_values : vector<8xf32>
   %packed = vector.fptrunc %sum : vector<8xf32> to vector<8xbf16>
-  vector.store %packed, %output_view[%token, %stream, %block, %c0] : vector<8xbf16>, view<[%tokens]x4x320x8xbf16>
+  vector.store %packed, %output_view[%token, %stream, %block, %c0] : vector<8xbf16>, view<[%tokens]x4x[%chunks]x8xbf16>
   template.return
 }
 
@@ -294,7 +319,7 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_inject(%active_rows:
   %threads = index.constant 128 : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%four, %active_rows, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%span_arg: buffer, %normalized_arg: buffer, %injection_weight_arg: buffer, %injection_arg: buffer) {
+} launch(%packed: i1, %span_arg: buffer, %normalized_arg: buffer, %injection_weight_arg: buffer, %injection_arg: buffer) {
   %span, %normalized, %injection_weight, %injection = buffer.assume.noalias %span_arg, %normalized_arg, %injection_weight_arg, %injection_arg : buffer, buffer, buffer, buffer
   %capacity = config.get @loomify.model.token_capacity : index
   %end = func.call @qwen4exp_token_count(%span, %capacity) : (buffer, index) -> (index)
@@ -309,21 +334,40 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_inject(%active_rows:
     %c0_index_2 = index.constant 0 : index
     %c8_index = index.constant 8 : index
     %stride = index.constant 1024 : index
-    %width = index.constant 10240 : index
+    %hidden = config.get @loomify.model.hidden_size : index
+    %streams = index.constant 4 : index
+    %width = index.mul %hidden, %streams : index
     %first = index.mul %workitem, %c8_index : index
-    %input_view = buffer.view %normalized[%origin] : buffer -> view<[%capacity]x10240xbf16>
-    %weight_view = buffer.view %injection_weight[%origin] : buffer -> view<4x10240xf32>
-    %initial = vector.splatf 0.0 : vector<8xf32>
-    %parts = scf.for %channel = [%first to %width step %stride](%accumulator = %initial : vector<8xf32>) -> (vector<8xf32>) {
-      %stored = vector.load %input_view[%token, %channel] : view<[%capacity]x10240xbf16> -> vector<8xbf16>
-      %values = vector.extf %stored : vector<8xbf16> to vector<8xf32>
-      %weights = vector.load %weight_view[%row, %channel] : view<4x10240xf32> -> vector<8xf32>
-      %next = vector.fmaf %values, %weights, %accumulator : vector<8xf32>
-      scf.yield %next : vector<8xf32>
-    }
+    %input_view = buffer.view %normalized[%origin] : buffer -> view<[%capacity]x[%width]xbf16>
     %c0_f32 = scalar.constant 0.0 : f32
-    %lane_sum = vector.reduce<addf> %parts, %c0_f32 : vector<8xf32>, f32
-    %wave_sum = kernel.subgroup.reduce<addf> %lane_sum : f32
+    %dot = scf.if %packed -> (f32) {
+      %rank = config.get @qwen4exp.model.hyperconnection_rank : index
+      %weight_row = index.add %rank, %row : index
+      %block = index.constant 32 : index
+      %blocks = index.div %width, %block : index
+      %packed_bytes = index.constant 34 : offset
+      %row_bytes = index.scale %blocks, %packed_bytes : index, offset -> offset
+      %weight_origin = index.scale %weight_row, %row_bytes : index, offset -> offset
+      %bf16_bytes = index.constant 2 : offset
+      %input_bytes = index.scale %width, %bf16_bytes : index, offset -> offset
+      %input_origin = index.scale %token, %input_bytes : index, offset -> offset
+      %threads = index.constant 128 : index
+      %part = func.call @ggml.q8_0.bf16_partial(%width, %input_origin, %weight_origin, %workitem, %threads, %normalized, %injection_weight) : (index, offset, offset, index, index, buffer, buffer) -> (f32)
+      scf.yield %part : f32
+    } else {
+      %weight_view = buffer.view %injection_weight[%origin] : buffer -> view<4x[%width]xf32>
+      %initial = vector.splatf 0.0 : vector<8xf32>
+      %parts = scf.for %channel = [%first to %width step %stride](%accumulator = %initial : vector<8xf32>) -> (vector<8xf32>) {
+        %stored = vector.load %input_view[%token, %channel] : view<[%capacity]x[%width]xbf16> -> vector<8xbf16>
+        %values = vector.extf %stored : vector<8xbf16> to vector<8xf32>
+        %weights = vector.load %weight_view[%row, %channel] : view<4x[%width]xf32> -> vector<8xf32>
+        %next = vector.fmaf %values, %weights, %accumulator : vector<8xf32>
+        scf.yield %next : vector<8xf32>
+      }
+      %lane_sum = vector.reduce<addf> %parts, %c0_f32 : vector<8xf32>, f32
+      scf.yield %lane_sum : f32
+    }
+    %wave_sum = kernel.subgroup.reduce<addf> %dot : f32
     %exchange_bytes = index.constant 16 : offset
     %storage = buffer.alloca<workgroup> align(16) %exchange_bytes : buffer
     %exchange = buffer.view %storage[%origin] : buffer -> view<4xf32>
@@ -335,11 +379,11 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_inject(%active_rows:
     %leader = index.cmp eq, %workitem, %c0_index_2 : index
     scf.if %leader {
       %sums = vector.load %exchange[%c0_index_2] : view<4xf32> -> vector<4xf32>
-      %dot = vector.reduce<addf> %sums, %c0_f32 : vector<4xf32>, f32
+      %total = vector.reduce<addf> %sums, %c0_f32 : vector<4xf32>, f32
       %quarter = scalar.constant 0.25 : f32
       %c1_f32 = scalar.constant 1.0 : f32
       %c2_f32 = scalar.constant 2.0 : f32
-      %scaled = scalar.mulf %dot, %quarter : f32
+      %scaled = scalar.mulf %total, %quarter : f32
       %negative = scalar.negf %scaled : f32
       %exponential = scalar.expf<afn> %negative : f32
       %denominator = scalar.addf %c1_f32, %exponential : f32

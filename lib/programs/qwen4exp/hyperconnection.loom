@@ -2,29 +2,37 @@
 // SPDX-License-Identifier: MIT
 config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]
 
+config.decl @loomify.model.hidden_size : index
+
+config.decl @qwen4exp.model.hyperconnection_rank : index
+
 kernel.decl @qwen4exp_hc_normalize(%enabled: i1, %rows: index) launch(%capacity: index, %count: buffer, %residual: buffer, %gamma: buffer, %normalized: buffer)
 
 kernel.decl @qwen4exp_hc_down(%rows: index) launch(%capacity: index, %count: buffer, %input: buffer, %weight: buffer, %lowrank: buffer)
 
-kernel.decl @qwen4exp_hc_inject(%rows: index) launch(%count: buffer, %normalized: buffer, %weight: buffer, %injection: buffer)
+kernel.decl @qwen4exp_hc_inject(%rows: index) launch(%packed: i1, %count: buffer, %normalized: buffer, %weight: buffer, %injection: buffer)
 
 kernel.decl @qwen4exp_hc_up_mix(%enabled: i1, %rows: index) launch(%capacity: index, %count: buffer, %normalized: buffer, %lowrank: buffer, %weight: buffer, %mixed: buffer)
 
 kernel.decl @qwen4exp_hc_combine(%enabled: i1) launch(%count: buffer, %residual: buffer, %projected: buffer, %injection: buffer, %output: buffer)
 
-command.def public @qwen4exp_hyperconnection() launch(%count: buffer, %residual: buffer, %gamma: view<4x2560xf32>, %down: view<320x320x34xi8>, %up: view<10240x10x34xi8>, %injection_weight: view<4x10240xf32>, %injection: buffer, %mixed: buffer) {
+command.def public @qwen4exp_hyperconnection(%packed: i1) launch(%count: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %injection_weight: buffer, %injection: buffer, %mixed: buffer) {
   %T = config.get @loomify.model.token_capacity : index
-  %wide_bytes = index.constant 20480 : offset
-  %rank_bytes = index.constant 640 : offset
+  %E = config.get @loomify.model.hidden_size : index
+  %rank = config.get @qwen4exp.model.hyperconnection_rank : index
+  %stream_bytes = index.constant 8 : offset
+  %bf16_bytes = index.constant 2 : offset
+  %wide_bytes = index.scale %E, %stream_bytes : index, offset -> offset
+  %rank_bytes = index.scale %rank, %bf16_bytes : index, offset -> offset
   %wide_size = index.scale %T, %wide_bytes : index, offset -> offset
   %rank_size = index.scale %T, %rank_bytes : index, offset -> offset
   %normalized = buffer.alloca<global> align(256) %wide_size : buffer
   %lowrank = buffer.alloca<global> align(256) %rank_size : buffer
   %yes = scalar.constant true : i1
-  kernel.launch @qwen4exp_hc_normalize[%yes, %T](%T, %count, %residual, %gamma, %normalized) : [i1, index](index, buffer, buffer, view<4x2560xf32>, buffer)
-  kernel.launch @qwen4exp_hc_down[%T](%T, %count, %normalized, %down, %lowrank) : [index](index, buffer, buffer, view<320x320x34xi8>, buffer)
-  kernel.launch @qwen4exp_hc_inject[%T](%count, %normalized, %injection_weight, %injection) : [index](buffer, buffer, view<4x10240xf32>, buffer)
-  kernel.launch @qwen4exp_hc_up_mix[%yes, %T](%T, %count, %normalized, %lowrank, %up, %mixed) : [i1, index](index, buffer, buffer, buffer, view<10240x10x34xi8>, buffer)
+  kernel.launch @qwen4exp_hc_normalize[%yes, %T](%T, %count, %residual, %gamma, %normalized) : [i1, index](index, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_hc_down[%T](%T, %count, %normalized, %down, %lowrank) : [index](index, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_hc_inject[%T](%packed, %count, %normalized, %injection_weight, %injection) : [index](i1, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_hc_up_mix[%yes, %T](%T, %count, %normalized, %lowrank, %up, %mixed) : [i1, index](index, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 

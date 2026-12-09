@@ -3,9 +3,9 @@
 // Bounded endpoint profile; original source rows are qualified separately.
 kernel.decl @qwen4exp_embedding() launch(%epoch: buffer, %ids: buffer, %weight: buffer, %output: buffer)
 
-kernel.decl @qwen4exp_gdn_coefficients(%rows: index) launch(%epoch: buffer, %input: buffer, %aw: buffer, %bw: buffer, %a: buffer, %b: buffer)
+kernel.decl @qwen4exp_gdn_coefficients(%rows: index) launch(%packed: i1, %epoch: buffer, %input: buffer, %aw: buffer, %bw: buffer, %a: buffer, %b: buffer)
 
-command.decl @qwen4exp_head() launch(%epoch: buffer, %residual: buffer, %gamma: view<4x2560xf32>, %down: view<320x320x34xi8>, %up: view<10240x10x34xi8>, %weight: buffer, %ids: buffer)
+command.decl @qwen4exp_head() launch(%epoch: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %weight: buffer, %ids: buffer)
 
 func.def @io.count(%epoch: buffer) -> (index) {
   %o = index.constant 0 : offset
@@ -171,7 +171,8 @@ kernel.def @io.coefficient_seed_kernel() {
 command.def public @io.coefficient_actual() launch(%epoch: buffer, %input: buffer, %aw: buffer, %bw: buffer, %alpha: buffer, %beta: buffer) {
   %T = index.constant 17 : index
   kernel.launch @io.coefficient_seed_kernel(%input, %aw, %bw) : (buffer, buffer, buffer)
-  kernel.launch @qwen4exp_gdn_coefficients[%T](%epoch, %input, %aw, %bw, %alpha, %beta) : [index](buffer, buffer, buffer, buffer, buffer, buffer)
+  %packed = scalar.constant false : i1
+  kernel.launch @qwen4exp_gdn_coefficients[%T](%packed, %epoch, %input, %aw, %bw, %alpha, %beta) : [index](i1, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -256,10 +257,7 @@ command.def public @io.head_actual() launch(%epoch: buffer, %residual: buffer, %
   %want = scalar.constant true : i1
   %o = index.constant 0 : offset
   kernel.launch @io.head_seed_kernel(%want, %epoch, %residual, %weight) : (i1, buffer, buffer, buffer)
-  %g = buffer.view %gamma[%o] : buffer -> view<4x2560xf32>
-  %d = buffer.view %down[%o] : buffer -> view<320x320x34xi8>
-  %u = buffer.view %up[%o] : buffer -> view<10240x10x34xi8>
-  command.launch @qwen4exp_head(%epoch, %residual, %g, %d, %u, %weight, %ids) : (buffer, buffer, view<4x2560xf32>, view<320x320x34xi8>, view<10240x10x34xi8>, buffer, buffer)
+  command.launch @qwen4exp_head(%epoch, %residual, %gamma, %down, %up, %weight, %ids) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -286,10 +284,7 @@ command.def public @io.no_head_actual() launch(%epoch: buffer, %residual: buffer
   %want = scalar.constant false : i1
   %o = index.constant 0 : offset
   kernel.launch @io.head_seed_kernel(%want, %epoch, %residual, %weight) : (i1, buffer, buffer, buffer)
-  %g = buffer.view %gamma[%o] : buffer -> view<4x2560xf32>
-  %d = buffer.view %down[%o] : buffer -> view<320x320x34xi8>
-  %u = buffer.view %up[%o] : buffer -> view<10240x10x34xi8>
-  command.launch @qwen4exp_head(%epoch, %residual, %g, %d, %u, %weight, %ids) : (buffer, buffer, view<4x2560xf32>, view<320x320x34xi8>, view<10240x10x34xi8>, buffer, buffer)
+  command.launch @qwen4exp_head(%epoch, %residual, %gamma, %down, %up, %weight, %ids) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 

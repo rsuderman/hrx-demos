@@ -21,7 +21,7 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_q8_project(%columns: in
   %threads = index.constant 128 : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%groups, %workers, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%width_arg: index, %columns_arg: index, %count_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
+} launch(%width_arg: index, %columns_arg: index, %weight_base: offset, %count_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
   %count, %input, %weight, %output = buffer.assume.noalias %count_arg, %input_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer
   %K = index.assume %width_arg [range(%width_arg, 32, 32768), multiple_of(%width_arg, 32)] : index
   %N = index.assume %columns_arg [range(%columns_arg, 1, 32768)] : index
@@ -39,7 +39,8 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_q8_project(%columns: in
     %two = index.constant 2 : offset
     %blocks = index.div %K, %step : index
     %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset
-    %wo = index.scale %row, %row_bytes : index, offset -> offset
+    %row_origin = index.scale %row, %row_bytes : index, offset -> offset
+    %wo = index.add %weight_base, %row_origin : offset
     %input_bytes = index.scale %K, %two : index, offset -> offset
     %first = kernel.workgroup.id<y> : index
     %stride = kernel.workgroup.count<y> : index

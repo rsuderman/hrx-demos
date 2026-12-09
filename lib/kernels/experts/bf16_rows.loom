@@ -118,6 +118,14 @@ func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %co
 
 func.decl pure @llm.experts.row_bytes(%tag: index, %width: index) -> (offset)
 
+config.decl @llm.experts.bf16.hidden_size : index
+
+config.decl @llm.experts.bf16.expert_width : index
+
+config.decl @llm.experts.bf16.expert_count : index
+
+config.decl @llm.experts.bf16.active_experts : index
+
 target.decl @llm.platform.target.wave32
 
 // This BF16 publication preserves the donor's explicit exponential/divide
@@ -133,18 +141,21 @@ func.def inline @llm.experts.bf16_swiglu(%gate: f32, %up: f32) -> (bf16) {
   func.return %packed : bf16
 }
 
-// Finite K2560/F640, E512/top10 profile. Shared projections use the identical
+// Shared projections use the same
 // contraction with one logical expert and one slot, keeping BF16 boundaries.
 // The typed operation supplies literal flags/formats and exact weight extents.
 kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_project(%capacity: index, %gate_tag: index, %up_tag: index, %gated: i1, %shared: i1) {
   %bounded = index.assume %capacity [range(%capacity, 1, 512)] : index
   %one = index.constant 1 : index
-  %ten = index.constant 10 : index
-  %gate_groups = index.constant 160 : index
-  %down_groups = index.constant 640 : index
+  %active_experts = config.get @llm.experts.bf16.active_experts : index
+  %E = config.get @llm.experts.bf16.hidden_size : index
+  %F = config.get @llm.experts.bf16.expert_width : index
+  %four = index.constant 4 : index
+  %gate_groups = index.div %F, %four : index
+  %down_groups = index.div %E, %four : index
   %threads = index.constant 128 : index
   %groups = scf.select %gated, %gate_groups, %down_groups : index
-  %slots = scf.select %shared, %one, %ten : index
+  %slots = scf.select %shared, %one, %active_experts : index
   kernel.launch.config workgroups(%groups, %bounded, %slots) workgroup_size(%threads, %one, %one) : index
 } launch(%capacity_arg: index, %gate_tag: index, %up_tag: index, %gated: i1, %shared: i1, %count: buffer, %input: buffer, %ids: buffer, %gate_weight: buffer, %up_weight: buffer, %output: buffer) {
   %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
@@ -155,13 +166,13 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_project(%capaci
   scf.if %active {
     %origin = index.constant 0 : offset
     %zero = index.constant 0 : index
-    %ten = index.constant 10 : index
+    %active_experts = config.get @llm.experts.bf16.active_experts : index
     %four = index.constant 4 : index
-    %model_width = index.constant 2560 : index
-    %hidden_width = index.constant 640 : index
+    %model_width = config.get @llm.experts.bf16.hidden_size : index
+    %hidden_width = config.get @llm.experts.bf16.expert_width : index
     %width = scf.select %gated, %model_width, %hidden_width : index
     %features = scf.select %gated, %hidden_width, %model_width : index
-    %slots = scf.select %shared, %one, %ten : index
+    %slots = scf.select %shared, %one, %active_experts : index
     %slot = kernel.workgroup.id<z> : index
     %group = kernel.workgroup.id<x> : index
     %wave = kernel.subgroup.id : index
@@ -172,12 +183,13 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_project(%capaci
     %within = scalar.andi %within_slot, %within_feature : i1
     scf.if %within {
       %zero_i32 = scalar.constant 0 : i32
-      %limit_i32 = scalar.constant 512 : i32
+      %expert_count = config.get @llm.experts.bf16.expert_count : index
+      %limit_i32 = index.cast %expert_count : index to i32
       %expert = scf.if %shared -> (i32) {
         scf.yield %zero_i32 : i32
       } else {
-        %ids_view = buffer.view %ids[%origin] : buffer -> view<[%capacity]x10xi32>
-        %id = view.load %ids_view[%token, %slot] : view<[%capacity]x10xi32> -> i32
+        %ids_view = buffer.view %ids[%origin] : buffer -> view<[%capacity]x[%active_experts]xi32>
+        %id = view.load %ids_view[%token, %slot] : view<[%capacity]x[%active_experts]xi32> -> i32
         scf.yield %id : i32
       }
       %nonnegative = scalar.cmpi sge, %expert, %zero_i32 : i32
@@ -222,8 +234,11 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_project(%capaci
 // lane and the donor's block order over the original BF16 activation row.
 kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_router(%capacity: index) {
   %bounded = index.assume %capacity [range(%capacity, 1, 512)] : index
-  %groups = index.constant 129 : index
+  %expert_count = config.get @llm.experts.bf16.expert_count : index
+  %four = index.constant 4 : index
+  %base_groups = index.div %expert_count, %four : index
   %one = index.constant 1 : index
+  %groups = index.add %base_groups, %one : index
   %threads = index.constant 128 : index
   kernel.launch.config workgroups(%groups, %bounded, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%capacity_arg: index, %count: buffer, %input: buffer, %router: buffer, %shared_weight: buffer, %logits: buffer, %shared_gate: buffer) {
@@ -236,30 +251,32 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_router(%capacit
     %group = kernel.workgroup.id<x> : index
     %wave = kernel.subgroup.id : index
     %column = index.madd %group, %four, %wave : index
-    %end = index.constant 513 : index
+    %expert_count = config.get @llm.experts.bf16.expert_count : index
+    %end = index.add %expert_count, %one : index
     %live = index.cmp ult, %column, %end : index
     scf.if %live {
-      %route_end = index.constant 512 : index
-      %is_router = index.cmp ult, %column, %route_end : index
+      %is_router = index.cmp ult, %column, %expert_count : index
       %zero = index.constant 0 : index
       %row = scf.select %is_router, %column, %zero : index
       %weight = scf.select %is_router, %router, %shared_weight : buffer
-      %row_bytes = index.constant 10240 : offset
+      %E = config.get @llm.experts.bf16.hidden_size : index
+      %f32_bytes = index.constant 4 : offset
+      %row_bytes = index.scale %E, %f32_bytes : index, offset -> offset
       %weight_origin = index.scale %row, %row_bytes : index, offset -> offset
       %origin = index.constant 0 : offset
-      %input_view = buffer.view %input[%origin] : buffer -> view<[%capacity]x2560xbf16>
-      %weight_view = buffer.view %weight[%weight_origin] : buffer -> view<2560xf32>
+      %input_view = buffer.view %input[%origin] : buffer -> view<[%capacity]x[%E]xbf16>
+      %weight_view = buffer.view %weight[%weight_origin] : buffer -> view<[%E]xf32>
       %lane = kernel.subgroup.lane.id : index
       %eight = index.constant 8 : index
       %lane_begin = index.mul %lane, %eight : index
-      %ten = index.constant 10 : index
       %stride = index.constant 256 : index
+      %blocks = index.div %E, %stride : index
       %seed = vector.splatf 0.0 : vector<8xf32>
-      %partial = scf.for %block = [%zero to %ten step %one](%sum = %seed : vector<8xf32>) -> (vector<8xf32>) {
+      %partial = scf.for %block = [%zero to %blocks step %one](%sum = %seed : vector<8xf32>) -> (vector<8xf32>) {
         %channel = index.madd %block, %stride, %lane_begin : index
-        %stored = vector.load %input_view[%token, %channel] : view<[%capacity]x2560xbf16> -> vector<8xbf16>
+        %stored = vector.load %input_view[%token, %channel] : view<[%capacity]x[%E]xbf16> -> vector<8xbf16>
         %values = vector.extf %stored : vector<8xbf16> to vector<8xf32>
-        %weights = vector.load %weight_view[%channel] : view<2560xf32> -> vector<8xf32>
+        %weights = vector.load %weight_view[%channel] : view<[%E]xf32> -> vector<8xf32>
         %next = vector.fmaf %values, %weights, %sum : vector<8xf32>
         scf.yield %next : vector<8xf32>
       }
@@ -269,8 +286,8 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_router(%capacit
       %leader = index.cmp eq, %lane, %zero : index
       scf.if %leader {
         scf.if %is_router {
-          %view = buffer.view %logits[%origin] : buffer -> view<[%capacity]x512xf32>
-          view.store %sum, %view[%token, %column] : f32, view<[%capacity]x512xf32>
+          %view = buffer.view %logits[%origin] : buffer -> view<[%capacity]x[%expert_count]xf32>
+          view.store %sum, %view[%token, %column] : f32, view<[%capacity]x[%expert_count]xf32>
         } else {
           %unit = scalar.constant 1.0 : f32
           %negative = scalar.negf %sum : f32
@@ -289,7 +306,9 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_router(%capacit
 kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_combine(%capacity: index) {
   %bounded = index.assume %capacity [range(%capacity, 1, 512)] : index
   %one = index.constant 1 : index
-  %threads = index.constant 320 : index
+  %E = config.get @llm.experts.bf16.hidden_size : index
+  %eight = index.constant 8 : index
+  %threads = index.div %E, %eight : index
   kernel.launch.config workgroups(%bounded, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%capacity_arg: index, %count: buffer, %experts: buffer, %weights: buffer, %shared: buffer, %gate: buffer, %output: buffer) {
   %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
@@ -300,28 +319,31 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_combine(%capaci
     %origin = index.constant 0 : offset
     %feature = kernel.workitem.id<x> : index
     %zero = index.constant 0 : index
-    %ten = index.constant 10 : index
-    %experts_view = buffer.view %experts[%origin] : buffer -> view<[%capacity]x10x320x8xbf16>
-    %weights_view = buffer.view %weights[%origin] : buffer -> view<[%capacity]x10xf32>
-    %shared_view = buffer.view %shared[%origin] : buffer -> view<[%capacity]x320x8xbf16>
+    %active_experts = config.get @llm.experts.bf16.active_experts : index
+    %E = config.get @llm.experts.bf16.hidden_size : index
+    %eight = index.constant 8 : index
+    %channels = index.div %E, %eight : index
+    %experts_view = buffer.view %experts[%origin] : buffer -> view<[%capacity]x[%active_experts]x[%channels]x8xbf16>
+    %weights_view = buffer.view %weights[%origin] : buffer -> view<[%capacity]x[%active_experts]xf32>
+    %shared_view = buffer.view %shared[%origin] : buffer -> view<[%capacity]x[%channels]x8xbf16>
     %gate_view = buffer.view %gate[%origin] : buffer -> view<[%capacity]xf32>
-    %output_view = buffer.view %output[%origin] : buffer -> view<[%capacity]x320x8xbf16>
+    %output_view = buffer.view %output[%origin] : buffer -> view<[%capacity]x[%channels]x8xbf16>
     %seed = vector.splatf 0.0 : vector<8xf32>
-    %routed = scf.for %slot = [%zero to %ten step %one](%prior = %seed : vector<8xf32>) -> (vector<8xf32>) {
-      %stored = vector.load %experts_view[%token, %slot, %feature, %zero] : view<[%capacity]x10x320x8xbf16> -> vector<8xbf16>
+    %routed = scf.for %slot = [%zero to %active_experts step %one](%prior = %seed : vector<8xf32>) -> (vector<8xf32>) {
+      %stored = vector.load %experts_view[%token, %slot, %feature, %zero] : view<[%capacity]x[%active_experts]x[%channels]x8xbf16> -> vector<8xbf16>
       %values = vector.extf %stored : vector<8xbf16> to vector<8xf32>
-      %weight = view.load %weights_view[%token, %slot] : view<[%capacity]x10xf32> -> f32
+      %weight = view.load %weights_view[%token, %slot] : view<[%capacity]x[%active_experts]xf32> -> f32
       %factor = vector.splat %weight : vector<8xf32>
       %next = vector.fmaf %values, %factor, %prior : vector<8xf32>
       scf.yield %next : vector<8xf32>
     }
-    %shared_stored = vector.load %shared_view[%token, %feature, %zero] : view<[%capacity]x320x8xbf16> -> vector<8xbf16>
+    %shared_stored = vector.load %shared_view[%token, %feature, %zero] : view<[%capacity]x[%channels]x8xbf16> -> vector<8xbf16>
     %shared_values = vector.extf %shared_stored : vector<8xbf16> to vector<8xf32>
     %gate_value = view.load %gate_view[%token] : view<[%capacity]xf32> -> f32
     %factor = vector.splat %gate_value : vector<8xf32>
     %sum = vector.fmaf %shared_values, %factor, %routed : vector<8xf32>
     %packed = vector.fptrunc %sum : vector<8xf32> to vector<8xbf16>
-    vector.store %packed, %output_view[%token, %feature, %zero] : vector<8xbf16>, view<[%capacity]x320x8xbf16>
+    vector.store %packed, %output_view[%token, %feature, %zero] : vector<8xbf16>, view<[%capacity]x[%channels]x8xbf16>
   }
   kernel.return
 }

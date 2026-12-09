@@ -5,6 +5,8 @@ config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1
 
 config.decl @loomify.model.context_capacity : %value: index where [range(%value, 64, 262144), multiple_of(%value, 64)]
 
+config.decl @loomify.model.query_heads : index
+
 func.decl @qwen4exp_qsa_token_count(%epoch: buffer, %capacity: index) -> (index)
 
 func.decl @qwen4exp_qsa_token_binding(%mapping: buffer, %token: index) -> (index, index, index, index)
@@ -18,7 +20,7 @@ func.decl pure @llm.attention.merge_partial_v8_fma_f32(%old_maximum: f32, %old_d
 target.decl @llm.platform.target.wave32
 
 kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_partial(%query_count: index) {
-  %heads = index.constant 24 : index
+  %heads = config.get @loomify.model.query_heads : index
   %waves = index.constant 8 : index
   %wave_size = index.constant 32 : index
   %threads = index.mul %waves, %wave_size : index
@@ -38,6 +40,7 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_partial(%
   %active = index.cmp ult, %token, %end : index
   scf.if %active {
     %head = kernel.workgroup.id<x> : index
+    %heads = config.get @loomify.model.query_heads : index
     %lane = kernel.subgroup.lane.id : index
     %wave = kernel.subgroup.id : index
     %partitions = index.constant 8 : index
@@ -49,11 +52,12 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_partial(%
     %c1 = index.constant 1 : index
     %c4 = index.constant 4 : index
     %c8 = index.constant 8 : index
-    %c12 = index.constant 12 : index
+    %kv_heads = index.constant 2 : index
+    %group_size = index.div %heads, %kv_heads : index
     %width = index.constant 256 : index
     %channel = index.mul %lane, %c8 : index
     %gate_channel = index.add %width, %channel : index
-    %kv_head = index.div %head, %c12 : index
+    %kv_head = index.div %head, %group_size : index
     %position, %row, %begin, %first = func.call @qwen4exp_qsa_token_binding(%mapping, %token) : (buffer, index) -> (index, index, index, index)
     %key_base = func.call @qwen4exp_qsa_cache_origin(%rows, %row, %key_origin) : (buffer, index, offset) -> (offset)
     %value_base = func.call @qwen4exp_qsa_cache_origin(%rows, %row, %value_origin) : (buffer, index, offset) -> (offset)
@@ -61,16 +65,16 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_partial(%
     %visible_value = index.add %position, %c1 : index
     %visible = index.assume %visible_value [range(%visible_value, 1, %capacity)] : index
     %origin = index.constant 0 : offset
-    %query_view = buffer.view %queries[%origin] : buffer -> view<[%tokens]x24x256xbf16>
-    %gate_view = buffer.view %query_gate[%origin] : buffer -> view<[%tokens]x24x512xbf16>
+    %query_view = buffer.view %queries[%origin] : buffer -> view<[%tokens]x[%heads]x256xbf16>
+    %gate_view = buffer.view %query_gate[%origin] : buffer -> view<[%tokens]x[%heads]x512xbf16>
     %blocks = index.div %pool, %c4 : index
     %key_layout = encoding.layout.strided [4096, 2048, 64, 16, 1] : encoding<layout>
     %key_view = buffer.view %arena[%key_base] : buffer -> view<[%blocks]x2x16x4x16xbf16, %key_layout>
     %value_layout = encoding.layout.strided [4096, 2048, 1, 4] : encoding<layout>
     %value_view = buffer.view %arena[%value_base] : buffer -> view<[%blocks]x2x4x256xbf16, %value_layout>
     %ids_view = buffer.view %selected_blocks[%origin] : buffer -> view<[%tokens]x512xi32>
-    %output_view = buffer.view %output[%origin] : buffer -> view<[%partial_rows]x24x8x258xf32>
-    %query = vector.load %query_view[%token, %head, %channel] : view<[%tokens]x24x256xbf16> -> vector<8xbf16>
+    %output_view = buffer.view %output[%origin] : buffer -> view<[%partial_rows]x[%heads]x8x258xf32>
+    %query = vector.load %query_view[%token, %head, %channel] : view<[%tokens]x[%heads]x256xbf16> -> vector<8xbf16>
     %budget = index.constant 512 : index
     %complete = index.div %visible, %c4 : index
     %sparse = index.cmp ugt, %complete, %budget : index
@@ -212,10 +216,10 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_partial(%
         %next_maximum, %next_denominator, %next_accumulated = func.call pure @llm.attention.merge_partial_v8_fma_f32(%old_maximum, %old_denominator, %old_accumulated, %part_maximum, %part_denominator, %part_accumulated) : (f32, f32, vector<8xf32>, f32, f32, vector<8xf32>) -> (f32, f32, vector<8xf32>)
         scf.yield %next_maximum, %next_denominator, %next_accumulated : f32, f32, vector<8xf32>
       }
-      vector.store %merged_accumulated, %output_view[%token, %head, %split, %channel] : vector<8xf32>, view<[%partial_rows]x24x8x258xf32>
+      vector.store %merged_accumulated, %output_view[%token, %head, %split, %channel] : vector<8xf32>, view<[%partial_rows]x[%heads]x8x258xf32>
       scf.if %leader {
-        view.store %merged_maximum, %output_view[%token, %head, %split, 256] : f32, view<[%partial_rows]x24x8x258xf32>
-        view.store %merged_denominator, %output_view[%token, %head, %split, 257] : f32, view<[%partial_rows]x24x8x258xf32>
+        view.store %merged_maximum, %output_view[%token, %head, %split, 256] : f32, view<[%partial_rows]x[%heads]x8x258xf32>
+        view.store %merged_denominator, %output_view[%token, %head, %split, 257] : f32, view<[%partial_rows]x[%heads]x8x258xf32>
       }
     }
   }
@@ -223,7 +227,7 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_partial(%
 }
 
 kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_merge(%query_count: index) {
-  %heads = index.constant 24 : index
+  %heads = config.get @loomify.model.query_heads : index
   %threads = index.constant 32 : index
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%heads, %query_count, %c1) workgroup_size(%threads, %c1, %c1) : index
@@ -235,6 +239,7 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_merge(%qu
   %active = index.cmp ult, %token, %end : index
   scf.if %active {
     %head = kernel.workgroup.id<x> : index
+    %heads = config.get @loomify.model.query_heads : index
     %lane = kernel.subgroup.lane.id : index
     %c0_index = index.constant 0 : index
     %c1 = index.constant 1 : index
@@ -244,16 +249,16 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_merge(%qu
     %gate_channel = index.add %width, %channel : index
     %splits = index.constant 8 : index
     %origin = index.constant 0 : offset
-    %partials = buffer.view %partial_buffer[%origin] : buffer -> view<[%partial_rows]x24x8x258xf32>
-    %gate_view = buffer.view %query_gate[%origin] : buffer -> view<[%tokens]x24x512xbf16>
-    %output_view = buffer.view %output[%origin] : buffer -> view<[%tokens]x24x256xbf16>
+    %partials = buffer.view %partial_buffer[%origin] : buffer -> view<[%partial_rows]x[%heads]x8x258xf32>
+    %gate_view = buffer.view %query_gate[%origin] : buffer -> view<[%tokens]x[%heads]x512xbf16>
+    %output_view = buffer.view %output[%origin] : buffer -> view<[%tokens]x[%heads]x256xbf16>
     %c0 = scalar.constant 0.0 : f32
     %initial_maximum = scalar.constant -3.4028234660000002e+38 : f32
     %c0v = vector.splatf 0.0 : vector<8xf32>
     %merged_maximum, %merged_denominator, %merged_accumulated = scf.for %part = [%c0_index to %splits step %c1](%old_maximum = %initial_maximum : f32, %old_denominator = %c0 : f32, %old_accumulated = %c0v : vector<8xf32>) -> (f32, f32, vector<8xf32>) {
-      %part_maximum = view.load %partials[%token, %head, %part, 256] : view<[%partial_rows]x24x8x258xf32> -> f32
-      %part_denominator = view.load %partials[%token, %head, %part, 257] : view<[%partial_rows]x24x8x258xf32> -> f32
-      %part_accumulated = vector.load %partials[%token, %head, %part, %channel] : view<[%partial_rows]x24x8x258xf32> -> vector<8xf32>
+      %part_maximum = view.load %partials[%token, %head, %part, 256] : view<[%partial_rows]x[%heads]x8x258xf32> -> f32
+      %part_denominator = view.load %partials[%token, %head, %part, 257] : view<[%partial_rows]x[%heads]x8x258xf32> -> f32
+      %part_accumulated = vector.load %partials[%token, %head, %part, %channel] : view<[%partial_rows]x[%heads]x8x258xf32> -> vector<8xf32>
       %next_maximum, %next_denominator, %next_accumulated = func.call pure @llm.attention.merge_partial_v8_fma_f32(%old_maximum, %old_denominator, %old_accumulated, %part_maximum, %part_denominator, %part_accumulated) : (f32, f32, vector<8xf32>, f32, f32, vector<8xf32>) -> (f32, f32, vector<8xf32>)
       scf.yield %next_maximum, %next_denominator, %next_accumulated : f32, f32, vector<8xf32>
     }
@@ -261,7 +266,7 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_merge(%qu
     %weighted = vector.divf %merged_accumulated, %merged_denominators : vector<8xf32>
     %attention_bf16 = vector.fptrunc %weighted : vector<8xf32> to vector<8xbf16>
     %attention = vector.extf %attention_bf16 : vector<8xbf16> to vector<8xf32>
-    %gate_packed = vector.load %gate_view[%token, %head, %gate_channel] : view<[%tokens]x24x512xbf16> -> vector<8xbf16>
+    %gate_packed = vector.load %gate_view[%token, %head, %gate_channel] : view<[%tokens]x[%heads]x512xbf16> -> vector<8xbf16>
     %gate = vector.extf %gate_packed : vector<8xbf16> to vector<8xf32>
     %negative = vector.negf %gate : vector<8xf32>
     %exponential = vector.expf<afn> %negative : vector<8xf32>
@@ -269,7 +274,7 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_merge(%qu
     %gate_denominator = vector.addf %c1v, %exponential : vector<8xf32>
     %gated = vector.divf %attention, %gate_denominator : vector<8xf32>
     %output_packed = vector.fptrunc %gated : vector<8xf32> to vector<8xbf16>
-    vector.store %output_packed, %output_view[%token, %head, %channel] : vector<8xbf16>, view<[%tokens]x24x256xbf16>
+    vector.store %output_packed, %output_view[%token, %head, %channel] : vector<8xbf16>, view<[%tokens]x[%heads]x256xbf16>
   }
   kernel.return
 }

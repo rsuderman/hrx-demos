@@ -30,7 +30,7 @@ def main():
     primitive = load(paths["bf16_fixtures.py"], "ffn_bf16")
     out = h.Emit(model_width=2560, hidden=640, experts=512, fanout=10)
     out.add(
-        "template.decl @llm.ffn.bf16_routed(%C:index,%GT:index,%UT:index,%DT:index,%G:index,%U:index,%D:index,%count:view<3xi32>,%input:view<[%C]x2560xbf16>,%router:view<512x2560xf32>,%shared_gate:view<2560xf32>,%gate:view<[%G]xi8>,%up:view<[%U]xi8>,%down:view<[%D]xi8>,%sg:view<640x80x34xi8>,%su:view<640x80x34xi8>,%sd:view<2560x20x34xi8>,%output:view<[%C]x2560xbf16>)"
+        "template.decl @llm.ffn.bf16_routed(%C:index,%E:index,%F:index,%N:index,%EB:index,%FB:index,%GT:index,%UT:index,%DT:index,%G:index,%U:index,%D:index,%count:view<3xi32>,%input:view<[%C]x[%E]xbf16>,%router:view<[%N]x[%E]xf32>,%shared_gate:view<[%E]xf32>,%gate:view<[%G]xi8>,%up:view<[%U]xi8>,%down:view<[%D]xi8>,%sg:view<[%F]x[%EB]x34xi8>,%su:view<[%F]x[%EB]x34xi8>,%sd:view<[%E]x[%FB]x34xi8>,%output:view<[%C]x[%E]xbf16>)"
     )
     cases = (
         (1, 1, 12, 13, 7),
@@ -228,6 +228,11 @@ def main():
   %G=index.constant {sizes['gate']}:index
   %U=index.constant {sizes['up']}:index
   %D=index.constant {sizes['down']}:index
+  %E=index.constant 2560:index
+  %F=index.constant 640:index
+  %N=index.constant 512:index
+  %EB=index.constant 80:index
+  %FB=index.constant 20:index
   %origin=index.constant 0:offset
 """
         types = {
@@ -248,9 +253,9 @@ def main():
                 f"  %v_{key}=buffer.view %{key}[%origin]:buffer -> view<{types[key]}>\n"
             )
         body += (
-            "  template.apply<@llm.ffn.bf16_routed>(%C,%GT,%UT,%DT,%G,%U,%D,"
+            "  template.apply<@llm.ffn.bf16_routed>(%C,%E,%F,%N,%EB,%FB,%GT,%UT,%DT,%G,%U,%D,"
             + ",".join("%v_" + key for key in args)
-            + "):(index,index,index,index,index,index,index,"
+            + "):(index,index,index,index,index,index,index,index,index,index,index,index,"
             + ",".join("view<" + types[key] + ">" for key in args)
             + ")"
         )

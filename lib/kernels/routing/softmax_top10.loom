@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MIT
 // Selection/softmax tree from installed Flash-Next279afe36 kernel/routing.loom.
 // A uniform existing count guard replaces donor span/worker scheduling.
+config.decl @llm.experts.bf16.expert_count : index
+
+config.decl @llm.experts.bf16.active_experts : index
+
 target.decl @llm.platform.target.wave32
 
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
@@ -21,7 +25,8 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_top10(%capac
     %thread = kernel.workitem.id<x> : index
     %c0_index = index.constant 0 : index
     %c1 = index.constant 1 : index
-    %c10 = index.constant 10 : index
+    %selected = config.get @llm.experts.bf16.active_experts : index
+    %expert_count = config.get @llm.experts.bf16.expert_count : index
     %threads = index.constant 256 : index
     %origin = index.constant 0 : offset
     %second = index.add %thread, %threads : index
@@ -30,14 +35,20 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_top10(%capac
     %largest_id = scalar.constant 2147483647 : i32
     %negative_infinity = scalar.constant -inf : f32
     %c0 = scalar.constant 0.0 : f32
-    %logits_view = buffer.view %logits[%origin] : buffer -> view<[%capacity]x512xf32>
-    %ids_view = buffer.view %ids[%origin] : buffer -> view<[%capacity]x10xi32>
-    %weights_view = buffer.view %weights[%origin] : buffer -> view<[%capacity]x10xf32>
-    %first_score = view.load %logits_view[%token, %thread] : view<[%capacity]x512xf32> -> f32
-    %second_score = view.load %logits_view[%token, %second] : view<[%capacity]x512xf32> -> f32
-    // The first ten lanes retain the selected pairs until softmax finishes.
+    %logits_view = buffer.view %logits[%origin] : buffer -> view<[%capacity]x[%expert_count]xf32>
+    %ids_view = buffer.view %ids[%origin] : buffer -> view<[%capacity]x[%selected]xi32>
+    %weights_view = buffer.view %weights[%origin] : buffer -> view<[%capacity]x[%selected]xf32>
+    %first_score = view.load %logits_view[%token, %thread] : view<[%capacity]x[%expert_count]xf32> -> f32
+    %has_second = index.cmp ult, %second, %expert_count : index
+    %second_score = scf.if %has_second -> (f32) {
+      %score = view.load %logits_view[%token, %second] : view<[%capacity]x[%expert_count]xf32> -> f32
+      scf.yield %score : f32
+    } else {
+      scf.yield %negative_infinity : f32
+    }
+    // The first lanes retain the selected pairs until softmax finishes.
     // Global output is publication, not temporary score/exponential storage.
-    %unused_first, %unused_second, %owned_score, %owned_id = scf.for %selection = [%c0_index to %c10 step %c1](%first = %first_score : f32, %other = %second_score : f32, %current_score = %c0 : f32, %current_id = %largest_id : i32) -> (f32, f32, f32, i32) {
+    %unused_first, %unused_second, %owned_score, %owned_id = scf.for %selection = [%c0_index to %selected step %c1](%first = %first_score : f32, %other = %second_score : f32, %current_score = %c0 : f32, %current_id = %largest_id : i32) -> (f32, f32, f32, i32) {
       %second_precedes = scalar.cmpf ogt, %other, %first : f32
       %local_score = scf.select %second_precedes, %other, %first : f32
       %local_id = scf.select %second_precedes, %second_id, %first_id : i32
@@ -62,18 +73,18 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_top10(%capac
       %shifted = scalar.subf %owned_score, %maximum : f32
       %exponential = scalar.expf<afn> %shifted : f32
       // Preserve the original selection-ordered F32 denominator. Every lane
-      // remains active while broadcasting the ten retained exponentials.
-      %sum = scf.for %selection = [%c0_index to %c10 step %c1](%total = %c0 : f32) -> (f32) {
+      // remains active while broadcasting the retained exponentials.
+      %sum = scf.for %selection = [%c0_index to %selected step %c1](%total = %c0 : f32) -> (f32) {
         %source_lane = index.cast %selection : index to i32
         %term = kernel.subgroup.broadcast %exponential from %source_lane : f32, i32
         %next = scalar.addf %total, %term : f32
         scf.yield %next : f32
       }
-      %publishes = index.cmp ult, %thread, %c10 : index
+      %publishes = index.cmp ult, %thread, %selected : index
       scf.if %publishes {
         %normalized = scalar.divf %exponential, %sum : f32
-        view.store %owned_id, %ids_view[%token, %thread] : i32, view<[%capacity]x10xi32>
-        view.store %normalized, %weights_view[%token, %thread] : f32, view<[%capacity]x10xf32>
+        view.store %owned_id, %ids_view[%token, %thread] : i32, view<[%capacity]x[%selected]xi32>
+        view.store %normalized, %weights_view[%token, %thread] : f32, view<[%capacity]x[%selected]xf32>
       }
     }
   }

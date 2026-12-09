@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Bounded nonzero PLE assembly with a16-row synthetic table. Original GGUF
 // hash/address/selected-row witnesses are distinct and retain full geometry.
-command.decl @qwen4exp_ple(%token_origin: offset, %conv_origin: offset) launch(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %table: buffer, %key_weight: view<10240x80x34xi8>, %value_weight: view<2560x80x34xi8>, %kg: view<4x2560xf32>, %qg: view<4x2560xf32>, %cg: view<4x2560xf32>, %conv_weight: view<10240x4xf32>, %residual: buffer, %output: buffer)
+command.decl @qwen4exp_ple(%token_origin: offset, %conv_origin: offset) launch(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %table: buffer, %key_weight: buffer, %value_weight: buffer, %kg: buffer, %qg: buffer, %cg: buffer, %conv_weight: buffer, %residual: buffer, %output: buffer)
 
 func.def @pc.packet(%n: index, %p: index, %begin: index, %epoch: buffer, %rows: buffer) {
   %o = index.constant 0 : offset
@@ -224,13 +224,7 @@ command.def public @pc.n0.p0.actual() launch(%epoch: buffer, %rows: buffer, %tok
   kernel.launch @pc.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
   kernel.launch @pc.seed_kernel(%tokens, %state) : (buffer, buffer)
   kernel.launch @pc.weights_kernel(%state, %table, %key, %value, %cw, %residual) : (buffer, buffer, buffer, buffer, buffer, buffer)
-  %k = buffer.view %key[%o] : buffer -> view<10240x80x34xi8>
-  %v = buffer.view %value[%o] : buffer -> view<2560x80x34xi8>
-  %kn = buffer.view %kg[%o] : buffer -> view<4x2560xf32>
-  %qn = buffer.view %qg[%o] : buffer -> view<4x2560xf32>
-  %cn = buffer.view %cg[%o] : buffer -> view<4x2560xf32>
-  %conv = buffer.view %cw[%o] : buffer -> view<10240x4xf32>
-  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %k, %v, %kn, %qn, %cn, %conv, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, view<10240x80x34xi8>, view<2560x80x34xi8>, view<4x2560xf32>, view<4x2560xf32>, view<4x2560xf32>, view<10240x4xf32>, buffer, buffer)
+  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %key, %value, %kg, %qg, %cg, %cw, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -337,13 +331,7 @@ command.def public @pc.n1.p0.actual() launch(%epoch: buffer, %rows: buffer, %tok
   kernel.launch @pc.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
   kernel.launch @pc.seed_kernel(%tokens, %state) : (buffer, buffer)
   kernel.launch @pc.weights_kernel(%state, %table, %key, %value, %cw, %residual) : (buffer, buffer, buffer, buffer, buffer, buffer)
-  %k = buffer.view %key[%o] : buffer -> view<10240x80x34xi8>
-  %v = buffer.view %value[%o] : buffer -> view<2560x80x34xi8>
-  %kn = buffer.view %kg[%o] : buffer -> view<4x2560xf32>
-  %qn = buffer.view %qg[%o] : buffer -> view<4x2560xf32>
-  %cn = buffer.view %cg[%o] : buffer -> view<4x2560xf32>
-  %conv = buffer.view %cw[%o] : buffer -> view<10240x4xf32>
-  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %k, %v, %kn, %qn, %cn, %conv, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, view<10240x80x34xi8>, view<2560x80x34xi8>, view<4x2560xf32>, view<4x2560xf32>, view<4x2560xf32>, view<10240x4xf32>, buffer, buffer)
+  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %key, %value, %kg, %qg, %cg, %cw, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -463,13 +451,7 @@ command.def public @pc.n17.p0.actual() launch(%epoch: buffer, %rows: buffer, %to
   kernel.launch @pc.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
   kernel.launch @pc.seed_kernel(%tokens, %state) : (buffer, buffer)
   kernel.launch @pc.weights_kernel(%state, %table, %key, %value, %cw, %residual) : (buffer, buffer, buffer, buffer, buffer, buffer)
-  %k = buffer.view %key[%o] : buffer -> view<10240x80x34xi8>
-  %v = buffer.view %value[%o] : buffer -> view<2560x80x34xi8>
-  %kn = buffer.view %kg[%o] : buffer -> view<4x2560xf32>
-  %qn = buffer.view %qg[%o] : buffer -> view<4x2560xf32>
-  %cn = buffer.view %cg[%o] : buffer -> view<4x2560xf32>
-  %conv = buffer.view %cw[%o] : buffer -> view<10240x4xf32>
-  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %k, %v, %kn, %qn, %cn, %conv, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, view<10240x80x34xi8>, view<2560x80x34xi8>, view<4x2560xf32>, view<4x2560xf32>, view<4x2560xf32>, view<10240x4xf32>, buffer, buffer)
+  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %key, %value, %kg, %qg, %cg, %cw, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -589,13 +571,7 @@ command.def public @pc.n1.p7.actual() launch(%epoch: buffer, %rows: buffer, %tok
   kernel.launch @pc.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
   kernel.launch @pc.seed_kernel(%tokens, %state) : (buffer, buffer)
   kernel.launch @pc.weights_kernel(%state, %table, %key, %value, %cw, %residual) : (buffer, buffer, buffer, buffer, buffer, buffer)
-  %k = buffer.view %key[%o] : buffer -> view<10240x80x34xi8>
-  %v = buffer.view %value[%o] : buffer -> view<2560x80x34xi8>
-  %kn = buffer.view %kg[%o] : buffer -> view<4x2560xf32>
-  %qn = buffer.view %qg[%o] : buffer -> view<4x2560xf32>
-  %cn = buffer.view %cg[%o] : buffer -> view<4x2560xf32>
-  %conv = buffer.view %cw[%o] : buffer -> view<10240x4xf32>
-  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %k, %v, %kn, %qn, %cn, %conv, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, view<10240x80x34xi8>, view<2560x80x34xi8>, view<4x2560xf32>, view<4x2560xf32>, view<4x2560xf32>, view<10240x4xf32>, buffer, buffer)
+  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %key, %value, %kg, %qg, %cg, %cw, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -724,13 +700,7 @@ command.def public @pc.n17.p7.actual() launch(%epoch: buffer, %rows: buffer, %to
   kernel.launch @pc.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
   kernel.launch @pc.seed_kernel(%tokens, %state) : (buffer, buffer)
   kernel.launch @pc.weights_kernel(%state, %table, %key, %value, %cw, %residual) : (buffer, buffer, buffer, buffer, buffer, buffer)
-  %k = buffer.view %key[%o] : buffer -> view<10240x80x34xi8>
-  %v = buffer.view %value[%o] : buffer -> view<2560x80x34xi8>
-  %kn = buffer.view %kg[%o] : buffer -> view<4x2560xf32>
-  %qn = buffer.view %qg[%o] : buffer -> view<4x2560xf32>
-  %cn = buffer.view %cg[%o] : buffer -> view<4x2560xf32>
-  %conv = buffer.view %cw[%o] : buffer -> view<10240x4xf32>
-  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %k, %v, %kn, %qn, %cn, %conv, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, view<10240x80x34xi8>, view<2560x80x34xi8>, view<4x2560xf32>, view<4x2560xf32>, view<4x2560xf32>, view<10240x4xf32>, buffer, buffer)
+  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %key, %value, %kg, %qg, %cg, %cw, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -859,18 +829,12 @@ command.def public @pc.n17.p7.split.actual() launch(%epoch: buffer, %rows: buffe
   kernel.launch @pc.packet_kernel(%n, %p, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
   kernel.launch @pc.seed_kernel(%tokens, %state) : (buffer, buffer)
   kernel.launch @pc.weights_kernel(%state, %table, %key, %value, %cw, %residual) : (buffer, buffer, buffer, buffer, buffer, buffer)
-  %k = buffer.view %key[%o] : buffer -> view<10240x80x34xi8>
-  %v = buffer.view %value[%o] : buffer -> view<2560x80x34xi8>
-  %kn = buffer.view %kg[%o] : buffer -> view<4x2560xf32>
-  %qn = buffer.view %qg[%o] : buffer -> view<4x2560xf32>
-  %cn = buffer.view %cg[%o] : buffer -> view<4x2560xf32>
-  %conv = buffer.view %cw[%o] : buffer -> view<10240x4xf32>
-  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %k, %v, %kn, %qn, %cn, %conv, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, view<10240x80x34xi8>, view<2560x80x34xi8>, view<4x2560xf32>, view<4x2560xf32>, view<4x2560xf32>, view<10240x4xf32>, buffer, buffer)
+  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %key, %value, %kg, %qg, %cg, %cw, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   %tail = index.constant 16 : index
   %next = index.constant 8 : index
   kernel.launch @pc.shift_kernel(%tokens) : (buffer)
   kernel.launch @pc.packet_kernel(%tail, %next, %z, %epoch, %rows) : (index, index, index, buffer, buffer)
-  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %k, %v, %kn, %qn, %cn, %conv, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, view<10240x80x34xi8>, view<2560x80x34xi8>, view<4x2560xf32>, view<4x2560xf32>, view<4x2560xf32>, view<10240x4xf32>, buffer, buffer)
+  command.launch @qwen4exp_ple[%to, %co](%epoch, %rows, %tokens, %state, %table, %key, %value, %kg, %qg, %cg, %cw, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -996,7 +960,7 @@ check.scenario @pc.n17.p7.split.check {
   check.return
 }
 
-func.decl @qwen4exp_ple_gate(%dot: f32) -> (f32)
+func.decl @qwen4exp_ple_gate(%dot: f32, %width: f32) -> (f32)
 
 kernel.def @pc.gate_kernel() {
   %one = index.constant 1 : index
@@ -1007,9 +971,10 @@ kernel.def @pc.gate_kernel() {
   %neg = scalar.constant -50.596442562694072 : f32
   %zero = scalar.constant 0.0 : f32
   %pos = scalar.constant 50.596442562694072 : f32
-  %a = func.call @qwen4exp_ple_gate(%neg) : (f32) -> (f32)
-  %b = func.call @qwen4exp_ple_gate(%zero) : (f32) -> (f32)
-  %c = func.call @qwen4exp_ple_gate(%pos) : (f32) -> (f32)
+  %width = scalar.constant 2560.0 : f32
+  %a = func.call @qwen4exp_ple_gate(%neg, %width) : (f32, f32) -> (f32)
+  %b = func.call @qwen4exp_ple_gate(%zero, %width) : (f32, f32) -> (f32)
+  %c = func.call @qwen4exp_ple_gate(%pos, %width) : (f32, f32) -> (f32)
   view.store %a, %v[0] : f32, view<3xf32>
   view.store %b, %v[1] : f32, view<3xf32>
   view.store %c, %v[2] : f32, view<3xf32>

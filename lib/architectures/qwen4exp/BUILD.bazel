@@ -11,6 +11,30 @@ exports_files(["recurrent_packet.loom"])
 exports_files(["prepare.loom"])
 
 loom_merge(
+    name = "implementation",
+    srcs = [
+        "epoch.loom",
+        "model.loom",
+        ":recurrent_sources",
+        "//lib/programs/ffn:bf16_routed_sources",
+        "//lib/programs/qwen4exp:hyperconnection_sources",
+        "//lib/programs/qwen4exp:model_io_sources",
+        "//lib/programs/qwen4exp:ple_sources",
+        "//lib/programs/qwen4exp:sparse_attention_sources",
+    ],
+)
+
+loom_merge(
+    name = "execution",
+    srcs = [
+        "control.loom",
+        "//lib/architectures/qwen35:control_core.loom",
+        "//lib/serving:ordinary_plan.loom",
+        "//loom-pipeline:llm/common/fixed_epoch_abi.loom",
+    ],
+)
+
+loom_merge(
     name = "prepare_library",
     srcs = ["prepare.loom"],
 )

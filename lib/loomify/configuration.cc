@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/architectures.h"
 #include "lib/loomify/architectures/ordinary_decoder.h"
+#include "lib/loomify/architectures/qwen4exp.h"
 #include "tools/model/architecture_spec.h"
 #include <sstream>
 namespace hrx::loomify_gguf {
@@ -78,7 +79,9 @@ bool DeriveConfiguration(const model::ModelDescriptor &m,
                   "runtime pool keys do not match architecture provider");
   }
   ConfigurationFacts facts;
-  if (!internal::EmitArchitecture(m, asset, s, &facts, error))
+  const auto emit =
+      m.qwen4exp ? EmitQwen4ExpConfiguration : internal::EmitArchitecture;
+  if (!emit(m, asset, s, &facts, error))
     return false;
   std::vector<std::string> provider_keys;
   for (const auto *key : architecture->runtime_pool_keys)

@@ -1,1 +1,3 @@
+config.def @qwen4exp.model.ssm_value_heads = 48 : index
+
 config.def @loomify.model.token_capacity = 17 : index

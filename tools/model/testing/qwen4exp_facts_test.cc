@@ -89,8 +89,8 @@ TEST(Qwen4ExpFacts, ExactAllMemberBindingsAndNewSourceFacts) {
   ASSERT_TRUE(m.ssm);
   ASSERT_TRUE(m.routed_experts);
   EXPECT_EQ(m.family, "qwen4exp");
-  EXPECT_EQ(FindArchitectureSpec("qwen4exp"), nullptr);
-  EXPECT_EQ(hrx::loomify_gguf::SelectArchitecture("qwen4exp"), nullptr);
+  EXPECT_NE(FindArchitectureSpec("qwen4exp"), nullptr);
+  EXPECT_NE(hrx::loomify_gguf::SelectArchitecture("qwen4exp"), nullptr);
   EXPECT_EQ(m.layers.size(), 48u);
   EXPECT_EQ(m.embedding_width, 2560u);
   EXPECT_EQ(m.vocabulary_size, 248320u);
@@ -139,11 +139,10 @@ TEST(Qwen4ExpFacts, ExactAllMemberBindingsAndNewSourceFacts) {
   EXPECT_EQ(recurrent, 36u);
   EXPECT_EQ(sparse, 12u);
   EXPECT_EQ(members, std::set<uint32_t>({1, 2, 3}));
-  ModelDescriptor unregistered;
-  unregistered.family = "preserved";
-  EXPECT_FALSE(LoadModelDescriptor(c, &unregistered, &error));
-  EXPECT_EQ(unregistered.family, "preserved");
-  EXPECT_NE(error.find("unsupported architecture"), std::string::npos);
+  ModelDescriptor registered;
+  ASSERT_TRUE(LoadModelDescriptor(c, &registered, &error)) << error;
+  EXPECT_EQ(registered.family, m.family);
+  EXPECT_EQ(registered.layers.size(), m.layers.size());
 }
 TEST(Qwen4ExpFacts, MalformedRolesMetadataAndGeometryAreTransactional) {
   auto &in = Inputs();

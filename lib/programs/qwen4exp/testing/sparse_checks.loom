@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Full numerical closure smoke; nonzero projected/state fixtures are separate.
-command.decl @qwen4exp_sparse_attention(%layer_origin: offset) launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: view<128x2560xbf16>, %ikn: view<128xf32>, %iq: view<512x2560xbf16>, %iqn: view<128xf32>, %kw: view<512x80x34xi8>, %kn: view<256xf32>, %vw: view<512x80x34xi8>, %qw: view<12288x80x34xi8>, %qn: view<256xf32>, %ow: view<2560x192x34xi8>, %state: buffer, %output: buffer)
+command.decl @qwen4exp_sparse_attention(%layer_origin: offset) launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer)
 
 func.def @qs.seed(%active: index, %epoch: buffer) {
   %o = index.constant 0 : offset
@@ -37,17 +37,7 @@ command.def public @qs.n0.actual() launch(%epoch: buffer, %rows: buffer, %input:
   %o = index.constant 0 : offset
   %layer = index.constant 256 : offset
   kernel.launch @qs.seed_kernel(%n, %epoch) : (index, buffer)
-  %ikv = buffer.view %ik[%o] : buffer -> view<128x2560xbf16>
-  %iknv = buffer.view %ikn[%o] : buffer -> view<128xf32>
-  %iqv = buffer.view %iq[%o] : buffer -> view<512x2560xbf16>
-  %iqnv = buffer.view %iqn[%o] : buffer -> view<128xf32>
-  %kwv = buffer.view %kw[%o] : buffer -> view<512x80x34xi8>
-  %knv = buffer.view %kn[%o] : buffer -> view<256xf32>
-  %vwv = buffer.view %vw[%o] : buffer -> view<512x80x34xi8>
-  %qwv = buffer.view %qw[%o] : buffer -> view<12288x80x34xi8>
-  %qnv = buffer.view %qn[%o] : buffer -> view<256xf32>
-  %owv = buffer.view %ow[%o] : buffer -> view<2560x192x34xi8>
-  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ikv, %iknv, %iqv, %iqnv, %kwv, %knv, %vwv, %qwv, %qnv, %owv, %state, %output) : [offset](buffer, buffer, buffer, view<128x2560xbf16>, view<128xf32>, view<512x2560xbf16>, view<128xf32>, view<512x80x34xi8>, view<256xf32>, view<512x80x34xi8>, view<12288x80x34xi8>, view<256xf32>, view<2560x192x34xi8>, buffer, buffer)
+  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : [offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -97,17 +87,7 @@ command.def public @qs.n1.actual() launch(%epoch: buffer, %rows: buffer, %input:
   %o = index.constant 0 : offset
   %layer = index.constant 256 : offset
   kernel.launch @qs.seed_kernel(%n, %epoch) : (index, buffer)
-  %ikv = buffer.view %ik[%o] : buffer -> view<128x2560xbf16>
-  %iknv = buffer.view %ikn[%o] : buffer -> view<128xf32>
-  %iqv = buffer.view %iq[%o] : buffer -> view<512x2560xbf16>
-  %iqnv = buffer.view %iqn[%o] : buffer -> view<128xf32>
-  %kwv = buffer.view %kw[%o] : buffer -> view<512x80x34xi8>
-  %knv = buffer.view %kn[%o] : buffer -> view<256xf32>
-  %vwv = buffer.view %vw[%o] : buffer -> view<512x80x34xi8>
-  %qwv = buffer.view %qw[%o] : buffer -> view<12288x80x34xi8>
-  %qnv = buffer.view %qn[%o] : buffer -> view<256xf32>
-  %owv = buffer.view %ow[%o] : buffer -> view<2560x192x34xi8>
-  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ikv, %iknv, %iqv, %iqnv, %kwv, %knv, %vwv, %qwv, %qnv, %owv, %state, %output) : [offset](buffer, buffer, buffer, view<128x2560xbf16>, view<128xf32>, view<512x2560xbf16>, view<128xf32>, view<512x80x34xi8>, view<256xf32>, view<512x80x34xi8>, view<12288x80x34xi8>, view<256xf32>, view<2560x192x34xi8>, buffer, buffer)
+  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : [offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -157,17 +137,7 @@ command.def public @qs.n3.actual() launch(%epoch: buffer, %rows: buffer, %input:
   %o = index.constant 0 : offset
   %layer = index.constant 256 : offset
   kernel.launch @qs.seed_kernel(%n, %epoch) : (index, buffer)
-  %ikv = buffer.view %ik[%o] : buffer -> view<128x2560xbf16>
-  %iknv = buffer.view %ikn[%o] : buffer -> view<128xf32>
-  %iqv = buffer.view %iq[%o] : buffer -> view<512x2560xbf16>
-  %iqnv = buffer.view %iqn[%o] : buffer -> view<128xf32>
-  %kwv = buffer.view %kw[%o] : buffer -> view<512x80x34xi8>
-  %knv = buffer.view %kn[%o] : buffer -> view<256xf32>
-  %vwv = buffer.view %vw[%o] : buffer -> view<512x80x34xi8>
-  %qwv = buffer.view %qw[%o] : buffer -> view<12288x80x34xi8>
-  %qnv = buffer.view %qn[%o] : buffer -> view<256xf32>
-  %owv = buffer.view %ow[%o] : buffer -> view<2560x192x34xi8>
-  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ikv, %iknv, %iqv, %iqnv, %kwv, %knv, %vwv, %qwv, %qnv, %owv, %state, %output) : [offset](buffer, buffer, buffer, view<128x2560xbf16>, view<128xf32>, view<512x2560xbf16>, view<128xf32>, view<512x80x34xi8>, view<256xf32>, view<512x80x34xi8>, view<12288x80x34xi8>, view<256xf32>, view<2560x192x34xi8>, buffer, buffer)
+  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : [offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -217,17 +187,7 @@ command.def public @qs.n4.actual() launch(%epoch: buffer, %rows: buffer, %input:
   %o = index.constant 0 : offset
   %layer = index.constant 256 : offset
   kernel.launch @qs.seed_kernel(%n, %epoch) : (index, buffer)
-  %ikv = buffer.view %ik[%o] : buffer -> view<128x2560xbf16>
-  %iknv = buffer.view %ikn[%o] : buffer -> view<128xf32>
-  %iqv = buffer.view %iq[%o] : buffer -> view<512x2560xbf16>
-  %iqnv = buffer.view %iqn[%o] : buffer -> view<128xf32>
-  %kwv = buffer.view %kw[%o] : buffer -> view<512x80x34xi8>
-  %knv = buffer.view %kn[%o] : buffer -> view<256xf32>
-  %vwv = buffer.view %vw[%o] : buffer -> view<512x80x34xi8>
-  %qwv = buffer.view %qw[%o] : buffer -> view<12288x80x34xi8>
-  %qnv = buffer.view %qn[%o] : buffer -> view<256xf32>
-  %owv = buffer.view %ow[%o] : buffer -> view<2560x192x34xi8>
-  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ikv, %iknv, %iqv, %iqnv, %kwv, %knv, %vwv, %qwv, %qnv, %owv, %state, %output) : [offset](buffer, buffer, buffer, view<128x2560xbf16>, view<128xf32>, view<512x2560xbf16>, view<128xf32>, view<512x80x34xi8>, view<256xf32>, view<512x80x34xi8>, view<12288x80x34xi8>, view<256xf32>, view<2560x192x34xi8>, buffer, buffer)
+  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : [offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -277,17 +237,7 @@ command.def public @qs.n5.actual() launch(%epoch: buffer, %rows: buffer, %input:
   %o = index.constant 0 : offset
   %layer = index.constant 256 : offset
   kernel.launch @qs.seed_kernel(%n, %epoch) : (index, buffer)
-  %ikv = buffer.view %ik[%o] : buffer -> view<128x2560xbf16>
-  %iknv = buffer.view %ikn[%o] : buffer -> view<128xf32>
-  %iqv = buffer.view %iq[%o] : buffer -> view<512x2560xbf16>
-  %iqnv = buffer.view %iqn[%o] : buffer -> view<128xf32>
-  %kwv = buffer.view %kw[%o] : buffer -> view<512x80x34xi8>
-  %knv = buffer.view %kn[%o] : buffer -> view<256xf32>
-  %vwv = buffer.view %vw[%o] : buffer -> view<512x80x34xi8>
-  %qwv = buffer.view %qw[%o] : buffer -> view<12288x80x34xi8>
-  %qnv = buffer.view %qn[%o] : buffer -> view<256xf32>
-  %owv = buffer.view %ow[%o] : buffer -> view<2560x192x34xi8>
-  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ikv, %iknv, %iqv, %iqnv, %kwv, %knv, %vwv, %qwv, %qnv, %owv, %state, %output) : [offset](buffer, buffer, buffer, view<128x2560xbf16>, view<128xf32>, view<512x2560xbf16>, view<128xf32>, view<512x80x34xi8>, view<256xf32>, view<512x80x34xi8>, view<12288x80x34xi8>, view<256xf32>, view<2560x192x34xi8>, buffer, buffer)
+  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : [offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -337,17 +287,7 @@ command.def public @qs.n17.actual() launch(%epoch: buffer, %rows: buffer, %input
   %o = index.constant 0 : offset
   %layer = index.constant 256 : offset
   kernel.launch @qs.seed_kernel(%n, %epoch) : (index, buffer)
-  %ikv = buffer.view %ik[%o] : buffer -> view<128x2560xbf16>
-  %iknv = buffer.view %ikn[%o] : buffer -> view<128xf32>
-  %iqv = buffer.view %iq[%o] : buffer -> view<512x2560xbf16>
-  %iqnv = buffer.view %iqn[%o] : buffer -> view<128xf32>
-  %kwv = buffer.view %kw[%o] : buffer -> view<512x80x34xi8>
-  %knv = buffer.view %kn[%o] : buffer -> view<256xf32>
-  %vwv = buffer.view %vw[%o] : buffer -> view<512x80x34xi8>
-  %qwv = buffer.view %qw[%o] : buffer -> view<12288x80x34xi8>
-  %qnv = buffer.view %qn[%o] : buffer -> view<256xf32>
-  %owv = buffer.view %ow[%o] : buffer -> view<2560x192x34xi8>
-  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ikv, %iknv, %iqv, %iqnv, %kwv, %knv, %vwv, %qwv, %qnv, %owv, %state, %output) : [offset](buffer, buffer, buffer, view<128x2560xbf16>, view<128xf32>, view<512x2560xbf16>, view<128xf32>, view<512x80x34xi8>, view<256xf32>, view<512x80x34xi8>, view<12288x80x34xi8>, view<256xf32>, view<2560x192x34xi8>, buffer, buffer)
+  command.launch @qwen4exp_sparse_attention[%layer](%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : [offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 

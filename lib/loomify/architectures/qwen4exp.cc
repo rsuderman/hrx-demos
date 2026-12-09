@@ -60,7 +60,13 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
   Producer p(settings);
   p.asset = asset;
   p.error = error;
-  std::set<std::string> names, roles;
+  std::set<std::string> names;
+  // A storage spelling absent from every layer still has a zero-size table.
+  std::set<std::string> roles{
+      "hc_attn_down",  "hc_attn_inject", "hc_attn_down_inject",
+      "hc_ffn_down",   "hc_ffn_inject",  "hc_ffn_down_inject",
+      "recurrent_qkv", "recurrent_gate", "recurrent_qkv_gate",
+      "alpha",         "beta",           "beta_alpha"};
   uint64_t members = 1;
   auto bind = [&](const std::vector<model::TensorBinding> &bindings,
                   std::optional<uint32_t> layer) {
@@ -97,6 +103,10 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
   if (!ple_embedding ||
       (ple_embedding->storage_type != 8 && ple_embedding->storage_type != 20))
     return Fail(error, "invalid Qwen4Exp PLE embedding storage");
+  const auto *ple_conv =
+      Role(m.layers[f.ple_layers.front()].tensors, "ple_convolution");
+  if (!ple_conv || (ple_conv->storage_type != 0 && ple_conv->storage_type != 1))
+    return Fail(error, "invalid Qwen4Exp PLE convolution storage");
   uint64_t expected = 6, attention_layers = 0, recurrent_layers = 0;
   for (size_t i = 0; i < m.layers.size(); ++i) {
     const auto &l = m.layers[i];
@@ -146,10 +156,10 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
   if (!Product(settings.context_capacity, qsa_token_bytes, &qsa_layer_bytes) ||
       !Sum(qsa_layer_bytes, 3 * f.indexer_key_width * 2, &qsa_layer_bytes) ||
       !Product(attention_layers, qsa_layer_bytes, &qsa_bytes) ||
-      !Sum(256, recurrent_bytes, &qsa_origin) ||
-      !Sum(qsa_origin, qsa_bytes, &tokens_origin) ||
+      !Sum(256, recurrent_bytes, &tokens_origin) ||
       !Sum(tokens_origin, 2048, &progress_origin) ||
-      !Sum(progress_origin, 256, &row_stride))
+      !Sum(progress_origin, 256, &qsa_origin) ||
+      !Sum(qsa_origin, qsa_bytes, &row_stride))
     return Fail(error, "Qwen4Exp state byte extent overflow");
   for (const auto &[key, value] : std::vector<std::pair<std::string, uint64_t>>{
            {"gdn_layer_state_bytes", gdn_layer_bytes},
@@ -168,6 +178,26 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
                                          m.embedding_width * 2}})
     p.Index(prefix + key, value, "i64");
   EmitModelRootFacts(p, m, settings, f.logical_vocabulary_size, m.rms_epsilon);
+  p.Index("loomify.model.query_heads", m.layers.front().query_heads);
+  p.Index(prefix + "ple_row_blocks", f.ple_width / 32);
+  p.Index(prefix + "ple_block_bytes",
+          ple_embedding->storage_type == 8 ? 34 : 18);
+  for (const auto &[role, key] :
+       std::vector<std::pair<const char *, const char *>>{
+           {"token_embedding", "embedding_weight_bytes"},
+           {"output", "output_weight_bytes"},
+           {"output_hc_norm", "output_norm_bytes"},
+           {"output_hc_down", "output_down_bytes"},
+           {"output_hc_up", "output_up_bytes"}}) {
+    const auto *tensor = Role(m.globals, role);
+    if (!tensor)
+      return Fail(error, std::string("missing Qwen4Exp tensor: ") + role);
+    p.Index(prefix + key, tensor->byte_size);
+  }
+  p.Index("llm.experts.bf16.hidden_size", width);
+  p.Index("llm.experts.bf16.expert_width", e.feed_forward_width);
+  p.Index("llm.experts.bf16.expert_count", e.expert_count);
+  p.Index("llm.experts.bf16.active_experts", e.experts_per_token);
   for (const auto &[key, value] : std::vector<std::pair<std::string, uint64_t>>{
            {"physical_vocabulary_size", m.vocabulary_size},
            {"residual_streams", f.residual_streams},
@@ -189,6 +219,7 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
            {"ple_width", f.ple_width},
            {"ple_embedding_tag", ple_embedding->storage_type},
            {"ple_conv_kernel", f.ple_convolution},
+           {"ple_conv_tag", ple_conv->storage_type},
            {"ple_reset_id", f.ple_reset_id},
            {"ple_image_id", f.ple_image_id},
            {"ple_table_rows", f.ple_table_rows},
@@ -222,7 +253,6 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
     }
     p.Lookup("qwen4exp.config." + role, table);
   }
-  p.text << EmitWeightSourceConfiguration(settings.weight_members);
   return p.Finish(out, error);
 }
 } // namespace hrx::loomify_gguf

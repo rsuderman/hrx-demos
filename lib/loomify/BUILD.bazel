@@ -160,7 +160,10 @@ iree_cc_library(
         "//lib/programs/ffn/testing:__pkg__",
         "//lib/serving/testing:__pkg__",
     ],
-    deps = [":architecture_selection"],
+    deps = [
+        ":architecture_selection",
+        ":qwen4exp_configuration",
+    ],
 )
 
 iree_cc_library(
@@ -1071,7 +1074,6 @@ cc_test(
     ],
 )
 
-# Staged source facts only; no public assembly/CLI registration yet.
 iree_cc_library(
     name = "qwen4exp_configuration",
     srcs = [
@@ -1086,7 +1088,7 @@ iree_cc_library(
     ],
     deps = [
         ":architecture_types",
-        ":configuration",
+        ":architecture_selection",
         "//tools/model:model_descriptor",
     ],
 )

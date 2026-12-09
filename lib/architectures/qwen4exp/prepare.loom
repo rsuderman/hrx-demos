@@ -39,7 +39,7 @@ global.rodata.def @policy = bytes("776569676874732e6c6f6f6d")
 
 global.rodata.def @empty = bytes("")
 
-global.rodata.def @unsupported_options = bytes("4f7264696e61727920466c6173682d4e6578742072657175697265732067656e65726174656420636170616369746965732c206f6e6520726f772c206e6f20706f6f6c2c2070696e732c206472616674206f72206f7074696f6e73")
+global.rodata.def @unsupported_options = bytes("5177656e344578702072657175697265732067656e65726174656420636170616369746965732c206f6e6520726f772c2061206669786564207072697661746520636f6e7465787420616e6420656d7074792064726166742c2070696e20616e64206d6f64656c206f7074696f6e73")
 
 func.def @declare_stage(%root: buffer, %tag: i64, %weights: buffer) -> (i32) {
   %entry = func.call @stage(%root, %tag) : (buffer, i64) -> (i32)
@@ -74,7 +74,7 @@ func.def @row_view(%records: buffer, %row_count: index, %row: index, %slot: inde
   func.return
 }
 
-func.def @storage() -> (buffer, buffer, buffer, buffer, buffer) {
+func.def @storage(%pool: i64, %context: i64) -> (buffer, buffer, buffer, buffer, buffer) {
   %origin = index.constant 0 : offset
   %zero64 = scalar.constant 0 : i64
   %one64 = scalar.constant 1 : i64
@@ -97,13 +97,19 @@ func.def @storage() -> (buffer, buffer, buffer, buffer, buffer) {
   %qsa_state_bytes = config.get @qwen4exp.model.qsa_state_bytes : i64
   %token_history_origin = config.get @qwen4exp.model.token_history_origin : i64
   %progress_origin = config.get @qwen4exp.model.progress_origin : i64
+  %pooled = scalar.cmpi ne, %pool, %zero64 : i64
+  // One resident context occupies one cache page. QSA stores each layer's
+  // contiguous K/V, pooled index and tail together in that page.
+  %state_clear = scf.select %pooled, %qsa_origin, %private_row_stride : i64
   %allocation_bytes = index.constant 264 : offset
   %allocations = buffer.alloca<private> align(8) %allocation_bytes : buffer
   func.call @allocation(%allocations, %slot0, %hidden_capacity_bytes, %hidden_capacity_bytes) : (buffer, index, i64, i64)
-  func.call @allocation(%allocations, %slot1, %private_row_stride, %private_row_stride) : (buffer, index, i64, i64)
+  func.call @allocation(%allocations, %slot1, %private_row_stride, %state_clear) : (buffer, index, i64, i64)
   %metadata = scalar.constant 4192 : i64
   func.call @allocation(%allocations, %slot2, %metadata, %zero64) : (buffer, index, i64, i64)
-  %table = scalar.constant 512 : i64
+  %plain_table = scalar.constant 512 : i64
+  %mapped_table = scalar.constant 768 : i64
+  %table = scf.select %pooled, %mapped_table, %plain_table : i64
   func.call @allocation(%allocations, %slot3, %table, %zero64) : (buffer, index, i64, i64)
   %tokens = scalar.constant 4096 : i64
   func.call @allocation(%allocations, %slot4, %tokens, %zero64) : (buffer, index, i64, i64)
@@ -121,7 +127,9 @@ func.def @storage() -> (buffer, buffer, buffer, buffer, buffer) {
   %history_bytes = scalar.constant 2048 : i64
   %progress_bytes = scalar.constant 32 : i64
   func.call @row_view(%views, %one, %slot0, %slot0, %zero64, %control_bytes) : (buffer, index, index, index, i64, i64)
-  func.call @row_view(%views, %one, %slot0, %slot1, %qsa_origin, %qsa_state_bytes) : (buffer, index, index, index, i64, i64)
+  %private_cache_origin = scf.select %pooled, %zero64, %qsa_origin : i64
+  %private_cache_length = scf.select %pooled, %zero64, %qsa_state_bytes : i64
+  func.call @row_view(%views, %one, %slot0, %slot1, %private_cache_origin, %private_cache_length) : (buffer, index, index, index, i64, i64)
   func.call @row_view(%views, %one, %slot0, %slot2, %token_history_origin, %history_bytes) : (buffer, index, index, index, i64, i64)
   func.call @row_view(%views, %one, %slot0, %slot3, %progress_origin, %progress_bytes) : (buffer, index, index, index, i64, i64)
   %table_bytes = index.constant 512 : offset
@@ -143,10 +151,13 @@ func.def @storage() -> (buffer, buffer, buffer, buffer, buffer) {
   view.store %recurrent_origin, %target[0, 0] : i64, view<16x4xi64>
   view.store %recurrent_origin, %target[0, 1] : i64, view<16x4xi64>
   view.store %qsa_origin, %target[0, 2] : i64, view<16x4xi64>
-  %geometry_bytes = index.constant 64 : offset
+  %private_geometry_bytes = index.constant 64 : offset
+  %pooled_geometry_bytes = index.constant 104 : offset
+  %geometry_bytes = scf.select %pooled, %pooled_geometry_bytes, %private_geometry_bytes : offset
   %geometry = buffer.alloca<private> align(8) %geometry_bytes : buffer
   %geometry_view = buffer.view %geometry[%origin] : buffer -> view<8xi64>
-  %block_tokens = scalar.constant 64 : i64
+  %private_block_tokens = scalar.constant 64 : i64
+  %block_tokens = scf.select %pooled, %context, %private_block_tokens : i64
   %map_origin = scalar.constant 512 : i64
   %feedback_split = scalar.constant 384 : i64
   view.store %block_tokens, %geometry_view[0] : i64, view<8xi64>
@@ -157,6 +168,15 @@ func.def @storage() -> (buffer, buffer, buffer, buffer, buffer) {
   view.store %private_row_stride, %geometry_view[5] : i64, view<8xi64>
   view.store %recurrent_state_bytes, %geometry_view[6] : i64, view<8xi64>
   view.store %one64, %geometry_view[7] : i64, view<8xi64>
+  scf.if %pooled {
+    %region_origin = index.constant 64 : offset
+    %region = buffer.view %geometry[%region_origin] : buffer -> view<5xi64>
+    view.store %one64, %region[0] : i64, view<5xi64>
+    view.store %qsa_origin, %region[1] : i64, view<5xi64>
+    view.store %one64, %region[2] : i64, view<5xi64>
+    view.store %qsa_state_bytes, %region[3] : i64, view<5xi64>
+    view.store %qsa_state_bytes, %region[4] : i64, view<5xi64>
+  }
   func.return %allocations, %views, %target_origins, %draft_origins, %geometry : buffer, buffer, buffer, buffer, buffer
 }
 
@@ -184,7 +204,9 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %expected_context = index.cast %expected_context_index : index to i64
   %context_matches = scalar.cmpi eq, %context, %expected_context : i64
   %prefill_matches = scalar.cmpi eq, %prefill, %capacity : i64
-  %pool_matches = scalar.cmpi eq, %pool, %zero64 : i64
+  %private_pool = scalar.cmpi eq, %pool, %zero64 : i64
+  %fixed_context_pool = scalar.cmpi eq, %pool, %context : i64
+  %pool_matches = scalar.ori %private_pool, %fixed_context_pool : i1
   %single_row = scalar.cmpi eq, %rows, %one64 : i64
   %no_pins = scalar.cmpi eq, %pins, %zero64 : i64
   %has_spans = scalar.cmpi uge, %span_capacity, %one64 : i64
@@ -209,6 +231,6 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %capacity32 = scalar.trunci %prefill : i64 to i32
   view.store %capacity32, %state_view[2] : i32, view<3xi32>
   %terminal = func.call @loomify.tokens.terminal_marker() : () -> (buffer)
-  %allocations, %views, %target_origins, %draft_origins, %geometry = func.call @storage() : () -> (buffer, buffer, buffer, buffer, buffer)
+  %allocations, %views, %target_origins, %draft_origins, %geometry = func.call @storage(%pool, %context) : (i64, i64) -> (buffer, buffer, buffer, buffer, buffer)
   func.return %capacity, %shared, %state, %terminal, %allocations, %views, %target_origins, %draft_origins, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
 }

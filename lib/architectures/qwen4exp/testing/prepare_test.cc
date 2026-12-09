@@ -77,8 +77,7 @@ std::string Config(int64_t T, int64_t C) {
   settings.context_capacity = C;
   settings.weight_members = {"primary", "part1", "part2", "part3"};
   ConfigurationFacts facts;
-  if (!EmitQwen4ExpConfiguration(descriptor, "primary", settings, &facts,
-                                 &error)) {
+  if (!DeriveConfiguration(descriptor, "primary", settings, &facts, &error)) {
     ADD_FAILURE() << error;
     return {};
   }
@@ -93,10 +92,10 @@ std::string Config(int64_t T, int64_t C) {
            {"private_row_stride", 256 + recurrent + qsa + 2048 + 256},
            {"recurrent_origin", 256},
            {"recurrent_state_bytes", recurrent},
-           {"qsa_origin", 256 + recurrent},
+           {"qsa_origin", 256 + recurrent + 2304},
            {"qsa_state_bytes", qsa},
-           {"token_history_origin", 256 + recurrent + qsa},
-           {"progress_origin", 256 + recurrent + qsa + 2048}})
+           {"token_history_origin", 256 + recurrent},
+           {"progress_origin", 256 + recurrent + 2048}})
     out << "config.def @qwen4exp.model." << name << " = " << n << " : i64\n";
   return out.str() +
          EmitWeightSourceConfiguration({"primary", "part1", "part2", "part3"});
@@ -145,77 +144,83 @@ bool RunProfile(const std::string &config, bool bc,
 }
 TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
   for (bool bc : {false, true})
-    for (auto [T, C] : std::vector<std::pair<int64_t, int64_t>>{
-             {8, 128}, {17, 2048}, {8, 262144}}) {
-      SCOPED_TRACE(::testing::Message()
-                   << "T=" << T << " C=" << C << " BC=" << bc);
-      PreparationRequest r;
-      r.prefill = T;
-      r.context = C;
-      r.pool = 0;
-      r.weights = "primary";
-      r.span_capacity = 1;
-      PreparationObservation out;
-      std::string error;
-      ASSERT_TRUE(RunProfile(Config(T, C), bc, r, &out, &error)) << error;
-      const int64_t recurrent = 115642624, qsa = 12 * (2112 * C + 768),
-                    cache = 256 + recurrent;
-      const int64_t tokens = cache + qsa, progress = tokens + 2048,
-                    stride = progress + 256;
-      std::vector<int64_t> allocations;
-      for (auto [bytes, clear] :
-           std::vector<std::pair<int64_t, int64_t>>{{T * 20480, T * 20480},
-                                                    {stride, stride},
-                                                    {4192, 0},
-                                                    {512, 0},
-                                                    {4096, 0},
-                                                    {64, 0},
-                                                    {0, 0},
-                                                    {0, 0},
-                                                    {0, 0},
-                                                    {0, 0},
-                                                    {0, 0}}) {
-        allocations.insert(allocations.end(), {bytes, 256, clear});
-      }
-      EXPECT_EQ(Words(out.buffers[2]), allocations);
-      EXPECT_EQ(Words(out.buffers[3]),
-                (std::vector<int64_t>{0, 12, cache, qsa, tokens, 2048, progress,
-                                      32}));
-      std::vector<int64_t> origins(64, 0);
-      origins[0] = origins[1] = 256;
-      origins[2] = cache;
-      EXPECT_EQ(Words(out.buffers[4]), origins);
-      EXPECT_EQ(Words(out.buffers[5]), std::vector<int64_t>(64, 0));
-      EXPECT_EQ(
-          Words(out.buffers[6]),
-          (std::vector<int64_t>{64, 512, 0, 384, 256, stride, recurrent, 1}));
-      EXPECT_EQ(Words(out.buffers[0], 4), (std::vector<int64_t>{101, 102, T}));
-      EXPECT_EQ(std::string(out.buffers[1].begin(), out.buffers[1].end()),
-                "<|im_end|>");
-      EXPECT_EQ(out.effective_prefill, T);
-      EXPECT_EQ(out.shared, 2);
-      ASSERT_EQ(out.stages.size(), 2u);
-      ASSERT_EQ(out.parameters.size(), 2u);
-      ASSERT_EQ(out.source_files.size(), 2u);
-      const std::vector<int64_t> tags{T, 1};
-      for (size_t i = 0; i < 2; ++i) {
-        EXPECT_EQ(out.stages[i].root, "generated.qwen4exp_epoch");
-        EXPECT_EQ(out.stages[i].tag, tags[i]);
-        EXPECT_EQ(out.parameters[i].binding, 0);
-        EXPECT_EQ(out.parameters[i].stage, 101 + i);
-        // The existing observer's `source` field records native input slot2;
-        // it separately resolves and checks source ID slot3 before recording
-        // path.
-        EXPECT_EQ(out.parameters[i].source, 0);
-        EXPECT_TRUE(out.parameters[i].directory.empty());
-        EXPECT_EQ(out.parameters[i].path, "primary");
-        EXPECT_EQ(out.parameters[i].policy, "weights.loom");
+    for (bool pooled : {false, true})
+      for (auto [T, C] : std::vector<std::pair<int64_t, int64_t>>{
+               {8, 128}, {17, 2048}, {8, 262144}}) {
+        SCOPED_TRACE(::testing::Message() << "T=" << T << " C=" << C << " BC="
+                                          << bc << " pooled=" << pooled);
+        PreparationRequest r;
+        r.prefill = T;
+        r.context = C;
+        r.pool = pooled ? C : 0;
+        r.weights = "primary";
+        r.span_capacity = 1;
+        PreparationObservation out;
+        std::string error;
+        ASSERT_TRUE(RunProfile(Config(T, C), bc, r, &out, &error)) << error;
+        const int64_t recurrent = 115642624, qsa = 12 * (2112 * C + 768);
+        const int64_t tokens = 256 + recurrent, progress = tokens + 2048;
+        const int64_t cache = progress + 256, stride = cache + qsa;
+        std::vector<int64_t> allocations;
+        for (auto [bytes, clear] : std::vector<std::pair<int64_t, int64_t>>{
+                 {T * 20480, T * 20480},
+                 {stride, pooled ? cache : stride},
+                 {4192, 0},
+                 {pooled ? 768 : 512, 0},
+                 {4096, 0},
+                 {64, 0},
+                 {0, 0},
+                 {0, 0},
+                 {0, 0},
+                 {0, 0},
+                 {0, 0}}) {
+          allocations.insert(allocations.end(), {bytes, 256, clear});
+        }
+        EXPECT_EQ(Words(out.buffers[2]), allocations);
         EXPECT_EQ(
-            out.source_files[i],
-            (std::vector<std::pair<std::string, std::string>>{
-                {"", "primary"}, {"", "part1"}, {"", "part2"}, {"", "part3"}}));
+            Words(out.buffers[3]),
+            (std::vector<int64_t>{0, 12, pooled ? 0 : cache, pooled ? 0 : qsa,
+                                  tokens, 2048, progress, 32}));
+        std::vector<int64_t> origins(64, 0);
+        origins[0] = origins[1] = 256;
+        origins[2] = cache;
+        EXPECT_EQ(Words(out.buffers[4]), origins);
+        EXPECT_EQ(Words(out.buffers[5]), std::vector<int64_t>(64, 0));
+        std::vector<int64_t> geometry{pooled ? C : 64, 512,       0, 384, 256,
+                                      stride,          recurrent, 1};
+        if (pooled)
+          geometry.insert(geometry.end(), {1, cache, 1, qsa, qsa});
+        EXPECT_EQ(Words(out.buffers[6]), geometry);
+        EXPECT_EQ(Words(out.buffers[0], 4),
+                  (std::vector<int64_t>{101, 102, T}));
+        EXPECT_EQ(std::string(out.buffers[1].begin(), out.buffers[1].end()),
+                  "<|im_end|>");
+        EXPECT_EQ(out.effective_prefill, T);
+        EXPECT_EQ(out.shared, 2);
+        ASSERT_EQ(out.stages.size(), 2u);
+        ASSERT_EQ(out.parameters.size(), 2u);
+        ASSERT_EQ(out.source_files.size(), 2u);
+        const std::vector<int64_t> tags{T, 1};
+        for (size_t i = 0; i < 2; ++i) {
+          EXPECT_EQ(out.stages[i].root, "generated.qwen4exp_epoch");
+          EXPECT_EQ(out.stages[i].tag, tags[i]);
+          EXPECT_EQ(out.parameters[i].binding, 0);
+          EXPECT_EQ(out.parameters[i].stage, 101 + i);
+          // The existing observer's `source` field records native input slot2;
+          // it separately resolves and checks source ID slot3 before recording
+          // path.
+          EXPECT_EQ(out.parameters[i].source, 0);
+          EXPECT_TRUE(out.parameters[i].directory.empty());
+          EXPECT_EQ(out.parameters[i].path, "primary");
+          EXPECT_EQ(out.parameters[i].policy, "weights.loom");
+          EXPECT_EQ(out.source_files[i],
+                    (std::vector<std::pair<std::string, std::string>>{
+                        {"", "primary"},
+                        {"", "part1"},
+                        {"", "part2"},
+                        {"", "part3"}}));
+        }
       }
-    }
 }
 TEST(FlashPreparation, RejectsUnsupportedProfilesAndMissingConfiguration) {
   const auto config = Config(8, 128);
@@ -235,7 +240,7 @@ TEST(FlashPreparation, RejectsUnsupportedProfilesAndMissingConfiguration) {
         r.context = 64;
         break;
       case 2:
-        r.pool = 128;
+        r.pool = 256;
         break;
       case 3:
         r.rows = 2;

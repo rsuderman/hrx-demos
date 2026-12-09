@@ -1,6 +1,8 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Ordinary numerical closure adapted from Flash-Next donor279afe36.
+config.decl @loomify.model.hidden_size : index
+
 config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]
 
 func.decl @qwen4exp_qsa_span_publishes(%verification: index, %epoch: buffer, %span: index) -> (i1)
@@ -48,7 +50,7 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_index_dot(%count: i
   %c4 = index.constant 4 : index
   %c8 = index.constant 8 : index
   %stride = index.constant 256 : index
-  %hidden = index.constant 2560 : index
+  %hidden = config.get @loomify.model.hidden_size : index
   %row = index.madd %group, %c4, %wave : index
   %valid_row = index.cmp ult, %row, %rows : index
   %active_tokens = func.call @qwen4exp_qsa_token_count(%epoch, %tokens) : (buffer, index) -> (index)
@@ -57,13 +59,13 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_index_dot(%count: i
   scf.if %valid {
     %first = index.mul %lane, %c8 : index
     %origin = index.constant 0 : offset
-    %inputs = buffer.view %input[%origin] : buffer -> view<[%tokens]x2560xbf16>
-    %weights = buffer.view %weight[%origin] : buffer -> view<[%rows]x2560xbf16>
+    %inputs = buffer.view %input[%origin] : buffer -> view<[%tokens]x[%hidden]xbf16>
+    %weights = buffer.view %weight[%origin] : buffer -> view<[%rows]x[%hidden]xbf16>
     %outputs = buffer.view %output[%origin] : buffer -> view<[%tokens]x[%rows]xbf16>
     %c0v = vector.splatf 0.0 : vector<4xf32>
     %partial = scf.for %channel = [%first to %hidden step %stride](%accumulator = %c0v : vector<4xf32>) -> (vector<4xf32>) {
-      %values = vector.load %inputs[%token, %channel] : view<[%tokens]x2560xbf16> -> vector<8xbf16>
-      %coefficients = vector.load %weights[%row, %channel] : view<[%rows]x2560xbf16> -> vector<8xbf16>
+      %values = vector.load %inputs[%token, %channel] : view<[%tokens]x[%hidden]xbf16> -> vector<8xbf16>
+      %coefficients = vector.load %weights[%row, %channel] : view<[%rows]x[%hidden]xbf16> -> vector<8xbf16>
       %next = vector.dot2f %values, %coefficients, %accumulator : vector<8xbf16>, vector<8xbf16>, vector<4xf32>
       scf.yield %next : vector<4xf32>
     }

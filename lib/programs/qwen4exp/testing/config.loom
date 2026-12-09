@@ -1,1 +1,5 @@
+config.def @loomify.model.hidden_size = 2560 : index
+
+config.def @qwen4exp.model.hyperconnection_rank = 320 : index
+
 config.def @loomify.model.token_capacity = 17 : index

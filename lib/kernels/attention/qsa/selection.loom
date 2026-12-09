@@ -5,6 +5,8 @@ config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1
 
 config.decl @loomify.model.context_capacity : %value: index where [range(%value, 64, 262144), multiple_of(%value, 64)]
 
+config.decl @loomify.model.query_heads : index
+
 func.decl @qwen4exp_qsa_token_count(%epoch: buffer, %capacity: index) -> (index)
 
 func.decl pure @qwen4exp_qsa_token_workers(%capacity: index, %groups_per_token: index, %units: index) -> (index)
@@ -17,13 +19,15 @@ func.decl @qwen4exp_qsa_cache_origin(%rows: buffer, %row: index, %plane_origin: 
 
 target.decl @llm.platform.target.wave32
 
-// Each packed query needs 6144 bf16 outputs after selection. Its scores use
+// Each packed query needs one BF16 attention row after selection. Scores use
 // one f32 per four context positions, or context_capacity bytes per query.
 // Tile as many rows as the output can hold, with room for up to 512 rows even
 // at long contexts. The configured row limit can further subdivide the tile.
 func.def public pure inline @qwen4exp_qsa_score_layout(%tokens: index, %context: index) -> (index, offset, offset) where [range(%tokens, 1, 32768), range(%context, 64, 262144), multiple_of(%context, 64)] {
   %limit = config.get @loomify.model.token_capacity : index
-  %output_row_bytes = index.constant 12288 : index
+  %heads = config.get @loomify.model.query_heads : index
+  %head_bytes = index.constant 512 : index
+  %output_row_bytes = index.mul %heads, %head_bytes : index
   %output_length = index.mul %tokens, %output_row_bytes : index
   %reusable_rows = index.div %output_length, %context : index
   %minimum_tile = index.constant 512 : index

@@ -97,6 +97,11 @@ constexpr ArchitectureSpec GatedDeltaDecoder(const char *family, bool routed) {
   }
   return s;
 }
+constexpr ArchitectureSpec Qwen4ExpDecoder() {
+  auto s = GatedDeltaDecoder("qwen4exp", true);
+  s.context_limit = 262144;
+  return s;
+}
 } // namespace
 const AllowedFormats &RoutingSpec::ExpertFormats() const {
   // The selected-expert operations publish separate gate/up and down format
@@ -330,6 +335,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        true},
       GatedDeltaDecoder("qwen35", false),
       GatedDeltaDecoder("qwen35moe", true),
+      Qwen4ExpDecoder(),
       DecisionDecoder(),
       {"qwen3", "qwen3", kHeadNormalizedAttention, DecoderRotary::kYarn,
        TextVision::kNone, 10000},

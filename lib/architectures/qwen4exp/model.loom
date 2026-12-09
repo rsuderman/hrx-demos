@@ -1,0 +1,464 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+config.decl @loomify.model.token_capacity : index
+
+config.decl @loomify.model.hidden_size : index
+
+config.decl @loomify.model.layer_count : index
+
+config.decl @qwen4exp.model.ssm_inner_width : index
+
+config.decl @qwen4exp.model.ssm_value_heads : index
+
+config.decl @qwen4exp.model.expert_width : index
+
+config.decl @qwen4exp.model.expert_count : index
+
+config.decl @qwen4exp.model.ple_table_rows : index
+
+config.decl @qwen4exp.model.ple_row_blocks : index
+
+config.decl @qwen4exp.model.ple_block_bytes : index
+
+config.decl @qwen4exp.model.ple_layer_0 : index
+
+config.decl @qwen4exp.model.embedding_weight_bytes : index
+
+config.decl @qwen4exp.model.output_norm_bytes : index
+
+config.decl @qwen4exp.model.output_down_bytes : index
+
+config.decl @qwen4exp.model.output_up_bytes : index
+
+config.decl @qwen4exp.model.output_weight_bytes : index
+
+config.decl @qwen4exp.model.ple_token_origin : i64
+
+config.decl @qwen4exp.model.ple_conv_origin : i64
+
+config.decl @qwen4exp.model.qsa_layer_state_bytes : i64
+
+config.decl @qwen4exp.model.gdn_layer_state_bytes : i64
+
+config.decl @qwen4exp.model.hidden_capacity_bytes : i64
+
+func.decl pure @qwen4exp.config.alpha(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.attention_output(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.beta(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.beta_alpha(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.convolution(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.decay(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.dt_bias(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.expert_down(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.expert_gate(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.expert_up(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.hc_attn_down(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.hc_attn_down_inject(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.hc_attn_inject(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.hc_attn_norm(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.hc_attn_up(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.hc_ffn_down(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.hc_ffn_down_inject(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.hc_ffn_inject(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.hc_ffn_norm(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.hc_ffn_up(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.indexer_key(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.indexer_key_norm(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.indexer_query(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.indexer_query_norm(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.key(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.key_norm(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.layer_kind(%layer: index) -> (index, index, index, index)
+
+func.decl pure @qwen4exp.config.ple_convolution(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.ple_key(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.ple_norm_conv(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.ple_norm_key(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.ple_norm_query(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.ple_value(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.query(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.query_norm(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.recurrent_gate(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.recurrent_norm(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.recurrent_output(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.recurrent_qkv(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.recurrent_qkv_gate(%layer: index) -> (index, index)
+
+func.decl pure @qwen4exp.config.value(%layer: index) -> (index, index)
+
+command.decl @qwen4exp_hyperconnection(%packed: i1) launch(%count: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %injection_weight: buffer, %injection: buffer, %mixed: buffer)
+
+command.decl @qwen4exp_hyperconnection_combine() launch(%count: buffer, %residual: buffer, %projected: buffer, %injection: buffer, %output: buffer)
+
+command.decl @qwen4exp_head() launch(%epoch: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %weight: buffer, %ids: buffer)
+
+command.decl @qwen4exp_ple(%token_origin: offset, %conv_origin: offset) launch(%epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %table: buffer, %key_weight: buffer, %value_weight: buffer, %kg: buffer, %qg: buffer, %cg: buffer, %conv_weight: buffer, %residual: buffer, %output: buffer)
+
+command.decl @qwen4exp_sparse_attention(%layer_origin: offset) launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer)
+
+kernel.decl @qwen4exp_embedding() launch(%epoch_arg: buffer, %ids_arg: buffer, %weight_arg: buffer, %output_arg: buffer)
+
+kernel.decl @qwen4exp_gdn_convolve(%active_spans: index) launch(%row_capacity: index, %span_arg: buffer, %origins_arg: buffer, %layer_origin: offset, %qkv_arg: buffer, %weight_arg: buffer, %history_arg: buffer, %convolved_arg: buffer, %norm_arg: buffer)
+
+kernel.decl @qwen4exp_gdn_recur(%span_count: index) launch(%span_arg: buffer, %origins_arg: buffer, %layer_origin: offset, %qkv_arg: buffer, %norm_arg: buffer, %alpha_arg: buffer, %beta_arg: buffer, %a_arg: buffer, %bias_arg: buffer, %state_arg: buffer, %output_arg: buffer)
+
+kernel.decl @qwen4exp_gdn_gate(%live_rows: index) launch(%span_arg: buffer, %raw_arg: buffer, %z_arg: buffer, %weight_arg: buffer, %output_arg: buffer)
+
+kernel.decl @qwen4exp_gdn_coefficients(%active_rows: index) launch(%packed_weights: i1, %span_arg: buffer, %input_arg: buffer, %alpha_weight_arg: buffer, %beta_weight_arg: buffer, %alpha_arg: buffer, %beta_arg: buffer)
+
+kernel.decl @qwen4exp_q8_project(%columns: index) launch(%width_arg: index, %columns_arg: index, %weight_base: offset, %count_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer)
+
+template.decl @llm.ffn.bf16_routed(%C: index, %E: index, %F: index, %N: index, %EB: index, %FB: index, %gate_tag: index, %up_tag: index, %down_tag: index, %G: index, %U: index, %D: index, %count: view<3xi32>, %input: view<[%C]x[%E]xbf16>, %router: view<[%N]x[%E]xf32>, %shared_gate: view<[%E]xf32>, %gate: view<[%G]xi8>, %up: view<[%U]xi8>, %down: view<[%D]xi8>, %shared_gate_weight: view<[%F]x[%EB]x34xi8>, %shared_up_weight: view<[%F]x[%EB]x34xi8>, %shared_down_weight: view<[%E]x[%FB]x34xi8>, %output: view<[%C]x[%E]xbf16>)
+
+command.def @qwen4exp_gdn(%layer: index, %origin: offset) launch(%parameters: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input: buffer, %output: buffer) {
+  %T = config.get @loomify.model.token_capacity : index
+  %E = config.get @loomify.model.hidden_size : index
+  %inner = config.get @qwen4exp.model.ssm_inner_width : index
+  %heads = config.get @qwen4exp.model.ssm_value_heads : index
+  %qk_width = index.constant 4096 : index
+  %conv_width = index.add %inner, %qk_width : index
+  %packed_block = index.constant 32 : index
+  %blocks = index.div %E, %packed_block : index
+  %block_bytes = index.constant 34 : offset
+  %packed_row = index.scale %blocks, %block_bytes : index, offset -> offset
+  %z_origin = index.scale %conv_width, %packed_row : index, offset -> offset
+  %two = index.constant 2 : offset
+  %four = index.constant 4 : offset
+  %conv_row = index.scale %conv_width, %two : index, offset -> offset
+  %inner_row = index.scale %inner, %two : index, offset -> offset
+  %coefficient_row = index.scale %heads, %four : index, offset -> offset
+  %conv_scratch_bytes = index.scale %T, %conv_row : index, offset -> offset
+  %inner_bytes = index.scale %T, %inner_row : index, offset -> offset
+  %coefficient_bytes = index.scale %T, %coefficient_row : index, offset -> offset
+  // The convolution's BF16 history follows the F32 recurrent matrix.
+  %state_column_bytes = index.constant 512 : offset
+  %recurrent_bytes = index.scale %inner, %state_column_bytes : index, offset -> offset
+  %convolution_origin = index.add %origin, %recurrent_bytes : offset
+  %norm_row = index.constant 128 : offset
+  %norm_bytes = index.scale %T, %norm_row : index, offset -> offset
+  %qkv = buffer.alloca<global> align(256) %conv_scratch_bytes : buffer
+  %convolved = buffer.alloca<global> align(256) %conv_scratch_bytes : buffer
+  %norm = buffer.alloca<global> align(256) %norm_bytes : buffer
+  %raw = buffer.alloca<global> align(256) %inner_bytes : buffer
+  %z = buffer.alloca<global> align(256) %inner_bytes : buffer
+  %gated = buffer.alloca<global> align(256) %inner_bytes : buffer
+  %alpha = buffer.alloca<global> align(256) %coefficient_bytes : buffer
+  %beta = buffer.alloca<global> align(256) %coefficient_bytes : buffer
+  %zero = index.constant 0 : offset
+  %zero_index = index.constant 0 : index
+  %one = index.constant 1 : index
+  %yes = scalar.constant true : i1
+  %no = scalar.constant false : i1
+  %merged_type, %merged_bytes = func.call pure @qwen4exp.config.recurrent_qkv_gate(%layer) : (index) -> (index, index)
+  %merged = index.cmp ne, %merged_bytes, %zero_index : index
+  scf.if %merged {
+    %packed_qkv = command.parameter %parameters, "blk.{}.attn_qkv_gate.weight"[%layer] : view<[%merged_bytes]xi8>
+    %packed_qkv_base = command.parameter.base %packed_qkv : view<[%merged_bytes]xi8> -> buffer
+    kernel.launch @qwen4exp_q8_project[%conv_width](%E, %conv_width, %zero, %epoch, %input, %packed_qkv_base, %qkv) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+    kernel.launch @qwen4exp_q8_project[%inner](%E, %inner, %z_origin, %epoch, %input, %packed_qkv_base, %z) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+  } else {
+    %qkv_weight_tag, %qkv_weight_bytes = func.call pure @qwen4exp.config.recurrent_qkv(%layer) : (index) -> (index, index)
+    %qkv_weight = command.parameter %parameters, "blk.{}.attn_qkv.weight"[%layer] : view<[%qkv_weight_bytes]xi8>
+    %qkv_weight_base = command.parameter.base %qkv_weight : view<[%qkv_weight_bytes]xi8> -> buffer
+    %z_weight_tag, %z_weight_bytes = func.call pure @qwen4exp.config.recurrent_gate(%layer) : (index) -> (index, index)
+    %z_weight = command.parameter %parameters, "blk.{}.attn_gate.weight"[%layer] : view<[%z_weight_bytes]xi8>
+    %z_weight_base = command.parameter.base %z_weight : view<[%z_weight_bytes]xi8> -> buffer
+    kernel.launch @qwen4exp_q8_project[%conv_width](%E, %conv_width, %zero, %epoch, %input, %qkv_weight_base, %qkv) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+    kernel.launch @qwen4exp_q8_project[%inner](%E, %inner, %zero, %epoch, %input, %z_weight_base, %z) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+  }
+  %merged_coeff_type, %merged_coeff_bytes = func.call pure @qwen4exp.config.beta_alpha(%layer) : (index) -> (index, index)
+  %merged_coeff = index.cmp ne, %merged_coeff_bytes, %zero_index : index
+  scf.if %merged_coeff {
+    %packed_coeff = command.parameter %parameters, "blk.{}.ssm_beta_alpha.weight"[%layer] : view<[%merged_coeff_bytes]xi8>
+    %packed_coeff_base = command.parameter.base %packed_coeff : view<[%merged_coeff_bytes]xi8> -> buffer
+    kernel.launch @qwen4exp_gdn_coefficients[%T](%yes, %epoch, %input, %packed_coeff_base, %packed_coeff_base, %alpha, %beta) : [index](i1, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    %aw_tag, %aw_bytes = func.call pure @qwen4exp.config.alpha(%layer) : (index) -> (index, index)
+    %aw = command.parameter %parameters, "blk.{}.ssm_alpha.weight"[%layer] : view<[%aw_bytes]xi8>
+    %aw_base = command.parameter.base %aw : view<[%aw_bytes]xi8> -> buffer
+    %bw_tag, %bw_bytes = func.call pure @qwen4exp.config.beta(%layer) : (index) -> (index, index)
+    %bw = command.parameter %parameters, "blk.{}.ssm_beta.weight"[%layer] : view<[%bw_bytes]xi8>
+    %bw_base = command.parameter.base %bw : view<[%bw_bytes]xi8> -> buffer
+    kernel.launch @qwen4exp_gdn_coefficients[%T](%no, %epoch, %input, %aw_base, %bw_base, %alpha, %beta) : [index](i1, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  %conv_tag, %conv_bytes = func.call pure @qwen4exp.config.convolution(%layer) : (index) -> (index, index)
+  %conv = command.parameter %parameters, "blk.{}.ssm_conv1d.weight"[%layer] : view<[%conv_bytes]xi8>
+  %conv_base = command.parameter.base %conv : view<[%conv_bytes]xi8> -> buffer
+  %decay_tag, %decay_bytes = func.call pure @qwen4exp.config.decay(%layer) : (index) -> (index, index)
+  %decay = command.parameter %parameters, "blk.{}.ssm_a"[%layer] : view<[%decay_bytes]xi8>
+  %decay_base = command.parameter.base %decay : view<[%decay_bytes]xi8> -> buffer
+  %dt_tag, %dt_bytes = func.call pure @qwen4exp.config.dt_bias(%layer) : (index) -> (index, index)
+  %dt = command.parameter %parameters, "blk.{}.ssm_dt.bias"[%layer] : view<[%dt_bytes]xi8>
+  %dt_base = command.parameter.base %dt : view<[%dt_bytes]xi8> -> buffer
+  %norm_weight_tag, %norm_weight_bytes = func.call pure @qwen4exp.config.recurrent_norm(%layer) : (index) -> (index, index)
+  %norm_weight = command.parameter %parameters, "blk.{}.ssm_norm.weight"[%layer] : view<[%norm_weight_bytes]xi8>
+  %norm_weight_base = command.parameter.base %norm_weight : view<[%norm_weight_bytes]xi8> -> buffer
+  %out_weight_tag, %out_weight_bytes = func.call pure @qwen4exp.config.recurrent_output(%layer) : (index) -> (index, index)
+  %out_weight = command.parameter %parameters, "blk.{}.ssm_out.weight"[%layer] : view<[%out_weight_bytes]xi8>
+  %out_weight_base = command.parameter.base %out_weight : view<[%out_weight_bytes]xi8> -> buffer
+  kernel.launch @qwen4exp_gdn_convolve[%one](%T, %epoch, %rows, %convolution_origin, %qkv, %conv_base, %state, %convolved, %norm) : [index](index, buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_gdn_recur[%one](%epoch, %rows, %origin, %convolved, %norm, %alpha, %beta, %decay_base, %dt_base, %state, %raw) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_gdn_gate[%T](%epoch, %raw, %z, %norm_weight_base, %gated) : [index](buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_q8_project[%E](%inner, %E, %zero, %epoch, %gated, %out_weight_base, %output) : [index](index, index, offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @qwen4exp_hc_attn(%layer: index) launch(%parameters: buffer, %epoch: buffer, %residual: buffer, %injection: buffer, %mixed: buffer) {
+  %zero = index.constant 0 : index
+  %yes = scalar.constant true : i1
+  %no = scalar.constant false : i1
+  %norm_tag, %norm_bytes = func.call pure @qwen4exp.config.hc_attn_norm(%layer) : (index) -> (index, index)
+  %norm = command.parameter %parameters, "blk.{}.hc_attn_norm.weight"[%layer] : view<[%norm_bytes]xi8>
+  %norm_base = command.parameter.base %norm : view<[%norm_bytes]xi8> -> buffer
+  %up_tag, %up_bytes = func.call pure @qwen4exp.config.hc_attn_up(%layer) : (index) -> (index, index)
+  %up = command.parameter %parameters, "blk.{}.hc_attn_up.weight"[%layer] : view<[%up_bytes]xi8>
+  %up_base = command.parameter.base %up : view<[%up_bytes]xi8> -> buffer
+  %packed_tag, %packed_bytes = func.call pure @qwen4exp.config.hc_attn_down_inject(%layer) : (index) -> (index, index)
+  %packed = index.cmp ne, %packed_bytes, %zero : index
+  scf.if %packed {
+    %both = command.parameter %parameters, "blk.{}.hc_attn_down_inject.weight"[%layer] : view<[%packed_bytes]xi8>
+    %both_base = command.parameter.base %both : view<[%packed_bytes]xi8> -> buffer
+    command.launch @qwen4exp_hyperconnection[%yes](%epoch, %residual, %norm_base, %both_base, %up_base, %both_base, %injection, %mixed) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    %down_tag, %down_bytes = func.call pure @qwen4exp.config.hc_attn_down(%layer) : (index) -> (index, index)
+    %down = command.parameter %parameters, "blk.{}.hc_attn_down.weight"[%layer] : view<[%down_bytes]xi8>
+    %down_base = command.parameter.base %down : view<[%down_bytes]xi8> -> buffer
+    %iw_tag, %iw_bytes = func.call pure @qwen4exp.config.hc_attn_inject(%layer) : (index) -> (index, index)
+    %iw = command.parameter %parameters, "blk.{}.hc_attn_inject.weight"[%layer] : view<[%iw_bytes]xi8>
+    %iw_base = command.parameter.base %iw : view<[%iw_bytes]xi8> -> buffer
+    command.launch @qwen4exp_hyperconnection[%no](%epoch, %residual, %norm_base, %down_base, %up_base, %iw_base, %injection, %mixed) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  command.return
+}
+
+command.def @qwen4exp_hc_ffn(%layer: index) launch(%parameters: buffer, %epoch: buffer, %residual: buffer, %injection: buffer, %mixed: buffer) {
+  %zero = index.constant 0 : index
+  %yes = scalar.constant true : i1
+  %no = scalar.constant false : i1
+  %norm_tag, %norm_bytes = func.call pure @qwen4exp.config.hc_ffn_norm(%layer) : (index) -> (index, index)
+  %norm = command.parameter %parameters, "blk.{}.hc_ffn_norm.weight"[%layer] : view<[%norm_bytes]xi8>
+  %norm_base = command.parameter.base %norm : view<[%norm_bytes]xi8> -> buffer
+  %up_tag, %up_bytes = func.call pure @qwen4exp.config.hc_ffn_up(%layer) : (index) -> (index, index)
+  %up = command.parameter %parameters, "blk.{}.hc_ffn_up.weight"[%layer] : view<[%up_bytes]xi8>
+  %up_base = command.parameter.base %up : view<[%up_bytes]xi8> -> buffer
+  %packed_tag, %packed_bytes = func.call pure @qwen4exp.config.hc_ffn_down_inject(%layer) : (index) -> (index, index)
+  %packed = index.cmp ne, %packed_bytes, %zero : index
+  scf.if %packed {
+    %both = command.parameter %parameters, "blk.{}.hc_ffn_down_inject.weight"[%layer] : view<[%packed_bytes]xi8>
+    %both_base = command.parameter.base %both : view<[%packed_bytes]xi8> -> buffer
+    command.launch @qwen4exp_hyperconnection[%yes](%epoch, %residual, %norm_base, %both_base, %up_base, %both_base, %injection, %mixed) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    %down_tag, %down_bytes = func.call pure @qwen4exp.config.hc_ffn_down(%layer) : (index) -> (index, index)
+    %down = command.parameter %parameters, "blk.{}.hc_ffn_down.weight"[%layer] : view<[%down_bytes]xi8>
+    %down_base = command.parameter.base %down : view<[%down_bytes]xi8> -> buffer
+    %iw_tag, %iw_bytes = func.call pure @qwen4exp.config.hc_ffn_inject(%layer) : (index) -> (index, index)
+    %iw = command.parameter %parameters, "blk.{}.hc_ffn_inject.weight"[%layer] : view<[%iw_bytes]xi8>
+    %iw_base = command.parameter.base %iw : view<[%iw_bytes]xi8> -> buffer
+    command.launch @qwen4exp_hyperconnection[%no](%epoch, %residual, %norm_base, %down_base, %up_base, %iw_base, %injection, %mixed) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  command.return
+}
+
+command.def @qwen4exp_feed_forward(%layer: index) launch(%parameters: buffer, %epoch: buffer, %input: buffer, %output: buffer) {
+  %T = config.get @loomify.model.token_capacity : index
+  %E = config.get @loomify.model.hidden_size : index
+  %F = config.get @qwen4exp.model.expert_width : index
+  %N = config.get @qwen4exp.model.expert_count : index
+  %block = index.constant 32 : index
+  %EB = index.div %E, %block : index
+  %FB = index.div %F, %block : index
+  %zero = index.constant 0 : offset
+  %count = buffer.view %epoch[%zero] : buffer -> view<3xi32>
+  %x = buffer.view %input[%zero] : buffer -> view<[%T]x[%E]xbf16>
+  %y = buffer.view %output[%zero] : buffer -> view<[%T]x[%E]xbf16>
+  %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<[%N]x[%E]xf32>
+  %shared_router = command.parameter %parameters, "blk.{}.ffn_gate_inp_shexp.weight"[%layer] : view<[%E]xf32>
+  %gate_tag, %gate_bytes = func.call pure @qwen4exp.config.expert_gate(%layer) : (index) -> (index, index)
+  %gate = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<[%gate_bytes]xi8>
+  %up_tag, %up_bytes = func.call pure @qwen4exp.config.expert_up(%layer) : (index) -> (index, index)
+  %up = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<[%up_bytes]xi8>
+  %down_tag, %down_bytes = func.call pure @qwen4exp.config.expert_down(%layer) : (index) -> (index, index)
+  %down = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%down_bytes]xi8>
+  %shared_gate = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<[%F]x[%EB]x34xi8>
+  %shared_up = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<[%F]x[%EB]x34xi8>
+  %shared_down = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<[%E]x[%FB]x34xi8>
+  template.apply<@llm.ffn.bf16_routed>(%T, %E, %F, %N, %EB, %FB, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %count, %x, %router, %shared_router, %gate, %up, %down, %shared_gate, %shared_up, %shared_down, %y) : (index, index, index, index, index, index, index, index, index, index, index, index, view<3xi32>, view<[%T]x[%E]xbf16>, view<[%N]x[%E]xf32>, view<[%E]xf32>, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>, view<[%F]x[%EB]x34xi8>, view<[%F]x[%EB]x34xi8>, view<[%E]x[%FB]x34xi8>, view<[%T]x[%E]xbf16>)
+  command.return
+}
+
+command.def @qwen4exp_qsa(%layer: index, %origin: offset) launch(%parameters: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input: buffer, %output: buffer) {
+  %indexer_key_tag, %indexer_key_bytes = func.call pure @qwen4exp.config.indexer_key(%layer) : (index) -> (index, index)
+  %indexer_key = command.parameter %parameters, "blk.{}.indexer.k_proj.weight"[%layer] : view<[%indexer_key_bytes]xi8>
+  %indexer_key_base = command.parameter.base %indexer_key : view<[%indexer_key_bytes]xi8> -> buffer
+  %indexer_key_norm_tag, %indexer_key_norm_bytes = func.call pure @qwen4exp.config.indexer_key_norm(%layer) : (index) -> (index, index)
+  %indexer_key_norm = command.parameter %parameters, "blk.{}.indexer.k_norm.weight"[%layer] : view<[%indexer_key_norm_bytes]xi8>
+  %indexer_key_norm_base = command.parameter.base %indexer_key_norm : view<[%indexer_key_norm_bytes]xi8> -> buffer
+  %indexer_query_tag, %indexer_query_bytes = func.call pure @qwen4exp.config.indexer_query(%layer) : (index) -> (index, index)
+  %indexer_query = command.parameter %parameters, "blk.{}.indexer.q_proj.weight"[%layer] : view<[%indexer_query_bytes]xi8>
+  %indexer_query_base = command.parameter.base %indexer_query : view<[%indexer_query_bytes]xi8> -> buffer
+  %indexer_query_norm_tag, %indexer_query_norm_bytes = func.call pure @qwen4exp.config.indexer_query_norm(%layer) : (index) -> (index, index)
+  %indexer_query_norm = command.parameter %parameters, "blk.{}.indexer.q_norm.weight"[%layer] : view<[%indexer_query_norm_bytes]xi8>
+  %indexer_query_norm_base = command.parameter.base %indexer_query_norm : view<[%indexer_query_norm_bytes]xi8> -> buffer
+  %key_tag, %key_bytes = func.call pure @qwen4exp.config.key(%layer) : (index) -> (index, index)
+  %key = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<[%key_bytes]xi8>
+  %key_base = command.parameter.base %key : view<[%key_bytes]xi8> -> buffer
+  %key_norm_tag, %key_norm_bytes = func.call pure @qwen4exp.config.key_norm(%layer) : (index) -> (index, index)
+  %key_norm = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%key_norm_bytes]xi8>
+  %key_norm_base = command.parameter.base %key_norm : view<[%key_norm_bytes]xi8> -> buffer
+  %value_tag, %value_bytes = func.call pure @qwen4exp.config.value(%layer) : (index) -> (index, index)
+  %value = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<[%value_bytes]xi8>
+  %value_base = command.parameter.base %value : view<[%value_bytes]xi8> -> buffer
+  %query_tag, %query_bytes = func.call pure @qwen4exp.config.query(%layer) : (index) -> (index, index)
+  %query = command.parameter %parameters, "blk.{}.attn_q.weight"[%layer] : view<[%query_bytes]xi8>
+  %query_base = command.parameter.base %query : view<[%query_bytes]xi8> -> buffer
+  %query_norm_tag, %query_norm_bytes = func.call pure @qwen4exp.config.query_norm(%layer) : (index) -> (index, index)
+  %query_norm = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%query_norm_bytes]xi8>
+  %query_norm_base = command.parameter.base %query_norm : view<[%query_norm_bytes]xi8> -> buffer
+  %attention_output_tag, %attention_output_bytes = func.call pure @qwen4exp.config.attention_output(%layer) : (index) -> (index, index)
+  %attention_output = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%attention_output_bytes]xi8>
+  %attention_output_base = command.parameter.base %attention_output : view<[%attention_output_bytes]xi8> -> buffer
+  command.launch @qwen4exp_sparse_attention[%origin](%epoch, %rows, %input, %indexer_key_base, %indexer_key_norm_base, %indexer_query_base, %indexer_query_norm_base, %key_base, %key_norm_base, %value_base, %query_base, %query_norm_base, %attention_output_base, %state, %output) : [offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @qwen4exp_apply_ple(%layer: index) launch(%parameters: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %residual: buffer, %output: buffer) {
+  %token64 = config.get @qwen4exp.model.ple_token_origin : i64
+  %conv64 = config.get @qwen4exp.model.ple_conv_origin : i64
+  %token_origin = index.cast %token64 : i64 to offset
+  %conv_origin = index.cast %conv64 : i64 to offset
+  %ple_rows = config.get @qwen4exp.model.ple_table_rows : index
+  %ple_blocks = config.get @qwen4exp.model.ple_row_blocks : index
+  %ple_block_bytes = config.get @qwen4exp.model.ple_block_bytes : index
+  %table = command.parameter %parameters, "per_layer_token_embd.weight" : view<[%ple_rows]x[%ple_blocks]x[%ple_block_bytes]xi8>
+  %table_base = command.parameter.base %table : view<[%ple_rows]x[%ple_blocks]x[%ple_block_bytes]xi8> -> buffer
+  %ple_key_tag, %ple_key_bytes = func.call pure @qwen4exp.config.ple_key(%layer) : (index) -> (index, index)
+  %ple_key = command.parameter %parameters, "blk.{}.ple_key.weight"[%layer] : view<[%ple_key_bytes]xi8>
+  %ple_key_base = command.parameter.base %ple_key : view<[%ple_key_bytes]xi8> -> buffer
+  %ple_value_tag, %ple_value_bytes = func.call pure @qwen4exp.config.ple_value(%layer) : (index) -> (index, index)
+  %ple_value = command.parameter %parameters, "blk.{}.ple_value.weight"[%layer] : view<[%ple_value_bytes]xi8>
+  %ple_value_base = command.parameter.base %ple_value : view<[%ple_value_bytes]xi8> -> buffer
+  %ple_norm_key_tag, %ple_norm_key_bytes = func.call pure @qwen4exp.config.ple_norm_key(%layer) : (index) -> (index, index)
+  %ple_norm_key = command.parameter %parameters, "blk.{}.ple_norm_key.weight"[%layer] : view<[%ple_norm_key_bytes]xi8>
+  %ple_norm_key_base = command.parameter.base %ple_norm_key : view<[%ple_norm_key_bytes]xi8> -> buffer
+  %ple_norm_query_tag, %ple_norm_query_bytes = func.call pure @qwen4exp.config.ple_norm_query(%layer) : (index) -> (index, index)
+  %ple_norm_query = command.parameter %parameters, "blk.{}.ple_norm_query.weight"[%layer] : view<[%ple_norm_query_bytes]xi8>
+  %ple_norm_query_base = command.parameter.base %ple_norm_query : view<[%ple_norm_query_bytes]xi8> -> buffer
+  %ple_norm_conv_tag, %ple_norm_conv_bytes = func.call pure @qwen4exp.config.ple_norm_conv(%layer) : (index) -> (index, index)
+  %ple_norm_conv = command.parameter %parameters, "blk.{}.ple_norm_conv.weight"[%layer] : view<[%ple_norm_conv_bytes]xi8>
+  %ple_norm_conv_base = command.parameter.base %ple_norm_conv : view<[%ple_norm_conv_bytes]xi8> -> buffer
+  %ple_convolution_tag, %ple_convolution_bytes = func.call pure @qwen4exp.config.ple_convolution(%layer) : (index) -> (index, index)
+  %ple_convolution = command.parameter %parameters, "blk.{}.ple_conv1d.weight"[%layer] : view<[%ple_convolution_bytes]xi8>
+  %ple_convolution_base = command.parameter.base %ple_convolution : view<[%ple_convolution_bytes]xi8> -> buffer
+  command.launch @qwen4exp_ple[%token_origin, %conv_origin](%epoch, %rows, %input_ids, %state, %table_base, %ple_key_base, %ple_value_base, %ple_norm_key_base, %ple_norm_query_base, %ple_norm_conv_base, %ple_convolution_base, %residual, %output) : [offset, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @qwen4exp_mixer(%layer: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %injection: buffer, %mixed: buffer, %projected: buffer, %output: buffer) {
+  %kind, %qsa, %gdn, %compression = func.call pure @qwen4exp.config.layer_kind(%layer) : (index) -> (index, index, index, index)
+  %zero = index.constant 0 : index
+  %attention = index.cmp ne, %kind, %zero : index
+  command.launch @qwen4exp_hc_attn[%layer](%parameters, %epoch, %residual, %injection, %mixed) : [index](buffer, buffer, buffer, buffer, buffer)
+  scf.if %attention {
+    %bytes = config.get @qwen4exp.model.qsa_layer_state_bytes : i64
+    %stride = index.cast %bytes : i64 to offset
+    %origin = index.scale %qsa, %stride : index, offset -> offset
+    command.launch @qwen4exp_qsa[%layer, %origin](%parameters, %epoch, %rows, %state, %mixed, %projected) : [index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    %bytes = config.get @qwen4exp.model.gdn_layer_state_bytes : i64
+    %stride = index.cast %bytes : i64 to offset
+    %origin = index.scale %gdn, %stride : index, offset -> offset
+    command.launch @qwen4exp_gdn[%layer, %origin](%parameters, %epoch, %rows, %state, %mixed, %projected) : [index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  command.launch @qwen4exp_hyperconnection_combine(%epoch, %residual, %projected, %injection, %output) : (buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @qwen4exp_model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
+  %T = config.get @loomify.model.token_capacity : index
+  %E = config.get @loomify.model.hidden_size : index
+  %width = config.get @qwen4exp.model.hidden_capacity_bytes : i64
+  %wide_bytes = index.cast %width : i64 to offset
+  %two = index.constant 2 : offset
+  %row_bytes = index.scale %E, %two : index, offset -> offset
+  %narrow_bytes = index.scale %T, %row_bytes : index, offset -> offset
+  %inject_row_bytes = index.constant 16 : offset
+  %inject_bytes = index.scale %T, %inject_row_bytes : index, offset -> offset
+  %attention = buffer.alloca<global> align(256) %wide_bytes : buffer
+  %mixed = buffer.alloca<global> align(256) %narrow_bytes : buffer
+  %projected = buffer.alloca<global> align(256) %narrow_bytes : buffer
+  %injection = buffer.alloca<global> align(256) %inject_bytes : buffer
+  %EB = config.get @qwen4exp.model.embedding_weight_bytes : index
+  %embedding = command.parameter %parameters, "token_embd.weight" : view<[%EB]xi8>
+  %embedding_base = command.parameter.base %embedding : view<[%EB]xi8> -> buffer
+  kernel.launch @qwen4exp_embedding(%epoch, %input_ids, %embedding_base, %residual) : (buffer, buffer, buffer, buffer)
+  %layer_count = config.get @loomify.model.layer_count : index
+  %ple_layer = config.get @qwen4exp.model.ple_layer_0 : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  scf.for %layer = [%zero to %layer_count step %one] unroll {
+    %has_ple = index.cmp eq, %layer, %ple_layer : index
+    scf.if %has_ple {
+      %ple_updated = buffer.alloca<global> align(256) %wide_bytes : buffer
+      command.launch @qwen4exp_apply_ple[%layer](%parameters, %epoch, %rows, %state, %input_ids, %residual, %ple_updated) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+      command.launch @qwen4exp_mixer[%layer](%parameters, %ple_updated, %epoch, %rows, %state, %injection, %mixed, %projected, %attention) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      command.launch @qwen4exp_mixer[%layer](%parameters, %residual, %epoch, %rows, %state, %injection, %mixed, %projected, %attention) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    }
+    command.launch @qwen4exp_hc_ffn[%layer](%parameters, %epoch, %attention, %injection, %mixed) : [index](buffer, buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_feed_forward[%layer](%parameters, %epoch, %mixed, %projected) : [index](buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_hyperconnection_combine(%epoch, %attention, %projected, %injection, %residual) : (buffer, buffer, buffer, buffer, buffer)
+  }
+  %norm_size = config.get @qwen4exp.model.output_norm_bytes : index
+  %down_size = config.get @qwen4exp.model.output_down_bytes : index
+  %up_size = config.get @qwen4exp.model.output_up_bytes : index
+  %output_size = config.get @qwen4exp.model.output_weight_bytes : index
+  %norm = command.parameter %parameters, "output_hc_norm.weight" : view<[%norm_size]xi8>
+  %down = command.parameter %parameters, "output_hc_down.weight" : view<[%down_size]xi8>
+  %up = command.parameter %parameters, "output_hc_up.weight" : view<[%up_size]xi8>
+  %output = command.parameter %parameters, "output.weight" : view<[%output_size]xi8>
+  %norm_base = command.parameter.base %norm : view<[%norm_size]xi8> -> buffer
+  %down_base = command.parameter.base %down : view<[%down_size]xi8> -> buffer
+  %up_base = command.parameter.base %up : view<[%up_size]xi8> -> buffer
+  %output_base = command.parameter.base %output : view<[%output_size]xi8> -> buffer
+  command.launch @qwen4exp_head(%epoch, %residual, %norm_base, %down_base, %up_base, %output_base, %output_ids) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

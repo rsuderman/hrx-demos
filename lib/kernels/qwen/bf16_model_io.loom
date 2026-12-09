@@ -5,6 +5,8 @@ config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)
 
 config.decl @loomify.model.vocabulary_size : %v: index where [range(%v, 256, 248320)]
 
+config.decl @loomify.model.hidden_size : index
+
 target.decl @llm.platform.target.wave32
 
 func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
@@ -28,7 +30,9 @@ kernel.def @qwen4exp_embedding() {
   %end = func.call @qwen4exp_token_count(%epoch, %T) : (buffer, index) -> (index)
   %token = kernel.workgroup.id<x> : index
   %block = kernel.workitem.id<x> : index
-  %blocks = index.constant 80 : index
+  %width = config.get @loomify.model.hidden_size : index
+  %K = index.constant 32 : index
+  %blocks = index.div %width, %K : index
   %live_token = index.cmp ult, %token, %end : index
   %live_block = index.cmp ult, %block, %blocks : index
   %live = scalar.andi %live_token, %live_block : i1
@@ -44,7 +48,8 @@ kernel.def @qwen4exp_embedding() {
     %valid = scalar.andi %positive, %inside : i1
     %packed = scf.if %valid -> (vector<32xbf16>) {
       %id = index.assume %value [range(%value, 0, 248319), lt(%value, %logical)] : index
-      %bytes = index.constant 2720 : offset
+      %block_bytes = index.constant 34 : offset
+      %bytes = index.scale %blocks, %block_bytes : index, offset -> offset
       %origin = index.scale %id, %bytes : index, offset -> offset
       %decoded = func.call @ggml.q8_0.values32(%weight, %origin, %block) : (buffer, offset, index) -> (vector<32xf32>)
       %bf = vector.fptrunc %decoded : vector<32xf32> to vector<32xbf16>
@@ -53,14 +58,13 @@ kernel.def @qwen4exp_embedding() {
       %bf = vector.splatf 0.0 : vector<32xbf16>
       scf.yield %bf : vector<32xbf16>
     }
-    %out = buffer.view %output[%o] : buffer -> view<[%T]x4x2560xbf16>
+    %out = buffer.view %output[%o] : buffer -> view<[%T]x4x[%width]xbf16>
     %zero = index.constant 0 : index
     %one = index.constant 1 : index
     %four = index.constant 4 : index
-    %K = index.constant 32 : index
     %channel = index.mul %block, %K : index
     scf.for %stream = [%zero to %four step %one] {
-      vector.store %packed, %out[%token, %stream, %channel] : vector<32xbf16>, view<[%T]x4x2560xbf16>
+      vector.store %packed, %out[%token, %stream, %channel] : vector<32xbf16>, view<[%T]x4x[%width]xbf16>
     }
   }
   kernel.return
@@ -98,13 +102,15 @@ kernel.def @qwen4exp_select_head_row() {
     %one = index.constant 1 : index
     %last_value = index.sub %n, %one : index
     %last = index.assume %last_value [range(%last_value, 0, 32767), lt(%last_value, %T)] : index
-    %input = buffer.view %residual[%o] : buffer -> view<[%T]x1280x8xbf16>
-    %out = buffer.view %selected[%o] : buffer -> view<1280x8xbf16>
-    %chunks = index.constant 1280 : index
+    %width = config.get @loomify.model.hidden_size : index
+    %channels_per_chunk = index.constant 2 : index
+    %chunks = index.div %width, %channels_per_chunk : index
+    %input = buffer.view %residual[%o] : buffer -> view<[%T]x[%chunks]x8xbf16>
+    %out = buffer.view %selected[%o] : buffer -> view<[%chunks]x8xbf16>
     %stride = index.constant 128 : index
     scf.for %chunk = [%thread to %chunks step %stride] {
-      %v = vector.load %input[%last, %chunk, 0] : view<[%T]x1280x8xbf16> -> vector<8xbf16>
-      vector.store %v, %out[%chunk, 0] : vector<8xbf16>, view<1280x8xbf16>
+      %v = vector.load %input[%last, %chunk, 0] : view<[%T]x[%chunks]x8xbf16> -> vector<8xbf16>
+      vector.store %v, %out[%chunk, 0] : vector<8xbf16>, view<[%chunks]x8xbf16>
     }
   }
   kernel.return
@@ -134,9 +140,11 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_vocabulary() {
   %inside = index.cmp ult, %row, %V : index
   %live = scalar.andi %active, %inside : i1
   scf.if %live {
-    %width = index.constant 2560 : index
+    %width = config.get @loomify.model.hidden_size : index
     %stride = index.constant 32 : index
-    %bytes = index.constant 2720 : offset
+    %blocks = index.div %width, %stride : index
+    %block_bytes = index.constant 34 : offset
+    %bytes = index.scale %blocks, %block_bytes : index, offset -> offset
     %origin = index.scale %row, %bytes : index, offset -> offset
     %lane = kernel.subgroup.lane.id : index
     %part = func.call @ggml.q8_0.bf16_partial(%width, %o, %origin, %lane, %stride, %mixed, %weight) : (index, offset, offset, index, index, buffer, buffer) -> (f32)

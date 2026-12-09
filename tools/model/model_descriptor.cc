@@ -1,6 +1,7 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #include "tools/model/model_descriptor_internal.h"
+#include "tools/model/architectures/qwen4exp.h"
 #include <algorithm>
 #include <unordered_set>
 namespace hrx::model::internal {
@@ -342,6 +343,8 @@ bool LoadModelDescriptor(const GgufCatalog &catalog, ModelDescriptor *output,
                          std::string *error) {
   if (!output || !error)
     return false;
+  if (catalog.architecture == "qwen4exp")
+    return ReadQwen4ExpDescriptor(catalog, output, error);
   try {
     internal::Loader l{catalog, catalog.architecture + "."};
     std::unordered_set<std::string> names;
