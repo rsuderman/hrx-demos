@@ -10,9 +10,17 @@ config.decl @qwen.model.gdn_key_heads : index
 
 config.decl @qwen.model.gdn_qkv_size : index
 
-template.decl @llm.gdn.chunked_recurrence.body(%n_tokens0: index, %norm_eps: f32, %qkv: buffer, %g: buffer, %beta: buffer, %state: buffer, %dst: buffer, %q_origin: offset, %k_origin: offset, %v_origin: offset, %gate_origin: offset, %state_origin: offset, %writer_origin: offset, %out_origin: offset)
+func.def pure inline @llm.platform.gdn.transform_coefficients(%alpha: f32, %beta: f32, %a: f32, %bias: f32) -> (f32, f32) {
+  %biased = scalar.addf %alpha, %bias : f32
+  %positive = scalar.softplusf<afn> %biased : f32
+  %log_decay = scalar.mulf %positive, %a : f32
+  %strength = scalar.logisticf<afn> %beta : f32
+  func.return %log_decay, %strength : f32, f32
+}
 
-template.def<@llm.gdn.chunked_recurrence.body> device @gdn_chunked_recurrence_body(%n_tokens0: index, %norm_eps: f32, %qkv: buffer, %g: buffer, %beta: buffer, %state: buffer, %dst: buffer, %q_origin: offset, %k_origin: offset, %v_origin: offset, %gate_origin: offset, %state_origin: offset, %writer_origin: offset, %out_origin: offset) {
+template.decl @llm.gdn.chunked_recurrence.body(%short_coefficients: i1, %n_tokens0: index, %norm_eps: f32, %qkv: buffer, %g: buffer, %beta: buffer, %alpha: buffer, %beta_raw: buffer, %a: buffer, %bias: buffer, %state: buffer, %dst: buffer, %q_origin: offset, %k_origin: offset, %v_origin: offset, %gate_origin: offset, %state_origin: offset, %writer_origin: offset, %out_origin: offset)
+
+template.def<@llm.gdn.chunked_recurrence.body> device @gdn_chunked_recurrence_body(%short_coefficients: i1, %n_tokens0: index, %norm_eps: f32, %qkv: buffer, %g: buffer, %beta: buffer, %alpha: buffer, %beta_raw: buffer, %a: buffer, %bias: buffer, %state: buffer, %dst: buffer, %q_origin: offset, %k_origin: offset, %v_origin: offset, %gate_origin: offset, %state_origin: offset, %writer_origin: offset, %out_origin: offset) {
   %scale = scalar.constant 0.088388346135616302 : f32
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
@@ -308,6 +316,12 @@ template.def<@llm.gdn.chunked_recurrence.body> device @gdn_chunked_recurrence_bo
   %icb15_r = index.add %icb14, %k128 : index
   %icb15 = index.assume %icb15_r [range(%icb15_r, 0, 1073741820)] : index
   %s15_init = vector.load %si_view[%icb15] : view<1073741824xf32> -> vector<4xf32>
+  %scalar_origin = index.constant 0 : offset
+  %coefficient_head = index.assume %h_idx [lt(%h_idx, %n_heads)] : index
+  %alpha_view = buffer.view %alpha[%gate_origin] : buffer -> view<1073741824xf32>
+  %beta_view = buffer.view %beta_raw[%gate_origin] : buffer -> view<1073741824xf32>
+  %a_view = buffer.view %a[%scalar_origin] : buffer -> view<[%n_heads]xf32>
+  %bias_view = buffer.view %bias[%scalar_origin] : buffer -> view<[%n_heads]xf32>
   %ch_r = index.add %n_tokens, %k15 : index
   %n_chunks = index.div %ch_r, %k16 : index
   %f0 = scalar.constant 0.0 : f32
@@ -327,8 +341,18 @@ template.def<@llm.gdn.chunked_recurrence.body> device @gdn_chunked_recurrence_bo
       %gbi_m = index.mul %gtok, %n_heads0 : index
       %gbi_a = index.add %gb_base, %gbi_m : index
       %gbi = index.assume %gbi_a [range(%gbi_a, 0, 1073741823)] : index
-      %graw = view.load %g_view[%gbi] : view<1073741824xf32> -> f32
-      %braw = view.load %b_view[%gbi] : view<1073741824xf32> -> f32
+      %graw, %braw = scf.if %short_coefficients -> (f32, f32) {
+        %alpha_value = view.load %alpha_view[%gbi] : view<1073741824xf32> -> f32
+        %beta_value = view.load %beta_view[%gbi] : view<1073741824xf32> -> f32
+        %multiplier = view.load %a_view[%coefficient_head] : view<[%n_heads]xf32> -> f32
+        %shift = view.load %bias_view[%coefficient_head] : view<[%n_heads]xf32> -> f32
+        %log_decay, %strength = func.call pure @llm.platform.gdn.transform_coefficients(%alpha_value, %beta_value, %multiplier, %shift) : (f32, f32, f32, f32) -> (f32, f32)
+        scf.yield %log_decay, %strength : f32, f32
+      } else {
+        %log_decay = view.load %g_view[%gbi] : view<1073741824xf32> -> f32
+        %strength = view.load %b_view[%gbi] : view<1073741824xf32> -> f32
+        scf.yield %log_decay, %strength : f32, f32
+      }
       %gvv = scf.select %gtok_ok, %graw, %f0 : f32
       %bvv = scf.select %gtok_ok, %braw, %f0 : f32
       %gsi = index.add %tid, %k64 : index

@@ -23,23 +23,33 @@ template.decl @qwen38.gdn_recurrent_span.body(%epoch: buffer, %rows: buffer, %la
 
 template.decl @llm.gdn.recurrence(%C: index, %spans: index, %epsilon: f32, %heads: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: view<[%heads]xf32>, %bias: view<[%heads]xf32>, %state: buffer, %output: buffer)
 
-template.decl @llm.gdn.chunked_recurrence.body(%n_tokens0: index, %norm_eps: f32, %qkv: buffer, %g: buffer, %beta: buffer, %state: buffer, %dst: buffer, %q_origin: offset, %k_origin: offset, %v_origin: offset, %gate_origin: offset, %state_origin: offset, %writer_origin: offset, %out_origin: offset)
+func.decl pure @llm.platform.gdn.transform_coefficients(%alpha: f32, %beta: f32, %a: f32, %bias: f32) -> (f32, f32)
 
-// A partial last span still uses the incumbent below the qualified range.
-func.def readonly inline @gdn_chunked_eligible(%epoch: buffer) -> (i1) {
+template.decl @llm.gdn.chunked_recurrence.body(%short_coefficients: i1, %n_tokens0: index, %norm_eps: f32, %qkv: buffer, %g: buffer, %beta: buffer, %alpha: buffer, %beta_raw: buffer, %a: buffer, %bias: buffer, %state: buffer, %dst: buffer, %q_origin: offset, %k_origin: offset, %v_origin: offset, %gate_origin: offset, %state_origin: offset, %writer_origin: offset, %out_origin: offset)
+
+// The chunked scan can consume one short tile directly or a prepared long span.
+// The existing short-tail launch covers the remaining prefill cases.
+func.def readonly inline @gdn_chunked_eligible(%epoch: buffer, %include_short_tile: i1) -> (i1) {
   %offset = index.constant 0 : offset
   %control = buffer.view %epoch[%offset] : buffer -> view<4xi32>
   %span_count = view.load %control[1] : view<4xi32> -> i32
   %count = view.load %control[3] : view<4xi32> -> i32
   %one = scalar.constant 1 : i32
-  %min = scalar.constant 128 : i32
-  %max = scalar.constant 512 : i32
+  %short_min = scalar.constant 12 : i32
+  %short_max = scalar.constant 16 : i32
+  %long_min = scalar.constant 128 : i32
+  %long_max = scalar.constant 512 : i32
   %single = scalar.cmpi eq, %span_count, %one : i32
-  %enough = scalar.cmpi sge, %count, %min : i32
-  %bounded = scalar.cmpi sle, %count, %max : i32
-  %candidate = scalar.andi %enough, %bounded : i1
-  %selected = scalar.andi %single, %candidate : i1
-  func.return %selected : i1
+  %starts_short = scalar.cmpi sge, %count, %short_min : i32
+  %ends_short = scalar.cmpi sle, %count, %short_max : i32
+  %short_range = scalar.andi %starts_short, %ends_short : i1
+  %short = scalar.andi %short_range, %include_short_tile : i1
+  %starts_long = scalar.cmpi sge, %count, %long_min : i32
+  %ends_long = scalar.cmpi sle, %count, %long_max : i32
+  %long = scalar.andi %starts_long, %ends_long : i1
+  %supported = scalar.ori %short, %long : i1
+  %eligible = scalar.andi %single, %supported : i1
+  func.return %eligible : i1
 }
 
 kernel.def @gdn_prepare_decay(%C: index, %epoch_for_grid: buffer) {
@@ -49,7 +59,8 @@ kernel.def @gdn_prepare_decay(%C: index, %epoch_for_grid: buffer) {
   %padded = index.add %elements, %round_up : index
   %size = index.constant 64 : index
   %tiles = index.div %padded, %size : index
-  %eligible = func.call readonly @gdn_chunked_eligible(%epoch_for_grid) : (buffer) -> (i1)
+  %include_short_tile = scalar.constant false : i1
+  %eligible = func.call readonly @gdn_chunked_eligible(%epoch_for_grid, %include_short_tile) : (buffer, i1) -> (i1)
   %zero_groups = index.constant 0 : index
   %groups = scf.select %eligible, %tiles, %zero_groups : index
   %threads = index.constant 64 : index
@@ -89,10 +100,7 @@ kernel.def @gdn_prepare_decay(%C: index, %epoch_for_grid: buffer) {
     %br = view.load %bv[%i] : view<[%storage_len]xf32> -> f32
     %aa = view.load %aav[%h] : view<[%heads]xf32> -> f32
     %bb = view.load %biasv[%h] : view<[%heads]xf32> -> f32
-    %biased = scalar.addf %ar, %bb : f32
-    %positive = scalar.softplusf<afn> %biased : f32
-    %log_decay = scalar.mulf %positive, %aa : f32
-    %strength = scalar.logisticf<afn> %br : f32
+    %log_decay, %strength = func.call pure @llm.platform.gdn.transform_coefficients(%ar, %br, %aa, %bb) : (f32, f32, f32, f32) -> (f32, f32)
     view.store %log_decay, %gv[%i] : f32, view<[%storage_len]xf32>
     view.store %strength, %gainv[%i] : f32, view<[%storage_len]xf32>
   }
@@ -104,11 +112,12 @@ kernel.def target(@llm.platform.target.wave32) @gdn_chunked_scan(%epoch_for_grid
   %zero_groups = index.constant 0 : index
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
-  %eligible = func.call readonly @gdn_chunked_eligible(%epoch_for_grid) : (buffer) -> (i1)
+  %include_short_tile = scalar.constant true : i1
+  %eligible = func.call readonly @gdn_chunked_eligible(%epoch_for_grid, %include_short_tile) : (buffer, i1) -> (i1)
   %groups = scf.select %eligible, %heads, %zero_groups : index
   %bounded_groups = index.assume %groups [range(%groups, 0, 384)] : index
   kernel.launch.config workgroups(%bounded_groups, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %g: buffer, %beta: buffer, %state: buffer, %output: buffer) {
+} launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %g: buffer, %beta: buffer, %alpha: buffer, %beta_raw: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
   %zero = index.constant 0 : index
   %word = index.constant 4 : offset
   %descriptor, %begin, %row = func.call @qwen38_span_binding(%epoch, %zero) : (buffer, index) -> (offset, index, index)
@@ -132,7 +141,9 @@ kernel.def target(@llm.platform.target.wave32) @gdn_chunked_scan(%epoch_for_grid
   %v_offset = index.scale %v_element, %word : index, offset -> offset
   %gate_offset = index.scale %gate_element, %word : index, offset -> offset
   %out_offset = index.scale %out_element, %word : index, offset -> offset
-  template.apply<@llm.gdn.chunked_recurrence.body>(%count, %epsilon, %qkv, %g, %beta, %state, %output, %q_offset, %k_offset, %v_offset, %gate_offset, %read, %writer, %out_offset) : (index, f32, buffer, buffer, buffer, buffer, buffer, offset, offset, offset, offset, offset, offset, offset)
+  %short_max = scalar.constant 16 : i32
+  %short_coefficients = scalar.cmpi sle, %count_word, %short_max : i32
+  template.apply<@llm.gdn.chunked_recurrence.body>(%short_coefficients, %count, %epsilon, %qkv, %g, %beta, %alpha, %beta_raw, %a, %bias, %state, %output, %q_offset, %k_offset, %v_offset, %gate_offset, %read, %writer, %out_offset) : (i1, index, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, offset, offset, offset, offset, offset, offset, offset)
   kernel.return
 }
 
@@ -142,7 +153,8 @@ kernel.def @gdn_recurrent_short_tail(%epoch_for_grid: buffer) {
   %zero_groups = index.constant 0 : index
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
-  %eligible = func.call readonly @gdn_chunked_eligible(%epoch_for_grid) : (buffer) -> (i1)
+  %include_short_tile = scalar.constant true : i1
+  %eligible = func.call readonly @gdn_chunked_eligible(%epoch_for_grid, %include_short_tile) : (buffer, i1) -> (i1)
   %groups = scf.select %eligible, %zero_groups, %heads : index
   %bounded_groups = index.assume %groups [range(%groups, 0, 384)] : index
   kernel.launch.config workgroups(%bounded_groups, %columns, %one) workgroup_size(%threads, %one, %one) : index
@@ -159,7 +171,7 @@ template.def<@llm.gdn.recurrence> priority(20) @gdn_recurrence_long_span(%C: ind
   %decay = buffer.alloca<global> align(256) %bytes : buffer
   %gain = buffer.alloca<global> align(256) %bytes : buffer
   kernel.launch @gdn_prepare_decay[%C, %epoch](%epoch, %alpha, %beta, %a, %bias, %decay, %gain) : [index, buffer](buffer, buffer, buffer, view<[%heads]xf32>, view<[%heads]xf32>, buffer, buffer)
-  kernel.launch @gdn_chunked_scan[%epoch](%epoch, %rows, %layer_origin, %epsilon, %qkv, %decay, %gain, %state, %output) : [buffer](buffer, buffer, offset, f32, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @gdn_chunked_scan[%epoch](%epoch, %rows, %layer_origin, %epsilon, %qkv, %decay, %gain, %alpha, %beta, %a, %bias, %state, %output) : [buffer](buffer, buffer, offset, f32, buffer, buffer, buffer, buffer, buffer, view<[%heads]xf32>, view<[%heads]xf32>, buffer, buffer)
   kernel.launch @gdn_recurrent_short_tail[%epoch](%epoch, %rows, %layer_origin, %qkv, %inverse_norm, %alpha, %beta, %a, %bias, %state, %output) : [buffer](buffer, buffer, offset, buffer, buffer, buffer, buffer, view<[%heads]xf32>, view<[%heads]xf32>, buffer, buffer)
   template.return
 }
