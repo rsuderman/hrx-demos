@@ -6,7 +6,7 @@
 // g_sc_conv (16487..16607), g_sc_commit (16610..16686).
 // Retains ordered F32 FMA, B*X, C output gate and oldest-first history.
 // Replaces only legacy spans/origins with maintained count/epoch byte origins.
-// Compute must complete before commit overwrites history. No buffer aliases.
+// The state is mutable. Wide schedules publish history after all old-state readers.
 func.def public inline @llm.convolution.shortconv3_control(%rows: index, %control_origin: offset, %count: buffer, %epoch: buffer) -> (i1, index, i1) {
   %origin = index.constant 0 : offset
   %zero32 = scalar.constant 0 : i32
@@ -27,25 +27,10 @@ func.def public inline @llm.convolution.shortconv3_control(%rows: index, %contro
   func.return %valid, %n, %fresh : i1, index, i1
 }
 
-kernel.def @llm.convolution.shortconv3_compute(%rows0: index) {
-  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %one = index.constant 1 : index
-  %threads = index.constant 256 : index
-  %blocks = index.constant 8 : index
-  kernel.launch.config workgroups(%rows, %blocks, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%rows0: index, %history_origin: offset, %control_origin: offset, %count: buffer, %epoch: buffer, %bcx: buffer, %weight: buffer, %state: buffer, %out: buffer) {
-  %tokens = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %token0 = kernel.workgroup.id<x> : index
+func.def inline @llm.convolution.shortconv3_row(%tokens: index, %token0: index, %ch: index, %history_origin: offset, %valid: i1, %length: index, %fresh: i1, %bcx: buffer, %weight: buffer, %state: buffer, %out: buffer) {
   %token = index.assume %token0 [range(%token0, 0, 511), lt(%token0, %tokens)] : index
-  %block = kernel.workgroup.id<y> : index
-  %lane = kernel.workitem.id<x> : index
-  %threads = index.constant 256 : index
-  %block_start = index.mul %block, %threads : index
-  %ch0 = index.add %block_start, %lane : index
-  %ch = index.assume %ch0 [range(%ch0, 0, 2047)] : index
   %zero = index.constant 0 : offset
   %zero_f = scalar.constant 0.0 : f32
-  %valid, %length, %fresh = func.call @llm.convolution.shortconv3_control(%tokens, %control_origin, %count, %epoch) : (index, offset, buffer, buffer) -> (i1, index, i1)
   %inside = index.cmp ult, %token, %length : index
   %go = scalar.andi %valid, %inside : i1
   %out_view = buffer.view %out[%zero] : buffer -> view<[%tokens]x2048xf32>
@@ -128,26 +113,13 @@ kernel.def @llm.convolution.shortconv3_compute(%rows0: index) {
   } else {
     view.store %zero_f, %out_view[%token, %ch] : f32, view<[%tokens]x2048xf32>
   }
-  kernel.return
+  func.return
 }
 
-kernel.def @llm.convolution.shortconv3_commit(%rows0: index) {
-  %one = index.constant 1 : index
-  %threads = index.constant 256 : index
-  %blocks = index.constant 8 : index
-  kernel.launch.config workgroups(%one, %blocks, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%rows0: index, %history_origin: offset, %control_origin: offset, %count: buffer, %epoch: buffer, %bcx: buffer, %state: buffer) {
-  %tokens = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %block = kernel.workgroup.id<y> : index
-  %lane = kernel.workitem.id<x> : index
-  %threads = index.constant 256 : index
-  %block_start = index.mul %block, %threads : index
-  %ch0 = index.add %block_start, %lane : index
-  %ch = index.assume %ch0 [range(%ch0, 0, 2047)] : index
+func.def inline @llm.convolution.shortconv3_publish(%tokens: index, %ch: index, %history_origin: offset, %valid: i1, %length: index, %fresh: i1, %bcx: buffer, %state: buffer) {
   %zero = index.constant 0 : offset
   %zero_i = index.constant 0 : index
   %zero_f = scalar.constant 0.0 : f32
-  %valid, %length, %fresh = func.call @llm.convolution.shortconv3_control(%tokens, %control_origin, %count, %epoch) : (index, offset, buffer, buffer) -> (i1, index, i1)
   scf.if %valid {
     %old_view = buffer.view %state[%history_origin] : buffer -> view<2x2048xf32>
     %new_view = buffer.view %state[%history_origin] : buffer -> view<2x2048xf32>
@@ -199,11 +171,96 @@ kernel.def @llm.convolution.shortconv3_commit(%rows0: index) {
     view.store %val0, %new_view[0, %ch] : f32, view<2x2048xf32>
     view.store %val1, %new_view[1, %ch] : f32, view<2x2048xf32>
   }
+  func.return
+}
+
+kernel.def @llm.convolution.shortconv3_compute(%rows0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %blocks = index.constant 8 : index
+  kernel.launch.config workgroups(%rows, %blocks, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %history_origin: offset, %control_origin: offset, %count: buffer, %epoch: buffer, %bcx: buffer, %weight: buffer, %state: buffer, %out: buffer) {
+  %tokens = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %token0 = kernel.workgroup.id<x> : index
+  %token = index.assume %token0 [range(%token0, 0, 511), lt(%token0, %tokens)] : index
+  %block = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %threads = index.constant 256 : index
+  %block_start = index.mul %block, %threads : index
+  %ch0 = index.add %block_start, %lane : index
+  %ch = index.assume %ch0 [range(%ch0, 0, 2047)] : index
+  %valid, %length, %fresh = func.call @llm.convolution.shortconv3_control(%tokens, %control_origin, %count, %epoch) : (index, offset, buffer, buffer) -> (i1, index, i1)
+  func.call @llm.convolution.shortconv3_row(%tokens, %token, %ch, %history_origin, %valid, %length, %fresh, %bcx, %weight, %state, %out) : (index, index, index, offset, i1, index, i1, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.convolution.shortconv3_commit(%rows0: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %blocks = index.constant 8 : index
+  kernel.launch.config workgroups(%one, %blocks, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %history_origin: offset, %control_origin: offset, %count: buffer, %epoch: buffer, %bcx: buffer, %state: buffer) {
+  %tokens = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %block = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %threads = index.constant 256 : index
+  %block_start = index.mul %block, %threads : index
+  %ch0 = index.add %block_start, %lane : index
+  %ch = index.assume %ch0 [range(%ch0, 0, 2047)] : index
+  %valid, %length, %fresh = func.call @llm.convolution.shortconv3_control(%tokens, %control_origin, %count, %epoch) : (index, offset, buffer, buffer) -> (i1, index, i1)
+  func.call @llm.convolution.shortconv3_publish(%tokens, %ch, %history_origin, %valid, %length, %fresh, %bcx, %state) : (index, index, offset, i1, index, i1, buffer, buffer)
+  kernel.return
+}
+
+// Group zero processes both rows that can read incoming history. Within a
+// channel, the same lane completes both reads before publishing its history.
+// Remaining groups read only current input, so they can run concurrently.
+kernel.def @llm.convolution.shortconv3_in_place(%rows: index) {
+  %capacity = index.assume %rows [range(%rows, 1, 64)] : index
+  %one = index.constant 1 : index
+  %other_rows = index.sub %capacity, %one : index
+  %groups = index.max %one, %other_rows : index
+  %threads = index.constant 256 : index
+  %blocks = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %blocks, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows0: index, %history_origin: offset, %control_origin: offset, %count: buffer, %epoch: buffer, %bcx: buffer, %weight: buffer, %state: buffer, %out: buffer) {
+  %tokens = index.assume %rows0 [range(%rows0, 1, 64)] : index
+  %group = kernel.workgroup.id<x> : index
+  %block = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %threads = index.constant 256 : index
+  %block_start = index.mul %block, %threads : index
+  %channel = index.add %block_start, %lane : index
+  %ch = index.assume %channel [range(%channel, 0, 2047)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %first = index.cmp eq, %group, %zero : index
+  %shift = scf.select %first, %zero, %one : index
+  %row = index.add %group, %shift : index
+  %valid, %length, %fresh = func.call @llm.convolution.shortconv3_control(%tokens, %control_origin, %count, %epoch) : (index, offset, buffer, buffer) -> (i1, index, i1)
+  func.call @llm.convolution.shortconv3_row(%tokens, %row, %ch, %history_origin, %valid, %length, %fresh, %bcx, %weight, %state, %out) : (index, index, index, offset, i1, index, i1, buffer, buffer, buffer, buffer)
+  scf.if %first {
+    %multiple = index.cmp ugt, %tokens, %one : index
+    scf.if %multiple {
+      func.call @llm.convolution.shortconv3_row(%tokens, %one, %ch, %history_origin, %valid, %length, %fresh, %bcx, %weight, %state, %out) : (index, index, index, offset, i1, index, i1, buffer, buffer, buffer, buffer)
+    }
+    func.call @llm.convolution.shortconv3_publish(%tokens, %ch, %history_origin, %valid, %length, %fresh, %bcx, %state) : (index, index, offset, i1, index, i1, buffer, buffer)
+  }
   kernel.return
 }
 
 command.def @llm.convolution.shortconv3(%rows: index, %history_origin: offset, %control_origin: offset) launch(%count: buffer, %epoch: buffer, %bcx: buffer, %weight: buffer, %state: buffer, %out: buffer) where [range(%rows, 1, 512)] {
-  kernel.launch @llm.convolution.shortconv3_compute[%rows](%rows, %history_origin, %control_origin, %count, %epoch, %bcx, %weight, %state, %out) : [index](index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @llm.convolution.shortconv3_commit[%rows](%rows, %history_origin, %control_origin, %count, %epoch, %bcx, %state) : [index](index, offset, offset, buffer, buffer, buffer, buffer)
+  %one = index.constant 1 : index
+  %block = index.constant 64 : index
+  %singleton = index.cmp eq, %rows, %one : index
+  %full_block = index.cmp eq, %rows, %block : index
+  %fused = scalar.ori %singleton, %full_block : i1
+  scf.if %fused {
+    kernel.launch @llm.convolution.shortconv3_in_place[%rows](%rows, %history_origin, %control_origin, %count, %epoch, %bcx, %weight, %state, %out) : [index](index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    kernel.launch @llm.convolution.shortconv3_compute[%rows](%rows, %history_origin, %control_origin, %count, %epoch, %bcx, %weight, %state, %out) : [index](index, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @llm.convolution.shortconv3_commit[%rows](%rows, %history_origin, %control_origin, %count, %epoch, %bcx, %state) : [index](index, offset, offset, buffer, buffer, buffer, buffer)
+  }
   command.return
 }
