@@ -1436,6 +1436,13 @@ full token IDs. Rich dynamic tool extensions outside the admitted request domain
 are rejected rather than silently ignored. Original GGUF facts supply IDs and
 source literals; no numerical family branch selects formatting.
 
+### Ordinary H128 Flash2 prefill
+
+The [shared H128 Flash2 body](../platforms/amdgpu/gfx11/attention_flash_h64_h128.loom)
+runs global GQA4/7/8 prefill for full 16-row tiles in qualified bulk spans. The
+[ordinary prefill adapter](../programs/decoder/attention_prefill.loom)
+keeps precise span evaluation for partial packets and the existing P512 route.
+
 ### Shared scaled H256 attention
 
 The [H256 Flash2 schedule](../platforms/amdgpu/gfx11/attention_h256_flash2.loom) shares each F16 K/V tile across four query heads and pairs wave32s for F32 score and output accumulation. The gated GQA4 and GQA8 routes use it for one complete prefill span of 128–512 rows in multiples of 16, with the existing span WMMA provider for partial spans.

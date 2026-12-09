@@ -101,6 +101,12 @@ template.def<@llm.decoder.attend_h64> priority(31) @llm_decoder_attend_h64_group
 
 // Structural ordinary admission reuses the shared backend's existing literal leaves.
 // Physical residency is conservatively global; smaller pools retain native.
+kernel.decl @llm.platform.attention.flash2_h128_gqa4(%tokens$365: index, %heads: index) launch(%tokens$368: index, %kv_heads: index, %context: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.platform.attention.flash2_h128_gqa7(%tokens$365: index, %heads: index) launch(%tokens$368: index, %kv_heads: index, %context: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.platform.attention.flash2_h128_gqa8(%tokens$365: index, %heads: index) launch(%tokens$368: index, %kv_heads: index, %context: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %cache: buffer, %output: buffer)
+
 template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_grouped_prefill(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [range(%rows, 17, 512), range(%qh, 1, 128), range(%kh, 1, 64)] {
   %zero = index.constant 0 : index
   %two = index.constant 2 : index
@@ -166,13 +172,52 @@ template.def<@llm.decoder.attend_h128> priority(31) @llm_decoder_attend_h128_gro
     %gqa4_math = scalar.andi %scale_fit, %gqa4_heads : i1
     %gqa4_contract = scalar.andi %gqa4_packet, %gqa4_math : i1
     %gqa4_donor_shape = scalar.andi %gqa4_contract, %enabled : i1
+    // The shared body handles continuations with a complete 16-row tile.
+    // The counted launch keeps the precise evaluator for partial packets.
+    %tile_rows = index.constant 16 : index
+    %minimum_flash_rows = index.constant 64 : index
+    %maximum_context = index.constant 32768 : index
+    %max_pool = index.constant 1048576 : index
+    %remainder = index.rem %rows, %tile_rows : index
+    %whole_tiles = index.cmp eq, %remainder, %zero : index
+    %enough_rows = index.cmp uge, %rows, %minimum_flash_rows : index
+    %context_bound = index.cmp ule, %capacity, %maximum_context : index
+    %resident = index.cmp uge, %pool, %capacity : index
+    %pool_bound = index.cmp ule, %pool, %max_pool : index
+    %heads_min = index.cmp uge, %kh, %four : index
+    %heads_max = index.cmp ule, %kh, %eight : index
+    %gqa78 = scalar.ori %gqa7, %gqa8 : i1
+    %flash_group = scalar.ori %gqa4, %gqa78 : i1
+    %enough = scalar.andi %enough_rows, %whole_tiles : i1
+    %bounded = scalar.andi %context_bound, %pool_bound : i1
+    %domain = scalar.andi %enough, %bounded : i1
+    %head_bounds = scalar.andi %heads_min, %heads_max : i1
+    %heads_ok = scalar.andi %head_bounds, %flash_group : i1
+    %math = scalar.andi %heads_ok, %scale_fit : i1
+    %shape_ready = scalar.andi %domain, %math : i1
+    %resident_ready = scalar.andi %shape_ready, %resident : i1
+    %yes = scalar.constant true : i1
+    %outside_legacy = scalar.xori %gqa4_donor_shape, %yes : i1
+    %shared_flash_shape = scalar.andi %resident_ready, %outside_legacy : i1
     %incumbent_donor_shape = scalar.ori %gqa6_donor_shape, %gqa4_donor_shape : i1
     %paired_donor_shape = func.call pure @llm.attention.flash2_paired_geometry(%rows, %qh, %kh, %h, %capacity, %pool, %scale, %stride) : (index, index, index, index, index, index, f32, offset) -> (i1)
-    %donor_shape = scalar.ori %incumbent_donor_shape, %paired_donor_shape : i1
-    %native_rows, %bulk_kh, %donor_grid = func.call readonly @llm.attention.flash_prefill_donor_counts(%rows, %kh, %capacity, %minimum_active, %zero, %control_origin, %epoch, %donor_shape, %paired_donor_shape) : (index, index, index, index, index, offset, buffer, i1, i1) -> (index, index, index)
+    %allow_continuation = scalar.ori %paired_donor_shape, %shared_flash_shape : i1
+    %donor_shape = scalar.ori %incumbent_donor_shape, %allow_continuation : i1
+    %native_rows, %bulk_kh, %donor_grid = func.call readonly @llm.attention.flash_prefill_donor_counts(%rows, %kh, %capacity, %minimum_active, %zero, %control_origin, %epoch, %donor_shape, %allow_continuation) : (index, index, index, index, index, offset, buffer, i1, i1) -> (index, index, index)
     %plane = func.call pure @llm.attention.descriptor_cache_plane_bytes(%capacity, %pool, %stride) : (index, index, offset) -> (offset)
     %ko, %vo = func.call pure @llm.attention.kv_plane_origins(%layer, %plane, %cache_base) : (index, offset, offset) -> (offset, offset)
     %origin = index.constant 0 : offset
+    scf.if %shared_flash_shape {
+      scf.if %gqa4 {
+        kernel.launch @llm.platform.attention.flash2_h128_gqa4[%rows, %donor_grid](%rows, %kh, %capacity, %pool, %stride, %ko, %vo, %map_origin, %control_origin, %epoch, %map, %query, %cache, %output) : [index, index](index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+      } else {
+        scf.if %gqa7 {
+          kernel.launch @llm.platform.attention.flash2_h128_gqa7[%rows, %donor_grid](%rows, %kh, %capacity, %pool, %stride, %ko, %vo, %map_origin, %control_origin, %epoch, %map, %query, %cache, %output) : [index, index](index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+        } else {
+          kernel.launch @llm.platform.attention.flash2_h128_gqa8[%rows, %donor_grid](%rows, %kh, %capacity, %pool, %stride, %ko, %vo, %map_origin, %control_origin, %epoch, %map, %query, %cache, %output) : [index, index](index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+        }
+      }
+    }
     // Suppress the native evaluator by grid only; numerical rows remain static.
     scf.if %gqa2 {
       kernel.launch @llm.platform.attention.h128_gqa2_rows_pair[%native_rows, %kh](%rows, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)

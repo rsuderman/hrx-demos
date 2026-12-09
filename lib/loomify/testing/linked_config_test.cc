@@ -1377,10 +1377,12 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
       "kernel.launch @llm.platform.attention.h128_gqa2_rows[";
   const std::string paired =
       "kernel.launch @llm.platform.attention.h128_gqa2_rows_pair[";
-  for (const int rows : {1, 2, 3, 127, 128, 512})
+  for (const int rows : {1, 2, 3, 63, 64, 127, 128, 512})
     for (const auto heads : {std::pair<int, int>{8, 8},
                              {16, 8},
                              {32, 8},
+                             {28, 4},
+                             {32, 4},
                              {2, 1},
                              {128, 64},
                              {65, 65}})
@@ -1416,6 +1418,19 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
                 "kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk[") !=
                 std::string::npos,
             gqa4_prefill);
+        const bool gqa7_or_8_prefill = selected && rows >= 17 &&
+                                       (heads.first == 7 * heads.second ||
+                                        heads.first == 8 * heads.second);
+        const bool shared_flash2 = (gqa4_prefill || gqa7_or_8_prefill) &&
+                                   rows >= 64 && rows % 16 == 0 &&
+                                   heads.second >= 4 && heads.second <= 8;
+        for (const int ratio : {4, 7, 8}) {
+          const std::string flash2 =
+              "kernel.launch @llm.platform.attention.flash2_h128_gqa" +
+              std::to_string(ratio) + "[";
+          EXPECT_EQ(text.find(flash2) != std::string::npos,
+                    shared_flash2 && heads.first == ratio * heads.second);
+        }
         // The canonical decode product owns non-GQA2 singleton fallback.
         const bool native_singleton = selected && rows == 1 && !gqa2;
         const std::string native =
@@ -1456,12 +1471,13 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
              (pos = text.find("kernel.launch @", pos)) != std::string::npos;
              ++pos)
           ++count;
-        EXPECT_EQ(count, context_split || gqa2_donor
-                             ? 3u
-                             : (native_singleton || gqa1_prefill ||
-                                        gqa2_prefill || gqa4_prefill
-                                    ? 2u
-                                    : 1u));
+        EXPECT_EQ(count,
+                  context_split || gqa2_donor || shared_flash2
+                      ? 3u
+                      : (native_singleton || gqa1_prefill || gqa2_prefill ||
+                                 gqa4_prefill || gqa7_or_8_prefill
+                             ? 2u
+                             : 1u));
       }
 }
 TEST_P(LinkedConfigTest,

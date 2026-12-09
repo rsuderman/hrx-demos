@@ -1690,6 +1690,44 @@ template.def<@llm.platform.attention.flash2_h128_body> @llm_platform_attention_f
   template.return
 }
 
+// Each query head owns one wave. Literal workgroup sizes let AMDGPU
+// specialize the subgroup operations inside the common Flash2 body.
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash2_h128_gqa4(%tokens: index, %heads: index) {
+  %one = index.constant 1 : index
+  %group = index.constant 4 : index
+  %tiles, %lanes = func.call pure @llm.platform.attention.flash2_h128_launch(%tokens, %group, %one) : (index, index, index) -> (index, index)
+  kernel.launch.config workgroups(%tiles, %heads, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%tokens: index, %kv_heads: index, %context: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %cache: buffer, %output: buffer) {
+  %one = index.constant 1 : index
+  %group = index.constant 4 : index
+  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens, %context, %pool, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %cache, %output, %kv_heads, %group, %one) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash2_h128_gqa7(%tokens: index, %heads: index) {
+  %one = index.constant 1 : index
+  %group = index.constant 7 : index
+  %tiles, %lanes = func.call pure @llm.platform.attention.flash2_h128_launch(%tokens, %group, %one) : (index, index, index) -> (index, index)
+  kernel.launch.config workgroups(%tiles, %heads, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%tokens: index, %kv_heads: index, %context: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %cache: buffer, %output: buffer) {
+  %one = index.constant 1 : index
+  %group = index.constant 7 : index
+  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens, %context, %pool, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %cache, %output, %kv_heads, %group, %one) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash2_h128_gqa8(%tokens: index, %heads: index) {
+  %one = index.constant 1 : index
+  %group = index.constant 8 : index
+  %tiles, %lanes = func.call pure @llm.platform.attention.flash2_h128_launch(%tokens, %group, %one) : (index, index, index) -> (index, index)
+  kernel.launch.config workgroups(%tiles, %heads, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%tokens: index, %kv_heads: index, %context: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %cache: buffer, %output: buffer) {
+  %one = index.constant 1 : index
+  %group = index.constant 8 : index
+  template.apply<@llm.platform.attention.flash2_h128_body>(%tokens, %context, %pool, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %cache, %output, %kv_heads, %group, %one) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index)
+  kernel.return
+}
+
 kernel.def target(@llm.platform.target.tuned_wave32) @llm.platform.attention.loomfun_flash2_h128_gqa4(%tokens: index, %heads: index) {
   %one = index.constant 1 : index
   %kv_heads = index.constant 8 : index
