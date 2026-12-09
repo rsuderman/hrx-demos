@@ -83,6 +83,17 @@ func.def public pure inline @llm.platform.projection.split_q8_geometry(%tag: ind
   func.return %block, %bytes : index, index
 }
 
+// Convert the codec's block size to bytes before scaling it by the row width.
+func.def public pure inline @llm.platform.projection.split_q8_row_stride(%tag: index, %width: index) -> (offset) {
+  %block_raw, %size_raw = func.call pure @llm.platform.projection.split_q8_geometry(%tag) : (index) -> (index, index)
+  %block = index.assume %block_raw [range(%block_raw, 32, 256)] : index
+  %size = index.assume %size_raw [range(%size_raw, 17, 210)] : index
+  %blocks = index.div %width, %block : index
+  %bytes = index.cast %size : index to offset
+  %stride = index.scale %blocks, %bytes : index, offset -> offset
+  func.return %stride : offset
+}
+
 func.def public pure inline @llm.platform.projection.split_q8_eligible(%rows: index, %k: index, %n: index, %tag: index) -> (i1) {
   %yes = scalar.constant true : i1
   %no = scalar.constant false : i1
@@ -278,10 +289,7 @@ template.def<@llm.platform.projection.split_q8_gemv_body> device @llm_platform_p
     %tile_id = kernel.workgroup.id<x> : index
     %tile = index.assume %tile_id [lt(%tile_id, %tiles)] : index
     %col_base = index.mul %tile, %R : index
-    %block, %size = func.call pure @llm.platform.projection.split_q8_geometry(%tag) : (index) -> (index, index)
-    %blocks = index.div %width, %block : index
-    %bytes = index.cast %size : index to offset
-    %stride = index.scale %blocks, %bytes : index, offset -> offset
+    %stride = func.call pure @llm.platform.projection.split_q8_row_stride(%tag, %width) : (index, index) -> (offset)
     %meta_origin = index.cast %width : index to offset
     %codes = buffer.view %activation[%zero] : buffer -> view<[%groups]x8xi32>
     %meta = buffer.view %activation[%meta_origin] : buffer -> view<[%groups]x2xf32>

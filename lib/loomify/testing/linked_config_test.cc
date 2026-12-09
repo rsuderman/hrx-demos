@@ -2992,6 +2992,34 @@ TEST_P(LinkedConfigTest, MixedQkvMatrixFallbackSharesOnlyCanonicalPackets) {
     Observe(module.get(), "mixed-qkv-t" + std::to_string(rows), false);
   }
 }
+TEST_P(LinkedConfigTest, SmolLm3SplitQ8DecodeCompiles) {
+  hrx::model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(
+      hrx::model::testing::SmolLm3Catalog(), &descriptor, &error))
+      << error;
+  ConfigurationFacts facts;
+  ASSERT_TRUE(
+      DeriveConfiguration(descriptor, "fixture", {512, 2560}, &facts, &error))
+      << error;
+  facts.source += hrx::loomify_gguf::testing::StopFacts({});
+  const auto *architecture = SelectArchitecture(descriptor.family);
+  const auto *platform = SelectPlatform("amdgpu:gfx1151");
+  ASSERT_TRUE(architecture && platform);
+  loomc_module_t *raw = nullptr;
+  ASSERT_TRUE(LinkNumericalProducts(
+      context.get(), workspace.get(), root.string(), facts.source,
+      *architecture, *platform, &raw, &error, false, nullptr, nullptr, {}, 512))
+      << error;
+  Module module(raw, loomc_module_release);
+  EXPECT_NE(
+      Text(module.get())
+          .find("kernel.launch @llm.platform.projection.split_q8_gate_up["),
+      std::string::npos);
+  Observe(module.get(), "smollm3-split-q8-decode", true, {},
+          "generated.smollm3_decode_epoch", false, false, platform->selector);
+}
+
 TEST_P(LinkedConfigTest, SharedMatrixRouteBoundaryPreservesPreparationReuse) {
   for (const bool gated : {false, true})
     for (const int rows : {16, 17}) {

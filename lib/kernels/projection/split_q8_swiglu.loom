@@ -13,6 +13,8 @@ template.decl @llm.platform.projection.split_q8_contract(%valid: index, %bytes: 
 
 func.decl pure @llm.platform.projection.split_q8_geometry(%tag: index) -> (index, index)
 
+func.decl pure @llm.platform.projection.split_q8_row_stride(%tag: index, %width: index) -> (offset)
+
 func.decl pure @llm.platform.projection.split_q8_eligible(%rows: index, %k: index, %n: index, %tag: index) -> (i1)
 
 func.decl @llm.platform.projection.split_q8_group_dot(%tag: index, %weight: buffer, %origin: offset, %group: index, %x: vector<32xi8>, %d: f32, %sum: f32) -> (f32)
@@ -121,14 +123,8 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.projection.split_q8
   %active = func.call @llm.platform.projection.split_q8_pair_active(%row, %C, %policy, %count) : (index, index, index, buffer) -> (i1)
   scf.if %active {
     %groups = index.div %K, %c32 : index
-    %gate_block, %gate_size = func.call pure @llm.platform.projection.split_q8_geometry(%gt) : (index) -> (index, index)
-    %up_block, %up_size = func.call pure @llm.platform.projection.split_q8_geometry(%ut) : (index) -> (index, index)
-    %gate_blocks = index.div %K, %gate_block : index
-    %up_blocks = index.div %K, %up_block : index
-    %gate_stride = index.mul %gate_blocks, %gate_size : index
-    %up_stride = index.mul %up_blocks, %up_size : index
-    %gate_bytes = index.cast %gate_stride : index to offset
-    %up_bytes = index.cast %up_stride : index to offset
+    %gate_bytes = func.call pure @llm.platform.projection.split_q8_row_stride(%gt, %K) : (index, index) -> (offset)
+    %up_bytes = func.call pure @llm.platform.projection.split_q8_row_stride(%ut, %K) : (index, index) -> (offset)
     %go = index.scale %column, %gate_bytes : index, offset -> offset
     %uo = index.scale %column, %up_bytes : index, offset -> offset
     %row_bytes = index.cast %K : index to offset
