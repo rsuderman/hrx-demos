@@ -8,9 +8,22 @@ config.decl @loomify.model.experts_per_token : index
 
 template.decl @llm.ffn.direct_routed(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %router: view<[%X]x[%D]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>, %output: buffer)
 
-template.decl @llm.ffn.matrix_swiglu_products(%rows: index, %hidden: index, %ffn: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %normal: buffer, %gate_weight: view<[%gb]xi8>, %up_weight: view<[%ub]xi8>, %down_weight: view<[%db]xi8>, %down: buffer)
+template.decl @llm.ffn.matrix_swiglu_products_prepared(%rows: index, %hidden: index, %ffn: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %normal: buffer, %gate_weight: view<[%gb]xi8>, %up_weight: view<[%ub]xi8>, %down_weight: view<[%db]xi8>, %down: buffer, %prepared: i1, %packet: buffer, %factors: buffer)
 
 template.decl @llm.projection.f32_rows(%rows: index, %input_width: index, %output_width: index, %count: buffer, %input: buffer, %weight: view<[%output_width]x[%input_width]xf32>, %output: buffer)
+
+kernel.decl @qwen38_residual_add_f32_prefill(%rows: index) launch(%capacity: index, %lhs: buffer, %rhs: buffer, %output: buffer)
+
+func.decl pure @llm.projection.regular_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1)
+
+template.decl @llm.platform.projection.post_add_packet_eligible(%C: index, %D: index) -> (i1)
+
+template.def<@llm.platform.projection.post_add_packet_eligible> @llm_post_add_packet_disabled(%C: index, %D: index) -> (i1) {
+  %disabled = scalar.constant false : i1
+  template.return %disabled : i1
+}
+
+kernel.decl @llm.platform.projection.post_add_packet(%padded: index) launch(%capacity: index, %physical: index, %epsilon: f32, %count: buffer, %delta: buffer, %residual: buffer, %gamma: buffer, %normal: buffer, %scales: buffer, %packet: buffer)
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
@@ -31,7 +44,7 @@ func.decl pure @loomify.config.layer_shared_ffn(%layer: index) -> (index, index,
 kernel.decl @loomify.qwen35moe.combine(%rows: index) launch(%count: buffer, %logits: buffer, %shared: buffer, %routed: buffer)
 
 // One post-mixer RMS; both branches and scalar gate consume the same F32 rows.
-command.def @loomify.qwen.ffn_continuation(%rows: index, %schedule: index, %layer: index, %verification: index, %spans: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%schedule, 1, 512), range(%layer, 0, 63), eq(%verification, 0), range(%spans, 0, 64)] {
+command.def @loomify.qwen35moe.ffn_body(%rows: index, %schedule: index, %layer: index, %verification: index, %spans: index, %post_add: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %addend: buffer) where [range(%rows, 1, 512), range(%schedule, 1, 512), range(%layer, 0, 63), eq(%verification, 0), range(%spans, 0, 64)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %ffn = config.get @qwen.model.ffn_size : index
   %experts = config.get @loomify.model.expert_count : index
@@ -60,21 +73,45 @@ command.def @loomify.qwen.ffn_continuation(%rows: index, %schedule: index, %laye
   %shared_bytes = index.scale %physical, %row_bytes : index, offset -> offset
   %shared = buffer.alloca<global> align(256) %shared_bytes : buffer
   %logits = buffer.alloca<global> align(256) %logit_bytes : buffer
-  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  %add = index.cmp eq, %post_add, %one : index
+  %provider = template.apply<@llm.platform.projection.post_add_packet_eligible>(%rows, %hidden) : (index, index) -> (i1)
+  %pair = func.call pure @llm.projection.regular_pair_eligible(%rows, %hidden, %ffn, %sgt, %sut) : (index, index, index, index, index) -> (i1)
+  %requested = scalar.andi %add, %provider : i1
+  %prepared = scalar.andi %requested, %pair : i1
+  %packet, %factors = scf.if %prepared -> (buffer, buffer) {
+    %two = index.constant 2 : offset
+    %eight = index.constant 8 : offset
+    %elements = index.mul %physical, %hidden : index
+    %packet_bytes = index.scale %elements, %two : index, offset -> offset
+    %factor_bytes = index.scale %physical, %eight : index, offset -> offset
+    %half_rows = buffer.alloca<global> align(256) %packet_bytes : buffer
+    %scale_pairs = buffer.alloca<global> align(256) %factor_bytes : buffer
+    kernel.launch @llm.platform.projection.post_add_packet[%physical](%rows, %physical, %epsilon, %count, %addend, %residual, %gamma, %normal, %scale_pairs, %half_rows) : [index](index, index, f32, buffer, buffer, buffer, view<[%hidden]xf32>, buffer, buffer, buffer)
+    scf.yield %half_rows, %scale_pairs : buffer, buffer
+  } else {
+    scf.if %add {
+      %capacity = index.constant 512 : index
+      kernel.launch @qwen38_residual_add_f32_prefill[%rows](%capacity, %residual, %addend, %residual) : [index](index, buffer, buffer, buffer)
+    }
+    kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+    scf.yield %normal, %normal : buffer, buffer
+  }
   template.apply<@llm.ffn.direct_routed>(%rows, %hidden, %ffn, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %router, %gate, %up, %down, %routed) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%experts]x[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
-  template.apply<@llm.ffn.matrix_swiglu_products>(%rows, %hidden, %ffn, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %shared_gate, %shared_up, %shared_down, %shared) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
+  template.apply<@llm.ffn.matrix_swiglu_products_prepared>(%rows, %hidden, %ffn, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %shared_gate, %shared_up, %shared_down, %shared, %prepared, %packet, %factors) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer, i1, buffer, buffer)
   template.apply<@llm.projection.f32_rows>(%rows, %hidden, %one, %count, %normal, %shared_router, %logits) : (index, index, index, buffer, buffer, view<1x[%hidden]xf32>, buffer)
   kernel.launch @loomify.qwen35moe.combine[%rows](%count, %logits, %shared, %routed) : [index](buffer, buffer, buffer, buffer)
   kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %routed, %residual) : [index, index](index, buffer, buffer, buffer)
   command.return
 }
 
-kernel.decl @qwen38_residual_add_f32_prefill(%rows: index) launch(%capacity: index, %lhs: buffer, %rhs: buffer, %output: buffer)
+command.def @loomify.qwen.ffn_continuation(%rows: index, %schedule: index, %layer: index, %verification: index, %spans: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%schedule, 1, 512), range(%layer, 0, 63), eq(%verification, 0), range(%spans, 0, 64)] {
+  %no_add = index.constant 0 : index
+  command.launch @loomify.qwen35moe.ffn_body[%rows, %schedule, %layer, %verification, %spans, %no_add](%parameters, %residual, %count, %residual) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer)
+  command.return
+}
 
-// Retain the flat mixer add before the routed/isolated continuation.
 command.def @loomify.qwen.ffn_add_continuation(%rows: index, %schedule: index, %layer: index, %verification: index, %spans: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %addend: buffer) where [range(%rows, 1, 512), range(%schedule, 1, 512), range(%layer, 0, 63), eq(%verification, 0), range(%spans, 0, 64)] {
-  %capacity = index.constant 512 : index
-  kernel.launch @qwen38_residual_add_f32_prefill[%rows](%capacity, %residual, %addend, %residual) : [index](index, buffer, buffer, buffer)
-  command.launch @loomify.qwen.ffn_continuation[%rows, %schedule, %layer, %verification, %spans](%parameters, %residual, %count) : [index, index, index, index, index](buffer, buffer, buffer)
+  %post_add = index.constant 1 : index
+  command.launch @loomify.qwen35moe.ffn_body[%rows, %schedule, %layer, %verification, %spans, %post_add](%parameters, %residual, %count, %addend) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer)
   command.return
 }

@@ -31,6 +31,7 @@ filegroup(
         ":block32_sources",
         "matrix.loom",
         "regular.loom",
+        "post_add_packet.loom",
         "raw_bulk.loom",
         "split_q8_swiglu_tuned.loom",
         "paired.loom",

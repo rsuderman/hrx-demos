@@ -1,0 +1,111 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+target.decl @llm.platform.target.wave32
+
+func.decl @llm.projection.packet_row_live(%row: index, %capacity: index, %origin: offset, %count: buffer) -> (i1)
+
+func.decl @llm.projection.scaled_f16_factors(%maximum: f32) -> (f32, f32)
+
+func.decl @llm.projection.prepare_scaled_f16_row(%capacity: index, %padded: index, %width: index, %source_rows: index, %source_row: index, %origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer)
+
+template.decl @llm.platform.projection.post_add_packet_eligible(%C: index, %D: index) -> (i1)
+
+template.def<@llm.platform.projection.post_add_packet_eligible> priority(10) @llm_gfx11_post_add_packet_eligible(%C: index, %D: index) -> (i1) where [range(%C, 17, 32), eq(%D, 2048)] {
+  %enabled = scalar.constant true : i1
+  template.return %enabled : i1
+}
+
+// One row publishes the residual, the F32 normalization used by routers and
+// gates, and the packet consumed by the ordinary prepared paired projection.
+kernel.def target(@llm.platform.target.wave32) @llm.platform.projection.post_add_packet(%padded: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%padded, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity0: index, %padded0: index, %epsilon: f32, %count: buffer, %delta: buffer, %residual: buffer, %gamma: buffer, %normal: buffer, %scales: buffer, %packet: buffer) {
+  %capacity = index.assume %capacity0 [range(%capacity0, 17, 32)] : index
+  %padded = index.assume %padded0 [range(%padded0, 64, 64)] : index
+  %width = index.constant 2048 : index
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %vectors = index.constant 64 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %zeros = vector.splat %zero_f : vector<32xf32>
+  %divisor = scalar.constant 2048.0 : f32
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %padded)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
+  %writer = index.cmp ult, %lane, %vectors : index
+  %logical = index.cmp ult, %row, %capacity : index
+  %added = scf.if %logical -> (vector<32xf32>) {
+    %logical_row = index.assume %row [lt(%row, %capacity)] : index
+    %sum = scf.if %writer -> (vector<32xf32>) {
+      %block = index.assume %lane [range(%lane, 0, 63)] : index
+      %branch = buffer.view %delta[%origin] : buffer -> view<[%capacity]x64x32xf32>
+      %state = buffer.view %residual[%origin] : buffer -> view<[%capacity]x64x32xf32>
+      %y = vector.load %branch[%logical_row, %block, %zero] : view<[%capacity]x64x32xf32> -> vector<32xf32>
+      %x = vector.load %state[%logical_row, %block, %zero] : view<[%capacity]x64x32xf32> -> vector<32xf32>
+      %value = vector.addf %x, %y : vector<32xf32>
+      vector.store %value, %state[%logical_row, %block, %zero] : vector<32xf32>, view<[%capacity]x64x32xf32>
+      scf.yield %value : vector<32xf32>
+    } else {
+      scf.yield %zeros : vector<32xf32>
+    }
+    scf.yield %sum : vector<32xf32>
+  } else {
+    scf.yield %zeros : vector<32xf32>
+  }
+  %live = func.call @llm.projection.packet_row_live(%row, %capacity, %origin, %count) : (index, index, offset, buffer) -> (i1)
+  scf.if %live {
+    %logical_row = index.assume %row [lt(%row, %capacity)] : index
+    %squares = vector.mulf %added, %added : vector<32xf32>
+    %partial = vector.reduce<addf> %squares, %zero_f : vector<32xf32>, f32
+    %sum = kernel.workgroup.reduce<addf> %partial : f32
+    %mean = scalar.divf %sum, %divisor : f32
+    %biased = scalar.addf %mean, %epsilon : f32
+    %inverse = scalar.rsqrtf %biased : f32
+    %normalized = scf.if %writer -> (vector<32xf32>) {
+      %block = index.assume %lane [range(%lane, 0, 63)] : index
+      %factors = buffer.view %gamma[%origin] : buffer -> view<64x32xf32>
+      %weight = vector.load %factors[%block, %zero] : view<64x32xf32> -> vector<32xf32>
+      %repeat = vector.splat %inverse : vector<32xf32>
+      %unit = vector.mulf %added, %repeat : vector<32xf32>
+      %value = vector.mulf %unit, %weight : vector<32xf32>
+      %f32_rows = buffer.view %normal[%origin] : buffer -> view<[%capacity]x64x32xf32>
+      vector.store %value, %f32_rows[%logical_row, %block, %zero] : vector<32xf32>, view<[%capacity]x64x32xf32>
+      scf.yield %value : vector<32xf32>
+    } else {
+      scf.yield %zeros : vector<32xf32>
+    }
+    %magnitudes = vector.absf %normalized : vector<32xf32>
+    %local_max = vector.reduce<maxnumf> %magnitudes, %zero_f : vector<32xf32>, f32
+    %maximum = kernel.workgroup.reduce<maxnumf> %local_max : f32
+    %scale, %reciprocal = func.call @llm.projection.scaled_f16_factors(%maximum) : (f32) -> (f32, f32)
+    scf.if %writer {
+      %block = index.assume %lane [range(%lane, 0, 63)] : index
+      %repeat = vector.splat %scale : vector<32xf32>
+      %scaled = vector.mulf %normalized, %repeat : vector<32xf32>
+      %halves = vector.fptrunc %scaled : vector<32xf32> to vector<32xf16>
+      %f16_rows = buffer.view %packet[%origin] : buffer -> view<[%padded]x64x32xf16>
+      vector.store %halves, %f16_rows[%row, %block, %zero] : vector<32xf16>, view<[%padded]x64x32xf16>
+    }
+    %first = index.cmp eq, %lane, %zero : index
+    scf.if %first {
+      %metadata = buffer.view %scales[%origin] : buffer -> view<[%padded]x2xf32>
+      view.store %scale, %metadata[%row, %zero] : f32, view<[%padded]x2xf32>
+      view.store %reciprocal, %metadata[%row, %one] : f32, view<[%padded]x2xf32>
+    }
+  } else {
+    %zero_normal = scalar.andi %logical, %writer : i1
+    scf.if %zero_normal {
+      %logical_row = index.assume %row [lt(%row, %capacity)] : index
+      %block = index.assume %lane [range(%lane, 0, 63)] : index
+      %f32_rows = buffer.view %normal[%origin] : buffer -> view<[%capacity]x64x32xf32>
+      vector.store %zeros, %f32_rows[%logical_row, %block, %zero] : vector<32xf32>, view<[%capacity]x64x32xf32>
+    }
+    func.call @llm.projection.prepare_scaled_f16_row(%capacity, %padded, %width, %capacity, %row, %origin, %count, %normal, %scales, %packet) : (index, index, index, index, index, offset, buffer, buffer, buffer, buffer)
+  }
+  kernel.return
+}

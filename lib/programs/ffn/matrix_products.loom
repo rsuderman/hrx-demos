@@ -10,6 +10,8 @@ func.decl pure @llm.projection.regular_eligible(%C: index, %K: index, %N: index,
 
 template.decl @llm.ffn.canonical_swiglu(%C: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %GB: index, %UB: index, %DB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: buffer)
 
+template.decl @llm.projection.regular_pair_store(%C: index, %P: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %scales: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
 template.decl @llm.projection.gated_matrix(%C: index, %D: index, %F: index, %gt: index, %ut: index, %GB: index, %UB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
 
 template.decl @llm.projection.matrix(%C: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
@@ -24,7 +26,15 @@ kernel.decl @llm.ffn.define_fallback_rows(%C: index, %F: index) launch(%logical:
 
 template.decl @llm.ffn.matrix_swiglu_products(%C: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %GB: index, %UB: index, %DB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: buffer)
 
+template.decl @llm.ffn.matrix_swiglu_products_prepared(%C: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %GB: index, %UB: index, %DB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: buffer, %prepared: i1, %packet: buffer, %factors: buffer)
+
 template.def<@llm.ffn.matrix_swiglu_products> @llm_ffn_matrix_swiglu_products(%C: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %GB: index, %UB: index, %DB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: buffer) where [range(%C, 1, 512)] {
+  %prepared = scalar.constant false : i1
+  template.apply<@llm.ffn.matrix_swiglu_products_prepared>(%C, %D, %F, %gt, %ut, %dt, %GB, %UB, %DB, %count, %input, %gate, %up, %down, %output, %prepared, %input, %input) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, view<[%DB]xi8>, buffer, i1, buffer, buffer)
+  template.return
+}
+
+template.def<@llm.ffn.matrix_swiglu_products_prepared> @llm_ffn_matrix_swiglu_products_prepared(%C: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %GB: index, %UB: index, %DB: index, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: buffer, %prepared: i1, %packet: buffer, %factors: buffer) where [range(%C, 1, 512)] {
   %pair = func.call pure @llm.projection.regular_pair_eligible(%C, %D, %F, %gt, %ut) : (index, index, index, index, index) -> (i1)
   %matrix_down = func.call pure @llm.projection.regular_eligible(%C, %F, %D, %dt) : (index, index, index, index) -> (i1)
   %promoted = scalar.ori %pair, %matrix_down : i1
@@ -41,7 +51,11 @@ template.def<@llm.ffn.matrix_swiglu_products> @llm_ffn_matrix_swiglu_products(%C
         // canonical preparation may still read every C row for that count.
         kernel.launch @llm.ffn.define_fallback_rows[%C, %F](%C, %F, %active) : [index, index](index, index, buffer)
       }
-      template.apply<@llm.projection.gated_matrix>(%C, %D, %F, %gt, %ut, %GB, %UB, %count, %input, %gate, %up, %active) : (index, index, index, index, index, index, index, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+      scf.if %prepared {
+        template.apply<@llm.projection.regular_pair_store>(%C, %P, %D, %F, %gt, %ut, %GB, %UB, %count, %packet, %factors, %gate, %up, %active) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+      } else {
+        template.apply<@llm.projection.gated_matrix>(%C, %D, %F, %gt, %ut, %GB, %UB, %count, %input, %gate, %up, %active) : (index, index, index, index, index, index, index, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+      }
     } else {
       // The retained canonical operation owns this numerical body. Only its
       // literal allocation/launch glue is needed for an independent down route.
