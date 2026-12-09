@@ -3,6 +3,8 @@
 // Configured expert formats for finite selected packets and top8 softmax.
 // Expert split-Q8 payload/F32 metadata never uses the dense Q8_1_x4 ABI.
 
+template.decl @llm.ffn.grouped_generic.compact_tiles(%D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index) -> (i1)
+
 template.decl @llm.ffn.grouped_generic.swiglu_body(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %GB: index, %UB: index, %DB: index, %minimum: index, %count: view<3xi32>, %ids: view<[%C]x[%T]xi32>, %input: view<[%C]x[%D]xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: view<[%C]x[%T]x[%D]xf32>)
 
 kernel.decl @llm.experts.pack_split_q8(%rows: index, %width: index, %active_rows$2: index) launch(%rows_arg: index, %width_arg: index, %active_rows$5: index, %count: buffer, %x: buffer, %xq: buffer)
@@ -341,9 +343,9 @@ template.def<@llm.ffn.indexed_experts_body_with_tile> @llm_ffn_indexed_experts_b
 }
 
 template.def<@llm.ffn.selected_experts_body> @llm_ffn_selected_experts_body(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>, %output: buffer, %seeded: i1, %post_add: i1, %seed: buffer) where [range(%C, 1, 512)] {
-  // Complete-region comparisons qualify 256 active rows when assignment
-  // density amortizes the 64-row expert padding; the 512-row lower-edge
-  // comparison also qualifies larger capacity. Keep indexed-only X192 raw.
+  // The compact gfx11 tile provider amortizes grouping at 128 active rows
+  // on its measured shape. Other grouped providers keep the existing
+  // 256-row density rule. Keep indexed-only X192 raw.
   template.apply<@llm.experts.selected_profile>(%D, %F, %X, %T) : (index, index, index, index)
   %experts = index.assume %X [range(%X, 64, 256), multiple_of(%X, 64)] : index
   %fanout = index.assume %T [range(%T, 4, 8), multiple_of(%T, 2)] : index
@@ -361,7 +363,10 @@ template.def<@llm.ffn.selected_experts_body> @llm_ffn_selected_experts_body(%C: 
   %minimum_assignments = index.mul %experts, %density_floor : index
   %dense_enough = index.cmp uge, %assignments_at_threshold, %minimum_assignments : index
   %enabled = scalar.andi %generic_domain, %dense_enough : i1
-  %minimum = scf.select %enabled, %threshold, %zero : index
+  %compact = template.apply<@llm.ffn.grouped_generic.compact_tiles>(%D, %F, %X, %T, %gate_tag, %up_tag, %down_tag) : (index, index, index, index, index, index, index) -> (i1)
+  %compact_threshold = index.constant 128 : index
+  %active_threshold = scf.select %compact, %compact_threshold, %threshold : index
+  %minimum = scf.select %enabled, %active_threshold, %zero : index
   template.apply<@llm.ffn.selected_experts_body_with_minimum>(%C, %D, %F, %X, %T, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %minimum, %count, %input, %ids, %weights, %gate, %up, %down, %output, %seeded, %post_add, %seed) : (index, index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>, buffer, i1, i1, buffer)
   template.return
 }

@@ -2077,7 +2077,7 @@ they do not establish any new production model route or performance gain.
 
 ### Grouped scaled-F16 expert tiles
 
-The gfx11 grouped SwiGLU provider bounds its grid to occupied expert tiles and skips MMA in fully padded waves for the 256-expert, top-8, 2048→512→2048 Q4_K gate/up and Q4_K or Q6_K down workload. The existing 256-active-token grouped selection still applies.
+The gfx11 grouped SwiGLU provider bounds its grid to occupied expert tiles and skips MMA in fully padded waves for the 256-expert, top-8, 2048→512→2048 Q4_K gate/up and Q4_K or Q6_K down workload. This provider selects grouped evaluation from 128 active tokens. Other grouped providers retain the 256-active-token threshold.
 
 ### Indexed row-group-8 expert schedule
 
