@@ -189,14 +189,28 @@ command.def @qwen38_gdn_layer_prefill_body(%embedding_input: index, %token_count
     scf.yield %input_packet : buffer
   }
   %any_matrix = scalar.ori %qkv_matrix, %z_matrix : i1
-  scf.if %any_matrix {
-    template.apply<@llm.projection.matrix_pair_prepacked>(%token_count, %hidden_size, %qkv_size, %gdn_size, %qkv_tag, %gate_tag, %shape_gdn_qkv_weight_bytes, %shape_gdn_gate_weight_bytes, %token_count_data, %normalized, %normalized_q8, %qkv_weight, %attention_gate_weight, %qkv, %z) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%shape_gdn_qkv_weight_bytes]xi8>, view<[%shape_gdn_gate_weight_bytes]xi8>, buffer, buffer)
-  } else {
-    template.apply<@llm.projection.project_packed>(%canonical, %qkv_tag, %token_count, %token_capacity, %hidden_size, %qkv_size, %shape_gdn_qkv_weight_bytes, %zero, %fixed_count, %origin, %token_count_data, %normalized_q8, %qkv_weight, %qkv) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%shape_gdn_qkv_weight_bytes]xi8>, buffer)
-    template.apply<@llm.projection.project_packed>(%canonical, %gate_tag, %token_count, %token_capacity, %hidden_size, %gdn_size, %shape_gdn_gate_weight_bytes, %zero, %fixed_count, %origin, %token_count_data, %normalized_q8, %attention_gate_weight, %z) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%shape_gdn_gate_weight_bytes]xi8>, buffer)
+  command.concurrent {
+    command.serial {
+      scf.if %any_matrix {
+        template.apply<@llm.projection.matrix_pair_prepacked>(%token_count, %hidden_size, %qkv_size, %gdn_size, %qkv_tag, %gate_tag, %shape_gdn_qkv_weight_bytes, %shape_gdn_gate_weight_bytes, %token_count_data, %normalized, %normalized_q8, %qkv_weight, %attention_gate_weight, %qkv, %z) : (index, index, index, index, index, index, index, index, buffer, buffer, buffer, view<[%shape_gdn_qkv_weight_bytes]xi8>, view<[%shape_gdn_gate_weight_bytes]xi8>, buffer, buffer)
+      } else {
+        command.concurrent {
+          command.serial {
+            template.apply<@llm.projection.project_packed>(%canonical, %qkv_tag, %token_count, %token_capacity, %hidden_size, %qkv_size, %shape_gdn_qkv_weight_bytes, %zero, %fixed_count, %origin, %token_count_data, %normalized_q8, %qkv_weight, %qkv) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%shape_gdn_qkv_weight_bytes]xi8>, buffer)
+          }
+          command.serial {
+            template.apply<@llm.projection.project_packed>(%canonical, %gate_tag, %token_count, %token_capacity, %hidden_size, %gdn_size, %shape_gdn_gate_weight_bytes, %zero, %fixed_count, %origin, %token_count_data, %normalized_q8, %attention_gate_weight, %z) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%shape_gdn_gate_weight_bytes]xi8>, buffer)
+          }
+        }
+      }
+    }
+    command.serial {
+      template.apply<@llm.projection.canonical_rows_prepacked>(%token_count, %token_capacity, %hidden_size, %gate_size, %alpha_tag, %shape_gdn_alpha_weight_bytes, %token_count_data, %normalized, %normalized_q8, %alpha_weight, %alpha) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%shape_gdn_alpha_weight_bytes]xi8>, buffer)
+    }
+    command.serial {
+      template.apply<@llm.projection.canonical_rows_prepacked>(%token_count, %token_capacity, %hidden_size, %gate_size, %beta_tag, %shape_gdn_beta_weight_bytes, %token_count_data, %normalized, %normalized_q8, %beta_weight, %beta) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%shape_gdn_beta_weight_bytes]xi8>, buffer)
+    }
   }
-  template.apply<@llm.projection.canonical_rows_prepacked>(%token_count, %token_capacity, %hidden_size, %gate_size, %alpha_tag, %shape_gdn_alpha_weight_bytes, %token_count_data, %normalized, %normalized_q8, %alpha_weight, %alpha) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%shape_gdn_alpha_weight_bytes]xi8>, buffer)
-  template.apply<@llm.projection.canonical_rows_prepacked>(%token_count, %token_capacity, %hidden_size, %gate_size, %beta_tag, %shape_gdn_beta_weight_bytes, %token_count_data, %normalized, %normalized_q8, %beta_weight, %beta) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%shape_gdn_beta_weight_bytes]xi8>, buffer)
   template.apply<@llm.gdn.convolution>(%schedule_token_count, %span_capacity, %shape_gdn_conv_elements, %token_count_data, %rows, %layer_conv_history_offset, %epsilon, %qkv, %conv_weight, %gdn_state, %qkv_silu, %qk_inverse_norm) : (index, index, index, buffer, buffer, offset, f32, buffer, view<[%shape_gdn_conv_elements]xf32>, buffer, buffer, buffer)
   kernel.launch @qwen08_gdn_clear_raw[%token_count](%token_count, %raw_gdn) : [index](index, buffer)
   template.apply<@llm.gdn.recurrence>(%schedule_token_count, %span_capacity, %epsilon, %shape_gdn_value_heads, %token_count_data, %rows, %layer_recurrent_state_offset, %qkv_silu, %qk_inverse_norm, %alpha, %beta, %ssm_a, %dt_bias, %gdn_state, %raw_gdn) : (index, index, f32, index, buffer, buffer, offset, buffer, buffer, buffer, buffer, view<[%shape_gdn_value_heads]xf32>, view<[%shape_gdn_value_heads]xf32>, buffer, buffer)
