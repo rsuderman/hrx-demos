@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MIT
 template.decl @llm.attention.decode_wide_padded(%map_count: index, %cache_bytes: index, %C: index, %H: index, %heads: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: view<5xi32>, %map: view<[%map_count]xi32>, %query: view<[%C]x[%heads]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%heads]x[%H]xf32>, %head_gate: i1, %gate_origin: offset, %gate: view<[%C]x[%heads]x[%H]xf32>) -> (index)
 
+func.decl pure @llm.attention.wide_domain(%H: index, %heads: index, %kh: index, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %oo: offset) -> (i1)
+
+func.decl readonly @llm.attention.padded_wide_counts(%capacity: index, %window: index, %heads: index, %slots: index, %co: offset, %control: view<5xi32>) -> (index, index, index, index)
+
 // Complete H512 attention evaluation: private partials plus ordered merge.
 // Q preparation and KV publication remain in the caller's existing operation.
 kernel.decl @llm.attention.attend_padded_split4_h512(%C$0: index, %heads$1: index) launch(%C$2: index, %heads$3: index, %kh: index, %capacity: index, %window: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %partials: buffer, %output: buffer)
@@ -17,6 +21,8 @@ kernel.decl @llm.attention.attend_padded_h256_small(%C$33: index, %heads$34: ind
 kernel.decl @llm.attention.attend_padded_h256_bulk(%C$33: index, %heads$34: index) launch(%C$35: index, %heads$36: index, %kh: index, %capacity: index, %window: index, %pool: index, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %query_origin: offset, %output_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
 kernel.decl @llm.attention.attend_padded_h512_bulk(%C$86: index, %heads$87: index) launch(%C$88: index, %heads$89: index, %kh: index, %capacity: index, %window: index, %pool: index, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %query_origin: offset, %output_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.attention.attend_padded_h512_grouped(%grid_rows: index) launch(%C: index, %capacity: index, %pool: index, %stride: offset, %ko: offset, %vo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
 kernel.decl @llm.attention.attend_padded_h512_small(%C$86: index, %heads$87: index) launch(%C$88: index, %heads$89: index, %kh: index, %capacity: index, %window: index, %pool: index, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %query_origin: offset, %output_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
@@ -64,6 +70,53 @@ template.def<@llm.attention.padded_evaluate> @llm_attention_padded_evaluate_256(
   template.return
 }
 
+// T128..512 can amortize a four-head workgroup's LDS use. Count and
+// position are signed runtime inputs, even for a statically full row tile.
+func.def pure inline @llm.attention.padded_h512_grouped_shape(%C: index, %QH: index, %KH: index, %M: index, %pool: index, %window: index) -> (i1) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %eight = index.constant 8 : index
+  %sixteen = index.constant 16 : index
+  %minimum = index.constant 128 : index
+  %width = index.constant 512 : index
+  %remainder = index.rem %C, %sixteen : index
+  %aligned = index.cmp eq, %remainder, %zero : index
+  %long = index.cmp uge, %C, %minimum : index
+  %global = index.cmp eq, %window, %zero : index
+  %pooled = index.cmp ne, %pool, %zero : index
+  %queries = index.cmp eq, %QH, %eight : index
+  %shared = index.cmp eq, %KH, %one : index
+  %packed = index.cmp eq, %M, %width : index
+  %rows = scalar.andi %aligned, %long : i1
+  %context = scalar.andi %global, %pooled : i1
+  %heads = scalar.andi %queries, %shared : i1
+  %layout = scalar.andi %heads, %packed : i1
+  %regime = scalar.andi %rows, %context : i1
+  %supported = scalar.andi %layout, %regime : i1
+  func.return %supported : i1
+}
+
+// Read both grid decisions from the same descriptor observation.
+func.def readonly inline @llm.attention.padded_h512_grouped_counts(%C: index, %QH: index, %capacity: index, %window: index, %origin: offset, %control: view<5xi32>) -> (index, index) {
+  %count = view.load %control[0] : view<5xi32> -> i32
+  %base = view.load %control[1] : view<5xi32> -> i32
+  %rows32 = index.cast %C : index to i32
+  %latest = index.sub %capacity, %C : index
+  %latest32 = index.cast %latest : index to i32
+  %zero32 = scalar.constant 0 : i32
+  %full = scalar.cmpi eq, %count, %rows32 : i32
+  %nonnegative = scalar.cmpi sge, %base, %zero32 : i32
+  %bounded = scalar.cmpi sle, %base, %latest32 : i32
+  %valid_base = scalar.andi %nonnegative, %bounded : i1
+  %valid = scalar.andi %full, %valid_base : i1
+  %slots = index.constant 64 : index
+  %zero = index.constant 0 : index
+  %native, %parts, %merge, %publish = func.call readonly @llm.attention.padded_wide_counts(%capacity, %window, %QH, %slots, %origin, %control) : (index, index, index, index, offset, view<5xi32>) -> (index, index, index, index)
+  %grouped_rows = scf.select %valid, %C, %zero : index
+  %ordinary_heads = scf.select %valid, %zero, %native : index
+  func.return %grouped_rows, %ordinary_heads : index, index
+}
+
 template.def<@llm.attention.padded_evaluate> @llm_attention_padded_evaluate_512(%C: index, %H: index, %QH: index, %KH: index, %M: index, %capacity: index, %pool: index, %window: index, %map_count: index, %cache_bytes: index, %key_origin: index, %value_origin: index, %control: view<5xi32>, %map: view<[%map_count]xi32>, %query: view<[%C]x[%QH]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%QH]x[%H]xf32>) where [eq(%H, 512), range(%C, 1, 512), range(%capacity, 1, 262144), le(%C, %capacity)] {
   %origin, %ko, %vo, %stride = func.call @llm.attention.padded_cache_layout(%H, %QH, %KH, %M, %capacity, %map_count, %pool, %key_origin, %value_origin, %cache_bytes) : (index, index, index, index, index, index, index, index, index, index) -> (offset, offset, offset, offset)
   %scale = scalar.constant 1.0 : f32
@@ -72,8 +125,18 @@ template.def<@llm.attention.padded_evaluate> @llm_attention_padded_evaluate_512(
   %small_rows = index.constant 16 : index
   %bulk = index.cmp ugt, %C, %small_rows : index
   scf.if %bulk {
-    kernel.launch @llm.attention.attend_padded_h512_small[%C, %native_heads](%C, %QH, %KH, %capacity, %window, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %origin, %control, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
-    kernel.launch @llm.attention.attend_padded_h512_bulk[%C, %native_heads](%C, %QH, %KH, %capacity, %window, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %origin, %control, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+    %shape = func.call pure @llm.attention.padded_h512_grouped_shape(%C, %QH, %KH, %M, %pool, %window) : (index, index, index, index, index, index) -> (i1)
+    %wide = func.call pure @llm.attention.wide_domain(%H, %QH, %KH, %stride, %ko, %vo, %origin, %origin, %origin, %origin) : (index, index, index, offset, offset, offset, offset, offset, offset, offset) -> (i1)
+    %supported = scalar.andi %shape, %wide : i1
+    %ordinary_heads = scf.if %supported -> (index) {
+      %grouped_rows, %ordinary = func.call readonly @llm.attention.padded_h512_grouped_counts(%C, %QH, %capacity, %window, %origin, %control) : (index, index, index, index, offset, view<5xi32>) -> (index, index)
+      kernel.launch @llm.attention.attend_padded_h512_grouped[%grouped_rows](%C, %capacity, %pool, %stride, %ko, %vo, %control, %map, %query, %cache, %output) : [index](index, index, index, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+      scf.yield %ordinary : index
+    } else {
+      scf.yield %native_heads : index
+    }
+    kernel.launch @llm.attention.attend_padded_h512_small[%C, %ordinary_heads](%C, %QH, %KH, %capacity, %window, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %origin, %control, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
+    kernel.launch @llm.attention.attend_padded_h512_bulk[%C, %ordinary_heads](%C, %QH, %KH, %capacity, %window, %pool, %stride, %ko, %vo, %origin, %origin, %origin, %origin, %control, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, index, offset, offset, offset, offset, offset, offset, offset, view<5xi32>, view<[%map_count]xi32>, view<[%C]x[%QH]x[%H]xf32>, view<[%cache_bytes]xi8>, view<[%C]x[%QH]x[%H]xf32>)
   } else {
     %sixteen = index.constant 16 : index
     %two = index.constant 2 : index
