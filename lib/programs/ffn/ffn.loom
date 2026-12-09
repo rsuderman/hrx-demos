@@ -8,7 +8,7 @@ template.decl @llm.platform.projection.split_q8_project(%tag: index, %k: index, 
 
 func.decl pure @llm.platform.projection.split_q8_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1)
 
-template.decl @llm.platform.projection.split_q8_gate_up_activation(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+template.decl @llm.platform.projection.split_q8_gate_up_input(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %prepared: i1, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
 
 template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: index, %row_limit: index, %width: index, %width_limit: index)
 
@@ -61,7 +61,15 @@ template.def<@loomify.ffn.matched_admit> @loomify_ffn_admit(%hidden: index, %ffn
 
 template.decl @loomify.ffn.matched(%hidden: index, %ffn: index, %rows: index, %phase: index, %profile: index, %epsilon: f32, %gate_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>)
 
+template.decl @loomify.ffn.matched_input(%input_kind: index, %input: buffer, %hidden: index, %ffn: index, %rows: index, %phase: index, %profile: index, %epsilon: f32, %gate_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>)
+
 template.def<@loomify.ffn.matched> @loomify_ffn(%hidden: index, %ffn: index, %rows: index, %phase: index, %profile: index, %epsilon: f32, %gate_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>) where [range(%rows, 1, 512), range(%phase, 0, 1), range(%profile, 0, 1)] {
+  %prepare_here = index.constant 0 : index
+  template.apply<@loomify.ffn.matched_input>(%prepare_here, %residual, %hidden, %ffn, %rows, %phase, %profile, %epsilon, %gate_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %residual, %count, %gamma, %gate, %up, %down) : (index, buffer, index, index, index, index, index, f32, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>)
+  template.return
+}
+
+template.def<@loomify.ffn.matched_input> @loomify_ffn_with_input(%input_kind: index, %input: buffer, %hidden: index, %ffn: index, %rows: index, %phase: index, %profile: index, %epsilon: f32, %gate_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>) where [range(%rows, 1, 512), range(%phase, 0, 1), range(%profile, 0, 1)] {
   template.apply<@loomify.ffn.matched_admit>(%hidden, %ffn, %profile, %gate_tag, %down_tag, %gate_bytes, %down_bytes) : (index, index, index, index, index, index, index)
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
@@ -82,9 +90,16 @@ template.def<@loomify.ffn.matched> @loomify_ffn(%hidden: index, %ffn: index, %ro
   %ffn_bytes = index.mul %rows, %ffn_row_bytes : index
   %hidden_allocation = index.cast %hidden_bytes : index to offset
   %ffn_allocation = index.cast %ffn_bytes : index to offset
-  %normalized = buffer.alloca<global> align(256) %hidden_allocation : buffer
   %swiglu = buffer.alloca<global> align(256) %ffn_allocation : buffer
-  template.apply<@loomify.ffn.normalize>(%hidden, %rows, %phase, %epsilon, %residual, %count, %gamma, %normalized) : (index, index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  %original_input = index.constant 0 : index
+  %prepared = index.cmp ne, %input_kind, %original_input : index
+  %normalized = scf.if %prepared -> (buffer) {
+    scf.yield %input : buffer
+  } else {
+    %norm_storage = buffer.alloca<global> align(256) %hidden_allocation : buffer
+    template.apply<@loomify.ffn.normalize>(%hidden, %rows, %phase, %epsilon, %residual, %count, %gamma, %norm_storage) : (index, index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+    scf.yield %norm_storage : buffer
+  }
   %decode = index.cmp eq, %phase, %one : index
   scf.if %compat {
     scf.if %decode {
@@ -98,7 +113,9 @@ template.def<@loomify.ffn.matched> @loomify_ffn(%hidden: index, %ffn: index, %ro
     %split_gate = scalar.andi %prefill_phase, %split_gate_shape : i1
     scf.if %split_gate {
       %no = scalar.constant false : i1
-      template.apply<@llm.platform.projection.split_q8_gate_up_activation>(%rows, %hidden, %ffn, %gate_tag, %gate_tag, %gate_bytes, %up_bytes, %one, %no, %no, %count, %normalized, %gate, %up, %swiglu) : (index, index, index, index, index, index, index, index, i1, i1, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+      %split_kind = index.constant 2 : index
+      %prepacked = index.cmp eq, %input_kind, %split_kind : index
+      template.apply<@llm.platform.projection.split_q8_gate_up_input>(%rows, %hidden, %ffn, %gate_tag, %gate_tag, %gate_bytes, %up_bytes, %one, %no, %no, %count, %prepacked, %normalized, %gate, %up, %swiglu) : (index, index, index, index, index, index, index, index, i1, i1, buffer, i1, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
     } else {
       %packed = buffer.alloca<global> align(256) %hidden_allocation : buffer
       template.apply<@llm.projection.pack_input>(%profile, %rows, %rows, %hidden, %zero, %dynamic, %origin, %count, %normalized, %packed) : (index, index, index, index, index, i32, offset, buffer, buffer, buffer)
@@ -186,16 +203,18 @@ template.def<@loomify.ffn.admit> @loomify_ffn_independent_admit(%hidden: index, 
 
 template.decl @loomify.ffn(%hidden: index, %ffn: index, %rows: index, %phase: index, %profile: index, %epsilon: f32, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>)
 
+template.decl @loomify.ffn.with_input(%input_kind: index, %input: buffer, %hidden: index, %ffn: index, %rows: index, %phase: index, %profile: index, %epsilon: f32, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>)
+
 template.def<@loomify.ffn> @loomify_ffn_independent(%hidden: index, %ffn: index, %rows: index, %phase: index, %profile: index, %epsilon: f32, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>) where [range(%rows, 1, 512), range(%phase, 0, 1), range(%profile, 0, 1)] {
-  template.apply<@loomify.ffn.admit>(%hidden, %ffn, %profile) : (index, index, index)
+  %prepare_here = index.constant 0 : index
+  template.apply<@loomify.ffn.with_input>(%prepare_here, %residual, %hidden, %ffn, %rows, %phase, %profile, %epsilon, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %residual, %count, %gamma, %gate, %up, %down) : (index, buffer, index, index, index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>)
+  template.return
+}
+
+func.def public pure inline @loomify.ffn.retained_projection(%hidden: index, %ffn: index, %rows: index, %profile: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index) -> (i1) {
   %one = index.constant 1 : index
-  %zero = index.constant 0 : index
   %q4 = index.constant 12 : index
   %q6 = index.constant 14 : index
-  %decode = index.cmp eq, %phase, %one : index
-  scf.if %decode {
-    template.apply<@loomify.ffn.decode_rows>(%rows) : (index)
-  }
   %matched_pair = func.call pure @llm.projection.matched_qk_pair(%gate_tag, %up_tag, %gate_bytes, %up_bytes) : (index, index, index, index) -> (i1)
   %old_down = func.call pure @llm.projection.retained_qk_tag(%down_tag) : (index) -> (i1)
   %canonical = index.cmp eq, %profile, %one : index
@@ -215,20 +234,50 @@ template.def<@loomify.ffn> @loomify_ffn_independent(%hidden: index, %ffn: index,
   %no = scalar.constant false : i1
   %keep_rows = scalar.cmpi eq, %any_bulk, %no : i1
   %retained = scalar.andi %old_retained, %keep_rows : i1
+  func.return %retained : i1
+}
+
+func.def public pure inline @loomify.ffn.split_q8_input_eligible(%hidden: index, %ffn: index, %rows: index, %profile: index, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index) -> (i1) {
+  %retained = func.call pure @loomify.ffn.retained_projection(%hidden, %ffn, %rows, %profile, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes) : (index, index, index, index, index, index, index, index, index) -> (i1)
+  %pair = func.call pure @llm.platform.projection.split_q8_pair_eligible(%rows, %hidden, %ffn, %gate_tag, %up_tag) : (index, index, index, index, index) -> (i1)
+  // Bound the workgroup-local residual row of the fused producer.
+  %max_width = index.constant 4096 : index
+  %bounded = index.cmp ule, %hidden, %max_width : index
+  %supported = scalar.andi %retained, %pair : i1
+  %eligible = scalar.andi %supported, %bounded : i1
+  func.return %eligible : i1
+}
+
+template.def<@loomify.ffn.with_input> @loomify_ffn_independent_with_input(%input_kind: index, %input: buffer, %hidden: index, %ffn: index, %rows: index, %phase: index, %profile: index, %epsilon: f32, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>) where [range(%rows, 1, 512), range(%phase, 0, 1), range(%profile, 0, 1)] {
+  template.apply<@loomify.ffn.admit>(%hidden, %ffn, %profile) : (index, index, index)
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %decode = index.cmp eq, %phase, %one : index
+  scf.if %decode {
+    template.apply<@loomify.ffn.decode_rows>(%rows) : (index)
+  }
+  %retained = func.call pure @loomify.ffn.retained_projection(%hidden, %ffn, %rows, %profile, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes) : (index, index, index, index, index, index, index, index, index) -> (i1)
   scf.if %retained {
-    template.apply<@loomify.ffn.matched>(%hidden, %ffn, %rows, %phase, %profile, %epsilon, %gate_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, index, index, f32, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>)
+    template.apply<@loomify.ffn.matched_input>(%input_kind, %input, %hidden, %ffn, %rows, %phase, %profile, %epsilon, %gate_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %residual, %count, %gamma, %gate, %up, %down) : (index, buffer, index, index, index, index, index, f32, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>)
   } else {
     %word = index.constant 4 : offset
     %hidden_elements = index.mul %rows, %hidden : index
     %hidden_bytes = index.scale %hidden_elements, %word : index, offset -> offset
     %ffn_elements = index.mul %rows, %ffn : index
     %ffn_bytes = index.scale %ffn_elements, %word : index, offset -> offset
-    %normalized = buffer.alloca<global> align(256) %hidden_bytes : buffer
     %gate_values = buffer.alloca<global> align(256) %ffn_bytes : buffer
     %up_values = buffer.alloca<global> align(256) %ffn_bytes : buffer
     %activated = buffer.alloca<global> align(256) %ffn_bytes : buffer
     %projected = buffer.alloca<global> align(256) %hidden_bytes : buffer
-    template.apply<@loomify.ffn.normalize>(%hidden, %rows, %phase, %epsilon, %residual, %count, %gamma, %normalized) : (index, index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+    %original_input = index.constant 0 : index
+    %prepared = index.cmp ne, %input_kind, %original_input : index
+    %normalized = scf.if %prepared -> (buffer) {
+      scf.yield %input : buffer
+    } else {
+      %norm_storage = buffer.alloca<global> align(256) %hidden_bytes : buffer
+      template.apply<@loomify.ffn.normalize>(%hidden, %rows, %phase, %epsilon, %residual, %count, %gamma, %norm_storage) : (index, index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+      scf.yield %norm_storage : buffer
+    }
     template.apply<@llm.projection.policy_rows>(%profile, %rows, %hidden, %ffn, %gate_tag, %gate_bytes, %count, %normalized, %gate, %gate_values) : (index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
     template.apply<@llm.projection.policy_rows>(%profile, %rows, %hidden, %ffn, %up_tag, %up_bytes, %count, %normalized, %up, %up_values) : (index, index, index, index, index, index, buffer, buffer, view<[%up_bytes]xi8>, buffer)
     kernel.launch @llm.projection.active_swiglu[%rows, %ffn](%rows, %ffn, %count, %gate_values, %up_values, %activated) : [index, index](index, index, buffer, buffer, buffer, buffer)

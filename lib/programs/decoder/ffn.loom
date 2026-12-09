@@ -1,10 +1,16 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-template.decl @llm.ffn.matrix_swiglu(%rows: index, %hidden: index, %ffn: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>)
+template.decl @llm.ffn.matrix_swiglu_input(%input_kind: index, %input: buffer, %input_scales: buffer, %rows: index, %hidden: index, %ffn: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>)
 
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
 command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+  %legacy = index.constant 0 : index
+  command.launch @loomify.decoder.ffn_input[%layer, %phase, %rows, %legacy](%parameters, %residual, %count, %residual, %residual) : [index, index, index, index](buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @loomify.decoder.ffn_input(%layer: index, %phase: index, %rows: index, %input_kind: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %input: buffer, %scales: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
@@ -12,6 +18,85 @@ command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) lau
   %gate = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
   %up = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
   %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
-  template.apply<@llm.ffn.matrix_swiglu>(%rows, %hidden, %ffn, %epsilon, %gt, %ut, %dt, %gb, %ub, %db, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>)
+  template.apply<@llm.ffn.matrix_swiglu_input>(%input_kind, %input, %scales, %rows, %hidden, %ffn, %epsilon, %gt, %ut, %dt, %gb, %ub, %db, %residual, %count, %gamma, %gate, %up, %down) : (index, buffer, buffer, index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>)
   command.return
+}
+
+config.decl @llm.platform.normalization.post_add : index
+
+func.decl pure @llm.projection.matrix_output_rows(%rows: index) -> (index)
+
+func.decl pure @llm.projection.post_add_packet_eligible(%width: index, %rows: index) -> (i1)
+
+func.decl pure @llm.projection.rmsnorm_packet_eligible(%width: index) -> (i1)
+
+func.decl pure @llm.projection.regular_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1)
+
+func.decl pure @loomify.config.layer_attention(%layer: index) -> (index, index, index, index, index, index, index, index)
+
+command.decl @loomify.decoder.attention_body(%layer: index, %phase: index, %rows: index, %control_origin: offset, %projection_only: i1) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+kernel.decl @llm.rmsnorm.post_add_vector(%rows$143: index, %physical$144: index, %width$145: index, %policy$146: index, %scaled$147: i1) launch(%rows$148: index, %physical$149: index, %width$150: index, %policy$151: index, %scaled$152: i1, %epsilon: f32, %count: buffer, %phase: index, %control_origin: offset, %control: buffer, %delta: buffer, %residual: buffer, %gamma: buffer, %output: buffer, %scales: buffer)
+
+template.decl @llm.decoder.attention_ffn(%layer: index, %phase: index, %rows: index, %control_origin: offset, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+template.decl @llm.decoder.attention_ffn_separate(%layer: index, %phase: index, %rows: index, %control_origin: offset, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+template.def<@llm.decoder.attention_ffn> priority(10) @llm_decoder_attention_ffn_dense(%layer: index, %phase: index, %rows: index, %control_origin: offset, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %enabled = config.get @llm.platform.normalization.post_add : index
+  %target = index.cmp eq, %enabled, %one : index
+  %singleton = index.cmp eq, %rows, %one : index
+  %prefill = index.cmp eq, %phase, %zero : index
+  %hidden = config.get @loomify.model.hidden_size : index
+  %packet_shape = func.call pure @llm.projection.post_add_packet_eligible(%hidden, %rows) : (index, index) -> (i1)
+  %prefill_span = scalar.andi %prefill, %packet_shape : i1
+  %q_tag, %k_tag, %v_tag, %o_tag, %q_bytes, %k_bytes, %v_bytes, %o_bytes = func.call pure @loomify.config.layer_attention(%layer) : (index) -> (index, index, index, index, index, index, index, index)
+  %q4 = index.constant 12 : index
+  %q6 = index.constant 14 : index
+  %is_q4 = index.cmp eq, %o_tag, %q4 : index
+  %is_q6 = index.cmp eq, %o_tag, %q6 : index
+  %already_fused = scalar.ori %is_q4, %is_q6 : i1
+  %no = scalar.constant false : i1
+  %separate_projection = scalar.cmpi eq, %already_fused, %no : i1
+  %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
+  %pair = func.call pure @llm.projection.regular_pair_eligible(%rows, %hidden, %ffn, %gt, %ut) : (index, index, index, index, index) -> (i1)
+  %packet = scalar.andi %prefill_span, %pair : i1
+  %shape = scalar.ori %singleton, %packet : i1
+  %width = func.call pure @llm.projection.rmsnorm_packet_eligible(%hidden) : (index) -> (i1)
+  %hardware = scalar.andi %target, %width : i1
+  %workload = scalar.andi %shape, %separate_projection : i1
+  %use = scalar.andi %hardware, %workload : i1
+  %destination = scf.if %use -> (buffer) {
+    %word = index.constant 4 : offset
+    %elements = index.mul %rows, %hidden : index
+    %delta_bytes = index.scale %elements, %word : index, offset -> offset
+    %delta = buffer.alloca<global> align(256) %delta_bytes : buffer
+    scf.yield %delta : buffer
+  } else {
+    scf.yield %residual : buffer
+  }
+  command.launch @loomify.decoder.attention_body[%layer, %phase, %rows, %control_origin, %use](%parameters, %normalized, %destination, %count, %epoch, %map, %cache) : [index, index, index, offset, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %kind, %input, %scales = scf.if %use -> (index, buffer, buffer) {
+    %word = index.constant 4 : offset
+    %half = index.constant 2 : offset
+    %scale_pair = index.constant 8 : offset
+    %width_bytes = scf.select %packet, %half, %word : offset
+    %elements = index.mul %rows, %hidden : index
+    %input_bytes = index.scale %elements, %width_bytes : index, offset -> offset
+    %scale_bytes = index.scale %rows, %scale_pair : index, offset -> offset
+    %prepared = buffer.alloca<global> align(256) %input_bytes : buffer
+    %factors = buffer.alloca<global> align(256) %scale_bytes : buffer
+    %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+    %epsilon = config.get @loomify.model.rms_epsilon : f32
+    %layout = scf.select %packet, %two, %one : index
+    kernel.launch @llm.rmsnorm.post_add_vector[%rows, %rows, %hidden, %zero, %packet](%rows, %rows, %hidden, %zero, %packet, %epsilon, %count, %phase, %control_origin, %epoch, %destination, %residual, %gamma, %prepared, %factors) : [index, index, index, index, i1](index, index, index, index, i1, f32, buffer, index, offset, buffer, buffer, buffer, view<[%hidden]xf32>, buffer, buffer)
+    scf.yield %layout, %prepared, %factors : index, buffer, buffer
+  } else {
+    scf.yield %zero, %residual, %residual : index, buffer, buffer
+  }
+  command.launch @loomify.decoder.ffn_input[%layer, %phase, %rows, %kind](%parameters, %residual, %count, %input, %scales) : [index, index, index, index](buffer, buffer, buffer, buffer, buffer)
+  template.return
 }

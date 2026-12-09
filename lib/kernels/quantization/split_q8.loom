@@ -13,23 +13,37 @@ func.def inline @llm.quantization.split_q8.pack_group(%rows_arg: index, %width_a
   %groups = index.div %width, %c32 : index
   %row = index.assume %row_arg [lt(%row_arg, %rows)] : index
   %g = index.assume %group_arg [lt(%group_arg, %groups)] : index
-  %zero_f = scalar.constant 0.0 : f32
-  %c127 = scalar.constant 127.0 : f32
-  %zero_i = scalar.constant 0 : i32
-  %zero8i = vector.splati 0 : vector<8xi32>
-  %ones8 = vector.splati 1 : vector<32xi8>
-  %zero32 = vector.splatf 0.0 : vector<32xf32>
   %x_view = buffer.view %x[%zero] : buffer -> view<[%rows]x[%groups]x32xf32>
-  %q_view = buffer.view %xq[%zero] : buffer -> view<[%rows]x[%groups]x8xi32>
-  %m_bytes = index.cast %width : index to offset
-  %m_off = index.scale %rows, %m_bytes : index, offset -> offset
-  %m_view = buffer.view %xq[%m_off] : buffer -> view<[%rows]x[%groups]x2xf32>
+  %zero32 = vector.splatf 0.0 : vector<32xf32>
   %v = scf.if %active -> (vector<32xf32>) {
     %loaded = vector.load %x_view[%row, %g, %c0] : view<[%rows]x[%groups]x32xf32> -> vector<32xf32>
     scf.yield %loaded : vector<32xf32>
   } else {
     scf.yield %zero32 : vector<32xf32>
   }
+  func.call @llm.quantization.split_q8.pack_values(%rows, %width, %row, %g, %v, %xq) : (index, index, index, index, vector<32xf32>, buffer)
+  func.return
+}
+
+func.def inline @llm.quantization.split_q8.pack_values(%rows_arg: index, %width_arg: index, %row_arg: index, %group_arg: index, %v: vector<32xf32>, %xq: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 4096)] : index
+  %width = index.assume %width_arg [range(%width_arg, 32, 32768), multiple_of(%width_arg, 32)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c32 = index.constant 32 : index
+  %groups = index.div %width, %c32 : index
+  %row = index.assume %row_arg [lt(%row_arg, %rows)] : index
+  %g = index.assume %group_arg [lt(%group_arg, %groups)] : index
+  %zero_f = scalar.constant 0.0 : f32
+  %c127 = scalar.constant 127.0 : f32
+  %zero_i = scalar.constant 0 : i32
+  %zero8i = vector.splati 0 : vector<8xi32>
+  %ones8 = vector.splati 1 : vector<32xi8>
+  %zero32 = vector.splatf 0.0 : vector<32xf32>
+  %q_view = buffer.view %xq[%zero] : buffer -> view<[%rows]x[%groups]x8xi32>
+  %m_bytes = index.cast %width : index to offset
+  %m_off = index.scale %rows, %m_bytes : index, offset -> offset
+  %m_view = buffer.view %xq[%m_off] : buffer -> view<[%rows]x[%groups]x2xf32>
   %a = vector.absf %v : vector<32xf32>
   %amax = vector.reduce<maxnumf> %a, %zero_f : vector<32xf32>, f32
   %d = scalar.divf %amax, %c127 : f32

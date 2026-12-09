@@ -2108,3 +2108,11 @@ local/global projection and dependent cache steps; Gemma4 generated-profile
 checks reparse both SOURCE and bytecode, including shared-cache readers.
 The direct fixed-split operation keeps its existing call contract. This
 correctness qualification does not supply a new wrapper or model speed claim.
+
+### Dense residual and RMSNorm
+
+The gfx1151 dense layer paths reuse the vector post-add normalization producer
+for aligned singleton decode and eligible scaled-F16 prefill packets. The
+prefill route admits capacities of at least 256 and width at most 4096. The
+compatible singleton projection route consumes a fused split-Q8 packet for
+widths at most 4096, using the incumbent lane-strided RMSNorm reduction.

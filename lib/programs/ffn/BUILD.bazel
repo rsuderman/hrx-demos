@@ -45,6 +45,7 @@ filegroup(
     name = "matrix_swiglu_sources",
     srcs = [
         "matrix_swiglu.loom",
+        "//lib/kernels/normalization:post_add_f32_singleton.loom",
         "//lib/kernels/projection:rmsnorm_scaled_f16.loom",
     ],
 )

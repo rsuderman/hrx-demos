@@ -30,6 +30,7 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
       "llm.platform.routing.parallel_softmax_top8",
       "llm.platform.projection.cooperative_raw_singleton",
       "llm.platform.projection.decode_rows_enabled",
+      "llm.platform.normalization.post_add",
       "llm.platform.attention.paged16.enabled",
       "llm.platform.attention.grouped_h128_decode",
       "llm.platform.attention.wide_split_rows",

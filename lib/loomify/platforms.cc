@@ -59,6 +59,7 @@ const std::array<PlatformProfile, 2> &RegisteredPlatforms() {
         {"llm.platform.projection.checked_gated_prefill", 512},
         {"llm.platform.projection.donor_q4_prefill_shapes", 512},
         {"llm.platform.projection.m256", 512},
+        {"llm.platform.normalization.post_add"},
         {"llm.platform.attention.paged16.enabled"},
         {"llm.platform.attention.grouped_h128_decode"},
         {"llm.platform.attention.wide_split_rows"},

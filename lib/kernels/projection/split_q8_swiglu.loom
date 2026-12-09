@@ -291,7 +291,15 @@ template.def<@llm.platform.projection.split_q8_pair_launch> @llm_platform_projec
 
 template.decl @llm.platform.projection.split_q8_gate_up_activation(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
 
+template.decl @llm.platform.projection.split_q8_gate_up_input(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %prepared: i1, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
 template.def<@llm.platform.projection.split_q8_gate_up_activation> @llm_platform_projection_split_q8_gate_up_activation(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer) where [range(%C, 1, 16), range(%K, 256, 32768), multiple_of(%K, 32), range(%N, 1, 262144), range(%policy, 0, 2)] {
+  %prepare = scalar.constant false : i1
+  template.apply<@llm.platform.projection.split_q8_gate_up_input>(%C, %K, %N, %gt, %ut, %GB, %UB, %policy, %geglu, %clear, %count, %prepare, %input, %gate, %up, %output) : (index, index, index, index, index, index, index, index, i1, i1, buffer, i1, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.platform.projection.split_q8_gate_up_input> @llm_platform_projection_split_q8_gate_up_input(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %prepared: i1, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer) where [range(%C, 1, 16), range(%K, 256, 32768), multiple_of(%K, 32), range(%N, 1, 262144), range(%policy, 0, 2)] {
   %one = index.constant 1 : index
   %zero = index.constant 0 : index
   %shape = func.call pure @llm.platform.projection.split_q8_pair_eligible(%C, %K, %N, %gt, %ut) : (index, index, index, index, index) -> (i1)
@@ -313,13 +321,18 @@ template.def<@llm.platform.projection.split_q8_gate_up_activation> @llm_platform
   %legacy_groups = index.mul %C, %per_row : index
   %legacy_capacity = config.get @ggml.quantize_q8_1_x4.group_capacity : index
   template.apply<@llm.projection.packed_capacity>(%legacy_groups, %legacy_capacity) : (index, index)
-  %group_size = index.constant 32 : index
-  %packet = index.constant 40 : offset
-  %row_groups = index.div %K, %group_size : index
-  %groups = index.mul %C, %row_groups : index
-  %bytes = index.scale %groups, %packet : index, offset -> offset
-  %packed = buffer.alloca<global> align(256) %bytes : buffer
-  kernel.launch @llm.platform.projection.pack_split_q8_pair[%C, %K, %policy](%C, %K, %policy, %count, %input, %packed) : [index, index, index](index, index, index, buffer, buffer, buffer)
+  %packed = scf.if %prepared -> (buffer) {
+    scf.yield %input : buffer
+  } else {
+    %group_size = index.constant 32 : index
+    %packet = index.constant 40 : offset
+    %row_groups = index.div %K, %group_size : index
+    %groups = index.mul %C, %row_groups : index
+    %bytes = index.scale %groups, %packet : index, offset -> offset
+    %storage = buffer.alloca<global> align(256) %bytes : buffer
+    kernel.launch @llm.platform.projection.pack_split_q8_pair[%C, %K, %policy](%C, %K, %policy, %count, %input, %storage) : [index, index, index](index, index, index, buffer, buffer, buffer)
+    scf.yield %storage : buffer
+  }
   template.apply<@llm.platform.projection.split_q8_pair_launch>(%C, %K, %N, %gt, %ut, %GB, %UB, %policy, %geglu, %clear, %count, %packed, %gate, %up, %output) : (index, index, index, index, index, index, index, index, i1, i1, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
   template.return
 }

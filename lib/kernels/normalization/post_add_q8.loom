@@ -1,0 +1,77 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+func.decl @llm.platform.projection.split_q8_pair_active(%row: index, %rows: index, %policy: index, %count: buffer) -> (i1)
+
+func.decl @llm.quantization.split_q8.pack_values(%rows: index, %width: index, %row: index, %group: index, %values: vector<32xf32>, %packed: buffer)
+
+template.decl @llm.rmsnorm.post_addend_live(%policy: index, %rows: index, %row: index, %phase: index, %origin: offset, %control: buffer) -> (i1)
+
+template.decl @llm.rmsnorm.row_inverse(%width: index, %divisor: f32, %rows: index, %row: index, %epsilon: f32, %input: view<[%rows]x[%width]xf32>) -> (f32)
+
+// Preserve the incumbent lane-strided RMS sum and split-Q8 conversion.
+kernel.def @llm.rmsnorm.post_add_split_q8(%width: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%width_arg: index, %epsilon: f32, %count: buffer, %phase: index, %control_origin: offset, %control: buffer, %delta: buffer, %residual: buffer, %gamma: buffer, %packed: buffer) {
+  %width = index.assume %width_arg [range(%width_arg, 256, 4096), multiple_of(%width_arg, 256)] : index
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %word = index.constant 4 : offset
+  %block = index.constant 32 : index
+  %groups = index.div %width, %block : index
+  %lane = kernel.workitem.id<x> : index
+  %writer = index.cmp ult, %lane, %groups : index
+  %bytes = index.scale %width, %word : index, offset -> offset
+  %added = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %valid_count = func.call @llm.platform.projection.split_q8_pair_active(%zero, %one, %one, %count) : (index, index, index, buffer) -> (i1)
+  %zeros = vector.splatf 0.0 : vector<32xf32>
+  %normal = scf.if %valid_count -> (vector<32xf32>) {
+    %guard = template.apply<@llm.rmsnorm.post_addend_live>(%one, %one, %zero, %phase, %control_origin, %control) : (index, index, index, index, offset, buffer) -> (i1)
+    %local = buffer.view %added[%origin] : buffer -> view<[%groups]x32xf32>
+    %value = scf.if %writer -> (vector<32xf32>) {
+      %group = index.assume %lane [lt(%lane, %groups)] : index
+      %state = buffer.view %residual[%origin] : buffer -> view<[%groups]x32xf32>
+      %saved = vector.load %state[%group, %zero] : view<[%groups]x32xf32> -> vector<32xf32>
+      %next = scf.if %guard -> (vector<32xf32>) {
+        %source = buffer.view %delta[%origin] : buffer -> view<[%groups]x32xf32>
+        %addend = vector.load %source[%group, %zero] : view<[%groups]x32xf32> -> vector<32xf32>
+        %sum = vector.addf %saved, %addend : vector<32xf32>
+        vector.store %sum, %state[%group, %zero] : vector<32xf32>, view<[%groups]x32xf32>
+        scf.yield %sum : vector<32xf32>
+      } else {
+        scf.yield %saved : vector<32xf32>
+      }
+      vector.store %next, %local[%group, %zero] : vector<32xf32>, view<[%groups]x32xf32>
+      scf.yield %next : vector<32xf32>
+    } else {
+      scf.yield %zeros : vector<32xf32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %width32 = index.cast %width : index to i32
+    %divisor = scalar.uitofp %width32 : i32 to f32
+    %row = buffer.view %added[%origin] : buffer -> view<[%one]x[%width]xf32>
+    %inverse = template.apply<@llm.rmsnorm.row_inverse>(%width, %divisor, %one, %zero, %epsilon, %row) : (index, f32, index, index, f32, view<[%one]x[%width]xf32>) -> (f32)
+    %weighted = scf.if %writer -> (vector<32xf32>) {
+      %group = index.assume %lane [lt(%lane, %groups)] : index
+      %weights = buffer.view %gamma[%origin] : buffer -> view<[%groups]x32xf32>
+      %weight = vector.load %weights[%group, %zero] : view<[%groups]x32xf32> -> vector<32xf32>
+      %scale = vector.splat %inverse : vector<32xf32>
+      %unit = vector.mulf<nnan|ninf|nsz> %value, %scale : vector<32xf32>
+      %normalized = vector.mulf<nnan|ninf|nsz> %unit, %weight : vector<32xf32>
+      scf.yield %normalized : vector<32xf32>
+    } else {
+      scf.yield %zeros : vector<32xf32>
+    }
+    scf.yield %weighted : vector<32xf32>
+  } else {
+    scf.yield %zeros : vector<32xf32>
+  }
+  scf.if %writer {
+    %group = index.assume %lane [lt(%lane, %groups)] : index
+    func.call @llm.quantization.split_q8.pack_values(%one, %width, %zero, %group, %normal, %packed) : (index, index, index, index, vector<32xf32>, buffer)
+  }
+  kernel.return
+}

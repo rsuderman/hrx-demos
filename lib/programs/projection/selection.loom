@@ -303,6 +303,19 @@ func.def public pure inline @llm.projection.rmsnorm_packet_eligible(%width: inde
   func.return %eligible : i1
 }
 
+// The vector post-add producer loses streaming throughput on wider rows.
+func.def public pure inline @llm.projection.post_add_packet_eligible(%width: index, %rows: index) -> (i1) {
+  %min_rows = index.constant 256 : index
+  %max_width = index.constant 4096 : index
+  %large = index.cmp uge, %rows, %min_rows : index
+  %narrow = index.cmp ule, %width, %max_width : index
+  %bounds = scalar.andi %large, %narrow : i1
+  %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %aligned = index.cmp eq, %rows, %physical : index
+  %eligible = scalar.andi %bounds, %aligned : i1
+  func.return %eligible : i1
+}
+
 func.def public pure inline @llm.projection.block32_eligible(%width: index, %columns: index, %tag: index) -> (i1) {
   %K = index.constant 2112 : index
   %N = index.constant 2816 : index

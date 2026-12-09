@@ -2,7 +2,147 @@
 // SPDX-License-Identifier: MIT
 // Vectorized reduction from Loom-fun Gemma 4 E2B program/llm.loom,
 // g_post_add_norm at 1504485a07eaf6a85ac8fc5f9603026ae287ccc9.
+config.def @llm.platform.normalization.post_add = 0 : %enabled: index where [range(%enabled, 0, 1)]
+
 func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+func.def inline @llm.rmsnorm.post_add_inverse(%values: vector<32xf32>, %divisor: f32, %epsilon: f32, %zero: f32) -> (f32) {
+  %squares = vector.mulf %values, %values : vector<32xf32>
+  %local = vector.reduce<addf> %squares, %zero : vector<32xf32>, f32
+  %sum = kernel.workgroup.reduce<addf> %local : f32
+  %mean = scalar.divf %sum, %divisor : f32
+  %biased = scalar.addf %mean, %epsilon : f32
+  %inverse = scalar.rsqrtf %biased : f32
+  func.return %inverse : f32
+}
+
+// Each active lane owns one contiguous block of the residual row. Publication
+// keeps the added value in registers across the RMS reduction.
+func.def inline @llm.rmsnorm.post_add_vector_row(%rows: index, %row: index, %groups: index, %divisor: f32, %epsilon: f32, %add_delta: i1, %delta: buffer, %residual: buffer, %gamma: buffer) -> (vector<32xf32>) {
+  %lane = kernel.workitem.id<x> : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %zero_f = scalar.constant 0.0 : f32
+  %zero_vector = vector.splatf 0.0 : vector<32xf32>
+  %writer = index.cmp ult, %lane, %groups : index
+  %state = buffer.view %residual[%origin] : buffer -> view<[%rows]x[%groups]x32xf32>
+  %added = scf.if %add_delta -> (vector<32xf32>) {
+    %source = buffer.view %delta[%origin] : buffer -> view<[%rows]x[%groups]x32xf32>
+    %sum = scf.if %writer -> (vector<32xf32>) {
+      %block = index.assume %lane [lt(%lane, %groups)] : index
+      %saved = vector.load %state[%row, %block, %zero] : view<[%rows]x[%groups]x32xf32> -> vector<32xf32>
+      %addend = vector.load %source[%row, %block, %zero] : view<[%rows]x[%groups]x32xf32> -> vector<32xf32>
+      %sum = vector.addf %saved, %addend : vector<32xf32>
+      vector.store %sum, %state[%row, %block, %zero] : vector<32xf32>, view<[%rows]x[%groups]x32xf32>
+      scf.yield %sum : vector<32xf32>
+    } else {
+      scf.yield %zero_vector : vector<32xf32>
+    }
+    scf.yield %sum : vector<32xf32>
+  } else {
+    %saved = scf.if %writer -> (vector<32xf32>) {
+      %block = index.assume %lane [lt(%lane, %groups)] : index
+      %values = vector.load %state[%row, %block, %zero] : view<[%rows]x[%groups]x32xf32> -> vector<32xf32>
+      scf.yield %values : vector<32xf32>
+    } else {
+      scf.yield %zero_vector : vector<32xf32>
+    }
+    scf.yield %saved : vector<32xf32>
+  }
+  %inverse = func.call @llm.rmsnorm.post_add_inverse(%added, %divisor, %epsilon, %zero_f) : (vector<32xf32>, f32, f32, f32) -> (f32)
+  %normalized = scf.if %writer -> (vector<32xf32>) {
+    %block = index.assume %lane [lt(%lane, %groups)] : index
+    %weights = buffer.view %gamma[%origin] : buffer -> view<[%groups]x32xf32>
+    %weight = vector.load %weights[%block, %zero] : view<[%groups]x32xf32> -> vector<32xf32>
+    %scale = vector.splat %inverse : vector<32xf32>
+    %unit = vector.mulf %added, %scale : vector<32xf32>
+    %value = vector.mulf %unit, %weight : vector<32xf32>
+    scf.yield %value : vector<32xf32>
+  } else {
+    scf.yield %zero_vector : vector<32xf32>
+  }
+  func.return %normalized : vector<32xf32>
+}
+
+template.decl @llm.rmsnorm.post_addend_live(%policy: index, %rows: index, %row: index, %phase: index, %origin: offset, %control: buffer) -> (i1)
+
+template.def<@llm.rmsnorm.post_addend_live> device @llm_rmsnorm_active_addend(%policy: index, %rows: index, %row: index, %phase: index, %origin: offset, %control: buffer) -> (i1) {
+  %yes = scalar.constant true : i1
+  template.return %yes : i1
+}
+
+func.decl @llm.projection.scaled_f16_factors(%maximum: f32) -> (f32, f32)
+
+kernel.def @llm.rmsnorm.post_add_vector(%rows: index, %physical: index, %width: index, %policy: index, %scaled: i1) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%physical, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows_arg: index, %physical_arg: index, %width_arg: index, %policy_arg: index, %scaled_arg: i1, %epsilon: f32, %count: buffer, %phase: index, %control_origin: offset, %control: buffer, %delta: buffer, %residual: buffer, %gamma: buffer, %output: buffer, %scales: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 512)] : index
+  %physical = index.assume %physical_arg [range(%physical_arg, 1, 512), le(%rows, %physical_arg)] : index
+  %width = index.assume %width_arg [range(%width_arg, 256, 8192), multiple_of(%width_arg, 256)] : index
+  %row_id = kernel.workgroup.id<x> : index
+  %row = index.assume %row_id [lt(%row_id, %physical)] : index
+  %lane = kernel.workitem.id<x> : index
+  %block_width = index.constant 32 : index
+  %groups = index.div %width, %block_width : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %zero_f = scalar.constant 0.0 : f32
+  %writer = index.cmp ult, %lane, %groups : index
+  %live = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  %values = scf.if %live -> (vector<32xf32>) {
+    %logical = index.assume %row [lt(%row, %rows)] : index
+    %width32 = index.cast %width : index to i32
+    %divisor = scalar.uitofp %width32 : i32 to f32
+    %guarded = index.cmp eq, %policy_arg, %one : index
+    %add = scf.if %guarded -> (i1) {
+      %guard = template.apply<@llm.rmsnorm.post_addend_live>(%one, %rows, %logical, %phase, %control_origin, %control) : (index, index, index, index, offset, buffer) -> (i1)
+      scf.yield %guard : i1
+    } else {
+      %yes = scalar.constant true : i1
+      scf.yield %yes : i1
+    }
+    %result = func.call @llm.rmsnorm.post_add_vector_row(%rows, %logical, %groups, %divisor, %epsilon, %add, %delta, %residual, %gamma) : (index, index, index, f32, f32, i1, buffer, buffer, buffer) -> (vector<32xf32>)
+    scf.yield %result : vector<32xf32>
+  } else {
+    %zeros = vector.splatf 0.0 : vector<32xf32>
+    scf.yield %zeros : vector<32xf32>
+  }
+  scf.if %scaled_arg {
+    %factor, %reciprocal = scf.if %live -> (f32, f32) {
+      %magnitude = vector.absf %values : vector<32xf32>
+      %local = vector.reduce<maxnumf> %magnitude, %zero_f : vector<32xf32>, f32
+      %maximum = kernel.workgroup.reduce<maxnumf> %local : f32
+      %scale, %inverse = func.call @llm.projection.scaled_f16_factors(%maximum) : (f32) -> (f32, f32)
+      scf.yield %scale, %inverse : f32, f32
+    } else {
+      scf.yield %zero_f, %zero_f : f32, f32
+    }
+    scf.if %writer {
+      %block = index.assume %lane [lt(%lane, %groups)] : index
+      %broadcast = vector.splat %factor : vector<32xf32>
+      %scaled_values = vector.mulf %values, %broadcast : vector<32xf32>
+      %half = vector.fptrunc %scaled_values : vector<32xf32> to vector<32xf16>
+      %destination = buffer.view %output[%origin] : buffer -> view<[%physical]x[%groups]x32xf16>
+      vector.store %half, %destination[%row, %block, %zero] : vector<32xf16>, view<[%physical]x[%groups]x32xf16>
+    }
+    %leader = index.cmp eq, %lane, %zero : index
+    scf.if %leader {
+      %metadata = buffer.view %scales[%origin] : buffer -> view<[%physical]x2xf32>
+      view.store %factor, %metadata[%row, %zero] : f32, view<[%physical]x2xf32>
+      view.store %reciprocal, %metadata[%row, %one] : f32, view<[%physical]x2xf32>
+    }
+  } else {
+    scf.if %writer {
+      %block = index.assume %lane [lt(%lane, %groups)] : index
+      %destination = buffer.view %output[%origin] : buffer -> view<[%physical]x[%groups]x32xf32>
+      vector.store %values, %destination[%row, %block, %zero] : vector<32xf32>, view<[%physical]x[%groups]x32xf32>
+    }
+  }
+  kernel.return
+}
 
 func.def pure inline @llm.rmsnorm.singleton_width_supported(%width: index) -> (i1) {
   %zero = index.constant 0 : index
