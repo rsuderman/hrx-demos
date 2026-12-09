@@ -77,6 +77,23 @@ AttentionProducts SelectAttentionProducts(const model::ModelDescriptor &model) {
   return selected;
 }
 
+bool HasChunkedGdn(const model::ModelDescriptor &model, ScheduleFacts facts) {
+  if ((facts.platform != "amdgpu:gfx11-generic" &&
+       facts.platform != "amdgpu:gfx1151") ||
+      facts.prefill_capacity < 128 || !model.ssm)
+    return false;
+  const auto &ssm = *model.ssm;
+  // The wave32 scan uses H128, with complete head groups and an ordinary
+  // single recurrent state. The Loom provider checks the live span length.
+  return ssm.state_width == 128 && ssm.key_heads >= 16 &&
+         ssm.key_heads % 16 == 0 && ssm.value_heads <= 48 &&
+         ssm.value_heads > 0 && ssm.value_heads % ssm.key_heads == 0 &&
+         std::any_of(model.layers.begin(), model.layers.end(),
+                     [](const auto &layer) {
+                       return layer.kind == model::LayerKind::kGatedDeltaNet;
+                     });
+}
+
 struct OperationRoles {
   std::string_view name;
   std::array<std::string_view, 3> operands;
@@ -180,6 +197,8 @@ SchedulePlan PlanSchedules(const model::ModelDescriptor &model,
   }
   if (HasIndexedExpertsR8(model, facts.platform))
     plan.products.push_back(resources::kGfx11IndexedExpertsR8);
+  if (HasChunkedGdn(model, facts))
+    plan.products.push_back(resources::kGfx11ChunkedGdn);
   const auto add = [&](std::string_view operation, uint32_t layer,
                        uint64_t rows, std::string_view phase) {
     std::string key(phase);

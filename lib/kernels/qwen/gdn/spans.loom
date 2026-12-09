@@ -52,14 +52,9 @@ kernel.def export("qwen38_gdn_conv_spans") @qwen38_gdn_conv_spans(%span_capacity
 // Each workgroup owns a state fragment for exactly one span. The fragment is
 // loaded once, carried through the span, and published to its private writer.
 // Compact activation placement is independent of persistent placement.
-kernel.def export("qwen38_gdn_recurrent_spans") @qwen38_gdn_recurrent_spans(%span_capacity: index) {
-  %spans = index.assume %span_capacity [range(%span_capacity, 1, 64)] : index
-  %heads = config.get @qwen.model.gdn_value_heads : index
-  %columns = config.get @qwen.model.gdn_column_tiles : index
-  %threads = index.constant 32 : index
-  %one = index.constant 1 : index
-  kernel.launch.config workgroups(%heads, %columns, %spans) workgroup_size(%threads, %one, %one) : index
-} launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+template.decl @qwen38.gdn_recurrent_span.body(%epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer)
+
+template.def<@qwen38.gdn_recurrent_span.body> device @qwen38_gdn_recurrent_span_body(%epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
   %span = kernel.workgroup.id<z> : index
   %active = func.call @qwen38_span_active(%epoch, %span) : (buffer, index) -> (i1)
   scf.if %active {
@@ -78,5 +73,17 @@ kernel.def export("qwen38_gdn_recurrent_spans") @qwen38_gdn_recurrent_spans(%spa
       template.apply<@qwen38.gdn_recurrent_prefill_x4.body>(%publish, %head, %column, %lane, %epoch, %qkv, %inverse_norm, %alpha, %beta, %a, %bias, %state, %output, %control_origin, %token_begin, %next_state_origin, %next_state_origin) : (i1, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, offset, index, offset, offset)
     }
   }
+  template.return
+}
+
+kernel.def export("qwen38_gdn_recurrent_spans") @qwen38_gdn_recurrent_spans(%span_capacity: index) {
+  %spans = index.assume %span_capacity [range(%span_capacity, 1, 64)] : index
+  %heads = config.get @qwen.model.gdn_value_heads : index
+  %columns = config.get @qwen.model.gdn_column_tiles : index
+  %threads = index.constant 32 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %columns, %spans) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  template.apply<@qwen38.gdn_recurrent_span.body>(%epoch, %rows, %layer_origin, %qkv, %inverse_norm, %alpha, %beta, %a, %bias, %state, %output) : (buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }

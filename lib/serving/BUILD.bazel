@@ -53,6 +53,7 @@ _PRODUCTS = {
     "//lib/platforms/amdgpu/gfx11:attention_h512_implementation": "kGfx11AttentionH512Schedule",
     "//lib/platforms/amdgpu/gfx11/experts:indexed_r8_implementation": "kGfx11IndexedExpertsR8",
     "//lib/platforms/amdgpu/gfx11/projection:implementation": "kGfx11ScaledF16Projection",
+    "//lib/platforms/amdgpu/gfx11:gdn_chunked_implementation": "kGfx11ChunkedGdn",
     "//lib/platforms/amdgpu/gfx11:targets": "kGfx11Targets",
     ":greedy": "kGreedy",
     ":weights.loom": "kWeights",

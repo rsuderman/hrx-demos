@@ -62,6 +62,13 @@ kernel.decl @qwen08_gdn_clear_raw(%tokens$108: index) launch(%tokens$109: index,
 
 func.decl pure @loomify.config.gdn_projections(%ordinal: index) -> (index, index, index, index, index, index, index, index, index, index)
 
+template.decl @llm.gdn.recurrence(%C: index, %spans: index, %epsilon: f32, %heads: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: view<[%heads]xf32>, %bias: view<[%heads]xf32>, %state: buffer, %output: buffer)
+
+template.def<@llm.gdn.recurrence> @gdn_recurrence_spans(%C: index, %spans: index, %epsilon: f32, %heads: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: view<[%heads]xf32>, %bias: view<[%heads]xf32>, %state: buffer, %output: buffer) {
+  kernel.launch @qwen38_gdn_recurrent_spans[%spans](%epoch, %rows, %layer_origin, %qkv, %inverse_norm, %alpha, %beta, %a, %bias, %state, %output) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, view<[%heads]xf32>, view<[%heads]xf32>, buffer, buffer)
+  template.return
+}
+
 command.def public @qwen38_gdn_layer_prefill(%token_count: index, %schedule_token_count: index, %layer: index, %gdn_ordinal: index, %verification_depth: index, %span_capacity: index) launch(%parameters: buffer, %residual: buffer, %gdn_state: buffer, %token_count_data: buffer, %transition_capture: buffer, %rows: buffer) where [range(%token_count, 1, 512), range(%schedule_token_count, 1, 512), range(%layer, 0, 63), range(%gdn_ordinal, 0, 47), eq(%verification_depth, 0), range(%span_capacity, 1, 64)] {
   %qkv_tag, %gate_tag, %alpha_tag, %beta_tag, %output_tag, %shape_gdn_qkv_weight_bytes, %shape_gdn_gate_weight_bytes, %shape_gdn_alpha_weight_bytes, %shape_gdn_beta_weight_bytes, %shape_projection_weight_bytes = func.call pure @loomify.config.gdn_projections(%gdn_ordinal) : (index) -> (index, index, index, index, index, index, index, index, index, index)
   %canonical = index.constant 1 : index
@@ -143,7 +150,7 @@ command.def public @qwen38_gdn_layer_prefill(%token_count: index, %schedule_toke
   template.apply<@llm.projection.canonical_rows_prepacked>(%token_count, %token_capacity, %hidden_size, %gate_size, %beta_tag, %shape_gdn_beta_weight_bytes, %token_count_data, %normalized, %normalized_q8, %beta_weight, %beta) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%shape_gdn_beta_weight_bytes]xi8>, buffer)
   kernel.launch @qwen38_gdn_conv_spans[%span_capacity](%token_count_data, %rows, %layer_conv_history_offset, %epsilon, %qkv, %conv_weight, %gdn_state, %qkv_silu, %qk_inverse_norm) : [index](buffer, buffer, offset, f32, buffer, view<[%shape_gdn_conv_elements]xf32>, buffer, buffer, buffer)
   kernel.launch @qwen08_gdn_clear_raw[%token_count](%token_count, %raw_gdn) : [index](index, buffer)
-  kernel.launch @qwen38_gdn_recurrent_spans[%span_capacity](%token_count_data, %rows, %layer_recurrent_state_offset, %qkv_silu, %qk_inverse_norm, %alpha, %beta, %ssm_a, %dt_bias, %gdn_state, %raw_gdn) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, view<[%shape_gdn_value_heads]xf32>, view<[%shape_gdn_value_heads]xf32>, buffer, buffer)
+  template.apply<@llm.gdn.recurrence>(%schedule_token_count, %span_capacity, %epsilon, %shape_gdn_value_heads, %token_count_data, %rows, %layer_recurrent_state_offset, %qkv_silu, %qk_inverse_norm, %alpha, %beta, %ssm_a, %dt_bias, %gdn_state, %raw_gdn) : (index, index, f32, index, buffer, buffer, offset, buffer, buffer, buffer, buffer, view<[%shape_gdn_value_heads]xf32>, view<[%shape_gdn_value_heads]xf32>, buffer, buffer)
   // Both publication modes reuse gdn_norm_gate_prefill.value: identical
   // reduction/gating arithmetic, with packet conversion owned by projection.
   %normalized_gdn = buffer.alloca<global> align(256) %gdn_bytes : buffer

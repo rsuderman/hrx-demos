@@ -18,6 +18,14 @@ exports_files([
 ])
 
 loom_merge(
+    name = "gdn_chunked_implementation",
+    srcs = [
+        "gdn_chunked.loom",
+        "gdn_schedule.loom",
+    ],
+)
+
+loom_merge(
     name = "targets",
     srcs = ["targets.loom"],
 )

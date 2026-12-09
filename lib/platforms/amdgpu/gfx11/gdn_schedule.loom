@@ -1,0 +1,165 @@
+// Copyright 2026 The HRX Authors
+// SPDX-License-Identifier: Apache-2.0
+
+config.decl @qwen.model.gdn_value_heads : index
+
+config.decl @qwen.model.gdn_qkv_size : index
+
+config.decl @qwen.model.gdn_q_channels : index
+
+config.decl @qwen.model.gdn_v_base : index
+
+config.decl @qwen.model.gdn_width : index
+
+config.decl @qwen.model.gdn_column_tiles : index
+
+amdgpu.target<gfx11-generic> @llm.platform.gdn.wave32 {subgroup_size = 32}
+
+func.decl @qwen38_span_binding(%epoch: buffer, %span: index) -> (offset, index, index)
+
+func.decl @qwen38_row_gdn_binding(%epoch: buffer, %control_origin: offset, %rows: buffer, %row: index, %layer_origin: offset) -> (offset, offset, i1)
+
+template.decl @qwen38.gdn_recurrent_span.body(%epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer)
+
+template.decl @llm.gdn.recurrence(%C: index, %spans: index, %epsilon: f32, %heads: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: view<[%heads]xf32>, %bias: view<[%heads]xf32>, %state: buffer, %output: buffer)
+
+template.decl @llm.gdn.chunked_recurrence.body(%n_tokens0: index, %norm_eps: f32, %qkv: buffer, %g: buffer, %beta: buffer, %state: buffer, %dst: buffer, %q_origin: offset, %k_origin: offset, %v_origin: offset, %gate_origin: offset, %state_origin: offset, %writer_origin: offset, %out_origin: offset)
+
+// A partial last span still uses the incumbent below the qualified range.
+func.def readonly inline @gdn_chunked_eligible(%epoch: buffer) -> (i1) {
+  %offset = index.constant 0 : offset
+  %control = buffer.view %epoch[%offset] : buffer -> view<4xi32>
+  %span_count = view.load %control[1] : view<4xi32> -> i32
+  %count = view.load %control[3] : view<4xi32> -> i32
+  %one = scalar.constant 1 : i32
+  %min = scalar.constant 128 : i32
+  %max = scalar.constant 512 : i32
+  %single = scalar.cmpi eq, %span_count, %one : i32
+  %enough = scalar.cmpi sge, %count, %min : i32
+  %bounded = scalar.cmpi sle, %count, %max : i32
+  %candidate = scalar.andi %enough, %bounded : i1
+  %selected = scalar.andi %single, %candidate : i1
+  func.return %selected : i1
+}
+
+kernel.def @gdn_prepare_decay(%C: index, %epoch_for_grid: buffer) {
+  %head_count = config.get @qwen.model.gdn_value_heads : index
+  %elements = index.mul %C, %head_count : index
+  %round_up = index.constant 63 : index
+  %padded = index.add %elements, %round_up : index
+  %size = index.constant 64 : index
+  %tiles = index.div %padded, %size : index
+  %eligible = func.call readonly @gdn_chunked_eligible(%epoch_for_grid) : (buffer) -> (i1)
+  %zero_groups = index.constant 0 : index
+  %groups = scf.select %eligible, %tiles, %zero_groups : index
+  %threads = index.constant 64 : index
+  %one = index.constant 1 : index
+  %bounded_groups = index.assume %groups [range(%groups, 0, 384)] : index
+  kernel.launch.config workgroups(%bounded_groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %g: buffer, %gain: buffer) {
+  %wg = kernel.workgroup.id<x> : index
+  %wi = kernel.workitem.id<x> : index
+  %threads = index.constant 64 : index
+  %control_offset = index.constant 12 : offset
+  %control = buffer.view %epoch[%control_offset] : buffer -> view<3xi32>
+  %count_word = view.load %control[0] : view<3xi32> -> i32
+  %begin_word = view.load %control[2] : view<3xi32> -> i32
+  %count = index.cast %count_word : i32 to index
+  %begin = index.cast %begin_word : i32 to index
+  %heads = config.get @qwen.model.gdn_value_heads : index
+  %len = index.mul %count, %heads : index
+  %max_rows = index.constant 512 : index
+  %storage_len = index.mul %heads, %max_rows : index
+  %first = index.mul %wg, %threads : index
+  %i0 = index.add %first, %wi : index
+  %inside = index.cmp ult, %i0, %len : index
+  scf.if %inside {
+    %offset = index.mul %begin, %heads : index
+    %absolute_i = index.add %offset, %i0 : index
+    %i = index.assume %absolute_i [range(%absolute_i, 0, 24575), lt(%absolute_i, %storage_len)] : index
+    %h = index.rem %i, %heads : index
+    %zero = index.constant 0 : offset
+    %av = buffer.view %alpha[%zero] : buffer -> view<[%storage_len]xf32>
+    %bv = buffer.view %beta[%zero] : buffer -> view<[%storage_len]xf32>
+    %gv = buffer.view %g[%zero] : buffer -> view<[%storage_len]xf32>
+    %gainv = buffer.view %gain[%zero] : buffer -> view<[%storage_len]xf32>
+    %aav = buffer.view %a[%zero] : buffer -> view<[%heads]xf32>
+    %biasv = buffer.view %bias[%zero] : buffer -> view<[%heads]xf32>
+    %ar = view.load %av[%i] : view<[%storage_len]xf32> -> f32
+    %br = view.load %bv[%i] : view<[%storage_len]xf32> -> f32
+    %aa = view.load %aav[%h] : view<[%heads]xf32> -> f32
+    %bb = view.load %biasv[%h] : view<[%heads]xf32> -> f32
+    %biased = scalar.addf %ar, %bb : f32
+    %positive = scalar.softplusf<afn> %biased : f32
+    %log_decay = scalar.mulf %positive, %aa : f32
+    %strength = scalar.logisticf<afn> %br : f32
+    view.store %log_decay, %gv[%i] : f32, view<[%storage_len]xf32>
+    view.store %strength, %gainv[%i] : f32, view<[%storage_len]xf32>
+  }
+  kernel.return
+}
+
+kernel.def target(@llm.platform.gdn.wave32) @gdn_chunked_scan(%epoch_for_grid: buffer) {
+  %heads = config.get @qwen.model.gdn_value_heads : index
+  %zero_groups = index.constant 0 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %eligible = func.call readonly @gdn_chunked_eligible(%epoch_for_grid) : (buffer) -> (i1)
+  %groups = scf.select %eligible, %heads, %zero_groups : index
+  %bounded_groups = index.assume %groups [range(%groups, 0, 384)] : index
+  kernel.launch.config workgroups(%bounded_groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %g: buffer, %beta: buffer, %state: buffer, %output: buffer) {
+  %zero = index.constant 0 : index
+  %word = index.constant 4 : offset
+  %descriptor, %begin, %row = func.call @qwen38_span_binding(%epoch, %zero) : (buffer, index) -> (offset, index, index)
+  %anchor, %writer, %first = func.call @qwen38_row_gdn_binding(%epoch, %descriptor, %rows, %row, %layer_origin) : (buffer, offset, buffer, index, offset) -> (offset, offset, i1)
+  %read = scf.select %first, %anchor, %writer : offset
+  %control = buffer.view %epoch[%descriptor] : buffer -> view<1xi32>
+  %count_word = view.load %control[0] : view<1xi32> -> i32
+  %count = index.cast %count_word : i32 to index
+  %row_width = config.get @qwen.model.gdn_qkv_size : index
+  %k_column = config.get @qwen.model.gdn_q_channels : index
+  %v_column = config.get @qwen.model.gdn_v_base : index
+  %gate_width = config.get @qwen.model.gdn_value_heads : index
+  %out_width = config.get @qwen.model.gdn_width : index
+  %q_element = index.mul %begin, %row_width : index
+  %k_element = index.add %q_element, %k_column : index
+  %v_element = index.add %q_element, %v_column : index
+  %gate_element = index.mul %begin, %gate_width : index
+  %out_element = index.mul %begin, %out_width : index
+  %q_offset = index.scale %q_element, %word : index, offset -> offset
+  %k_offset = index.scale %k_element, %word : index, offset -> offset
+  %v_offset = index.scale %v_element, %word : index, offset -> offset
+  %gate_offset = index.scale %gate_element, %word : index, offset -> offset
+  %out_offset = index.scale %out_element, %word : index, offset -> offset
+  template.apply<@llm.gdn.chunked_recurrence.body>(%count, %epsilon, %qkv, %g, %beta, %state, %output, %q_offset, %k_offset, %v_offset, %gate_offset, %read, %writer, %out_offset) : (index, f32, buffer, buffer, buffer, buffer, buffer, offset, offset, offset, offset, offset, offset, offset)
+  kernel.return
+}
+
+kernel.def @gdn_recurrent_short_tail(%epoch_for_grid: buffer) {
+  %heads = config.get @qwen.model.gdn_value_heads : index
+  %columns = config.get @qwen.model.gdn_column_tiles : index
+  %zero_groups = index.constant 0 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  %eligible = func.call readonly @gdn_chunked_eligible(%epoch_for_grid) : (buffer) -> (i1)
+  %groups = scf.select %eligible, %zero_groups, %heads : index
+  %bounded_groups = index.assume %groups [range(%groups, 0, 384)] : index
+  kernel.launch.config workgroups(%bounded_groups, %columns, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer) {
+  template.apply<@qwen38.gdn_recurrent_span.body>(%epoch, %rows, %layer_origin, %qkv, %inverse_norm, %alpha, %beta, %a, %bias, %state, %output) : (buffer, buffer, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+template.def<@llm.gdn.recurrence> priority(20) @gdn_recurrence_long_span(%C: index, %spans: index, %epsilon: f32, %heads: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: view<[%heads]xf32>, %bias: view<[%heads]xf32>, %state: buffer, %output: buffer) where [range(%C, 128, 512), eq(%spans, 1)] {
+  %capacity = index.constant 512 : index
+  %elements = index.mul %capacity, %heads : index
+  %word = index.constant 4 : offset
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %decay = buffer.alloca<global> align(256) %bytes : buffer
+  %gain = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @gdn_prepare_decay[%C, %epoch](%epoch, %alpha, %beta, %a, %bias, %decay, %gain) : [index, buffer](buffer, buffer, buffer, view<[%heads]xf32>, view<[%heads]xf32>, buffer, buffer)
+  kernel.launch @gdn_chunked_scan[%epoch](%epoch, %rows, %layer_origin, %epsilon, %qkv, %decay, %gain, %state, %output) : [buffer](buffer, buffer, offset, f32, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @gdn_recurrent_short_tail[%epoch](%epoch, %rows, %layer_origin, %qkv, %inverse_norm, %alpha, %beta, %a, %bias, %state, %output) : [buffer](buffer, buffer, offset, buffer, buffer, buffer, buffer, view<[%heads]xf32>, view<[%heads]xf32>, buffer, buffer)
+  template.return
+}

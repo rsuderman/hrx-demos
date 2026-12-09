@@ -59,6 +59,30 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
             }));
 }
 
+TEST(ScheduleRouter, AddsChunkedGdnForQualifiedPrefillGeometry) {
+  model::ModelDescriptor model;
+  auto &ssm = model.ssm.emplace();
+  ssm.state_width = 128;
+  ssm.key_heads = 16;
+  ssm.value_heads = 48;
+  auto &layer = model.layers.emplace_back();
+  layer.kind = model::LayerKind::kGatedDeltaNet;
+  const auto products = [&](std::string_view platform, uint64_t rows) {
+    return PlanSchedules(model, {platform, rows}, 512, {}, true).products;
+  };
+  const std::vector<const char *> expected{resources::kGfx11ChunkedGdn};
+  EXPECT_EQ(products("amdgpu:gfx11-generic", 128), expected);
+  EXPECT_EQ(products("amdgpu:gfx1151", 512), expected);
+  EXPECT_TRUE(products("amdgpu:gfx1151", 127).empty());
+  EXPECT_TRUE(products("vm", 512).empty());
+  ssm.value_heads = 64;
+  EXPECT_TRUE(products("amdgpu:gfx1151", 512).empty());
+  ssm.value_heads = 16;
+  EXPECT_EQ(products("amdgpu:gfx11-generic", 128), expected);
+  ssm.state_width = 64;
+  EXPECT_TRUE(products("amdgpu:gfx1151", 512).empty());
+}
+
 TEST(ScheduleRouter, EachBindingKeyHasOneWinner) {
   for (uint64_t rows : {0, 4, 8, 32, 128, 512}) {
     SCOPED_TRACE(rows);
