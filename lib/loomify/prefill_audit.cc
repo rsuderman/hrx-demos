@@ -33,7 +33,8 @@ bool Ends(const std::string &s, const std::string &suffix) {
   return s.size() >= suffix.size() &&
          s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
-std::optional<Mapping> Classify(const std::string &name) {
+std::optional<Mapping> Classify(const std::string &name,
+                                size_t workload_count) {
   // These are source ABIs, not universal positions inferred from name shape.
   // projection/ggml_*.loom: (tokens, input_size, output_size).
   for (const char *codec :
@@ -69,9 +70,16 @@ std::optional<Mapping> Classify(const std::string &name) {
       name == "llm.experts.indexed_down_w1_small" ||
       name == "llm.experts.indexed_down_w2_small")
     return Mapping{"indexed_expert", 8, 2, 3, 1};
-  // bf16_rows is a fixed model-width2560 / hidden640 provider; gated selects N.
-  if (name == "llm.experts.bf16_project")
-    return Mapping{"bf16_expert", 6, 0, -1, -1};
+  // The active-count view was appended to the BF16 projection workloads.
+  // An already exported module can still contain the five-workload ABI.
+  if (name == "llm.experts.bf16_project") {
+    constexpr size_t kOriginalWorkloads = 5;
+    constexpr size_t kBoundedWorkloads = 6;
+    return Mapping{"bf16_expert",
+                   workload_count == kBoundedWorkloads ? kBoundedWorkloads
+                                                       : kOriginalWorkloads,
+                   0, -1, -1};
+  }
   if (name == "llm.decoder.attention_rows_h128" ||
       name == "llm.decoder.attention_rows_h64" ||
       Starts(name, "llm.attention.window_rows_h128_") ||
@@ -329,11 +337,12 @@ private:
   void Kernel(const loom_op_t *op, const Bindings &env, const std::string &path,
               bool dynamic) {
     auto name = Name(loom_kernel_launch_callee(op));
-    auto mapping = Classify(name);
+    const auto workloads = loom_kernel_launch_workloads(op);
+    auto mapping = Classify(name, workloads.count);
     // Materialization inlines ordinary execute wrappers. This exact embedding
     // ABI retains logical C, before downstream projection rounding to P.
     if (name == "llm.embedding.ordinary_f32_kernel") {
-      auto w = Values(loom_kernel_launch_workloads(op), env);
+      auto w = Values(workloads, env);
       auto a = loom_kernel_launch_arguments(op);
       if (w.size() == 1 && a.count == 9 && w[0] && *w[0] > 0 &&
           definitions_.count(name))
@@ -346,9 +355,9 @@ private:
             {}, {}, dynamic);
       return;
     }
-    pending_.push_back(
-        {name, path, *mapping, Values(loom_kernel_launch_workloads(op), env),
-         Values(loom_kernel_launch_arguments(op), env), dynamic});
+    pending_.push_back({name, path, *mapping, Values(workloads, env),
+                        Values(loom_kernel_launch_arguments(op), env),
+                        dynamic});
   }
   struct Pending {
     std::string name, path;
