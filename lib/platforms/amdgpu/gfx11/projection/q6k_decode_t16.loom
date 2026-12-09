@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 
-target.decl @llm.platform.projection.split_q8.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl @llm.experts.q6_codes(%weight: buffer, %origin: offset, %group: index) -> (vector<32xi8>, f32, f32)
 
@@ -40,7 +40,7 @@ func.def inline @llm.platform.projection.q6_decode_store(%output: buffer, %token
   func.return
 }
 
-kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.q6k_k9728_t16(%columns: index, %tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.projection.q6k_k9728_t16(%columns: index, %tokens: index) {
   %one = index.constant 1 : index
   %threads = index.constant 320 : index
   %rows_per_group = index.constant 32 : index

@@ -18,10 +18,29 @@ filegroup(
 )
 
 filegroup(
-    name = "decode_sources",
+    name = "compressed_decode_sources",
     srcs = [
         "compressed_decode.loom",
         "//lib/platforms/amdgpu/gfx11/vector:sources",
+    ],
+)
+
+[loom_merge(
+    name = "inkling2_implementation" + ("_text" if form == "text" else ""),
+    srcs = [
+        "compressed_mma.loom",
+        ":compressed_decode_sources",
+    ],
+    output_format = form,
+) for form in [
+    "bc",
+    "text",
+]]
+
+filegroup(
+    name = "decode_sources",
+    srcs = [
+        ":compressed_decode_sources",
         "//lib/kernels/experts:compressed_f32.loom",
         "//lib/kernels/experts:nvfp4.loom",
         "//lib/kernels/experts:situ.loom",
@@ -68,4 +87,12 @@ exports_files(["indexed_r8.loom"])
 loom_merge(
     name = "indexed_r8_implementation",
     srcs = ["indexed_r8.loom"],
+)
+
+filegroup(
+    name = "grouped_generic_sources",
+    srcs = [
+        "grouped_generic.loom",
+        ":grouped_half_sources",
+    ],
 )

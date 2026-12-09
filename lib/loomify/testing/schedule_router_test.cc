@@ -267,5 +267,32 @@ TEST(ScheduleRouter, DistinguishesLayerTuplesAndKeepsUnknownProducts) {
                                        resources::kGfx11AttentionH512Schedule,
                                        resources::kGfx11AttentionH128Gqa2}));
 }
+TEST(ScheduleRouterTest, SelectsProductsForTheirConsumerArchitectures) {
+  const std::vector<const char *> stock = {resources::kGfx11AttentionDecode,
+                                           resources::kGfx11AttentionPaged16,
+                                           resources::kGfx11Inkling2};
+  model::ModelDescriptor model;
+  for (bool selective : {false, true}) {
+    for (const char *family : {"gemma3", "gemma4", "flint", "spark2_5"}) {
+      model.family = family;
+      EXPECT_EQ(
+          PlanSchedules(model, {"amdgpu:gfx1151", 512}, 4096, stock, selective)
+              .products,
+          (std::vector<const char *>{resources::kGfx11AttentionDecode,
+                                     resources::kGfx11AttentionPaged16}));
+    }
+    model.family = "inkling2_loop";
+    EXPECT_EQ(PlanSchedules(model, {"amdgpu:gfx11-generic", 512}, 4096, stock,
+                            selective)
+                  .products,
+              (std::vector<const char *>{resources::kGfx11AttentionDecode,
+                                         resources::kGfx11Inkling2}));
+    model.family = "llama";
+    EXPECT_EQ(
+        PlanSchedules(model, {"amdgpu:gfx1151", 512}, 4096, stock, selective)
+            .products,
+        (std::vector<const char *>{resources::kGfx11AttentionDecode}));
+  }
+}
 } // namespace
 } // namespace hrx::loomify_gguf

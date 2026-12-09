@@ -1,0 +1,325 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+target.decl @llm.platform.target.wave32
+
+config.decl @ggml.quantize_q8_1_x4.group_capacity : index
+
+func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index)
+
+template.decl @llm.projection.packed_capacity(%groups: index, %capacity: index)
+
+template.decl @llm.platform.projection.split_q8_contract(%valid: index, %bytes: index, %expected: index)
+
+func.decl pure @llm.platform.projection.split_q8_geometry(%tag: index) -> (index, index)
+
+func.decl pure @llm.platform.projection.split_q8_eligible(%rows: index, %k: index, %n: index, %tag: index) -> (i1)
+
+func.decl @llm.platform.projection.split_q8_group_dot(%tag: index, %weight: buffer, %origin: offset, %group: index, %x: vector<32xi8>, %d: f32, %sum: f32) -> (f32)
+
+func.decl @llm.quantization.split_q8.pack_group(%rows: index, %width: index, %row: index, %group: index, %active: i1, %input: buffer, %packed: buffer)
+
+func.decl @llm.active_row(%row: index, %begin: index, %fixed_count: i32, %origin: offset, %count: buffer) -> (i1)
+
+func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+func.decl @llm.geglu_tanh_f32.value(%gate: f32, %up: f32) -> (f32)
+
+func.def public pure inline @llm.platform.projection.split_q8_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1) {
+  %one = index.constant 1 : index
+  %limit = index.constant 16 : index
+  %nonempty = index.cmp uge, %C, %one : index
+  %bounded = index.cmp ule, %C, %limit : index
+  %gate = func.call pure @llm.platform.projection.split_q8_eligible(%one, %K, %N, %gt) : (index, index, index, index) -> (i1)
+  %up = func.call pure @llm.platform.projection.split_q8_eligible(%one, %K, %N, %ut) : (index, index, index, index) -> (i1)
+  %rows = scalar.andi %nonempty, %bounded : i1
+  %weights = scalar.andi %gate, %up : i1
+  %eligible = scalar.andi %rows, %weights : i1
+  func.return %eligible : i1
+}
+
+// The count policies match the canonical raw prefix, compatible FFN prefix,
+// and strict decoder prefix. Packing and projection use the same predicate.
+func.def public inline @llm.platform.projection.split_q8_pair_active(%row: index, %C: index, %policy: index, %count: buffer) -> (i1) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %raw = index.cmp eq, %policy, %zero : index
+  %active = scf.if %raw -> (i1) {
+    %control = buffer.view %count[%origin] : buffer -> view<3xi32>
+    %count32 = view.load %control[%zero] : view<3xi32> -> i32
+    %n = index.cast %count32 : i32 to index
+    %inside = index.cmp ult, %row, %n : index
+    scf.yield %inside : i1
+  } else {
+    %compatible = index.cmp eq, %policy, %one : index
+    %prefix = scf.if %compatible -> (i1) {
+      %dynamic = scalar.constant -1 : i32
+      %inside = func.call @llm.active_row(%row, %zero, %dynamic, %origin, %count) : (index, index, i32, offset, buffer) -> (i1)
+      scf.yield %inside : i1
+    } else {
+      %inside = func.call @llm.decoder.active_row(%row, %C, %count) : (index, index, buffer) -> (i1)
+      scf.yield %inside : i1
+    }
+    scf.yield %prefix : i1
+  }
+  func.return %active : i1
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.platform.projection.pack_split_q8_pair(%C: index, %K: index, %policy: index) {
+  %one = index.constant 1 : index
+  %lanes = index.constant 64 : index
+  %size = index.constant 2048 : index
+  %bias = index.constant 2047 : index
+  %padded = index.add %K, %bias : index
+  %blocks = index.div %padded, %size : index
+  kernel.launch.config workgroups(%blocks, %C, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%C0: index, %K0: index, %policy: index, %count: buffer, %input: buffer, %packed: buffer) {
+  %C = index.assume %C0 [range(%C0, 1, 16)] : index
+  %K = index.assume %K0 [range(%K0, 256, 32768), multiple_of(%K0, 32)] : index
+  %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %groups = index.div %K, %c32 : index
+  %block = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %row_id = kernel.workgroup.id<y> : index
+  %row = index.assume %row_id [lt(%row_id, %C)] : index
+  %base = index.mul %block, %c64 : index
+  %group_id = index.add %base, %lane : index
+  %valid = index.cmp ult, %group_id, %groups : index
+  scf.if %valid {
+    %group = index.assume %group_id [lt(%group_id, %groups)] : index
+    %active = func.call @llm.platform.projection.split_q8_pair_active(%row, %C, %policy, %count) : (index, index, index, buffer) -> (i1)
+    func.call @llm.quantization.split_q8.pack_group(%C, %K, %row, %group, %active, %input, %packed) : (index, index, index, index, i1, buffer, buffer)
+  }
+  kernel.return
+}
+
+// The R1 donor schedule assigns one token and output column to each
+// 64-thread workgroup. Both projections consume the same activation group.
+kernel.def target(@llm.platform.target.wave32) @llm.platform.projection.split_q8_gate_up(%C: index, %K: index, %N: index, %gt: index, %ut: index, %policy: index, %geglu: i1, %clear: i1) {
+  %one = index.constant 1 : index
+  %workers = index.constant 64 : index
+  kernel.launch.config workgroups(%C, %N, %one) workgroup_size(%workers, %one, %one) : index
+} launch(%C0: index, %K0: index, %N0: index, %gt: index, %ut: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %packed: buffer, %gate: buffer, %up: buffer, %output: buffer) {
+  %C = index.assume %C0 [range(%C0, 1, 16)] : index
+  %K = index.assume %K0 [range(%K0, 256, 32768), multiple_of(%K0, 32)] : index
+  %N = index.assume %N0 [range(%N0, 1, 262144)] : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %origin = index.constant 0 : offset
+  %f0 = scalar.constant 0.0 : f32
+  %token_id = kernel.workgroup.id<x> : index
+  %column_id = kernel.workgroup.id<y> : index
+  %row = index.assume %token_id [lt(%token_id, %C)] : index
+  %column = index.assume %column_id [lt(%column_id, %N)] : index
+  %thread = kernel.workitem.id<x> : index
+  %writer = index.cmp eq, %thread, %zero : index
+  %result = buffer.view %output[%origin] : buffer -> view<[%C]x[%N]xf32>
+  %active = func.call @llm.platform.projection.split_q8_pair_active(%row, %C, %policy, %count) : (index, index, index, buffer) -> (i1)
+  scf.if %active {
+    %groups = index.div %K, %c32 : index
+    %gate_block, %gate_size = func.call pure @llm.platform.projection.split_q8_geometry(%gt) : (index) -> (index, index)
+    %up_block, %up_size = func.call pure @llm.platform.projection.split_q8_geometry(%ut) : (index) -> (index, index)
+    %gate_blocks = index.div %K, %gate_block : index
+    %up_blocks = index.div %K, %up_block : index
+    %gate_stride = index.mul %gate_blocks, %gate_size : index
+    %up_stride = index.mul %up_blocks, %up_size : index
+    %gate_bytes = index.cast %gate_stride : index to offset
+    %up_bytes = index.cast %up_stride : index to offset
+    %go = index.scale %column, %gate_bytes : index, offset -> offset
+    %uo = index.scale %column, %up_bytes : index, offset -> offset
+    %row_bytes = index.cast %K : index to offset
+    %mo = index.scale %C, %row_bytes : index, offset -> offset
+    %codes = buffer.view %packed[%origin] : buffer -> view<[%C]x[%groups]x8xi32>
+    %meta = buffer.view %packed[%mo] : buffer -> view<[%C]x[%groups]x2xf32>
+    %gate_sum, %up_sum = scf.for %group_id = [%thread to %groups step %c64](%gv = %f0 : f32, %uv = %f0 : f32) -> (f32, f32) {
+      %group = index.assume %group_id [lt(%group_id, %groups)] : index
+      %words = vector.load %codes[%row, %group, %zero] : view<[%C]x[%groups]x8xi32> -> vector<8xi32>
+      %x = vector.bitcast %words : vector<8xi32> to vector<32xi8>
+      %d = view.load %meta[%row, %group, %zero] : view<[%C]x[%groups]x2xf32> -> f32
+      %sum = view.load %meta[%row, %group, %one] : view<[%C]x[%groups]x2xf32> -> f32
+      %g = func.call @llm.platform.projection.split_q8_group_dot(%gt, %gate, %go, %group, %x, %d, %sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+      %u = func.call @llm.platform.projection.split_q8_group_dot(%ut, %up, %uo, %group, %x, %d, %sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+      %g_next = scalar.addf %gv, %g : f32
+      %u_next = scalar.addf %uv, %u : f32
+      scf.yield %g_next, %u_next : f32, f32
+    }
+    %g_wave = kernel.subgroup.reduce<addf> %gate_sum : f32
+    %u_wave = kernel.subgroup.reduce<addf> %up_sum : f32
+    %lane = kernel.subgroup.lane.id : index
+    %first = index.cmp eq, %lane, %zero : index
+    %wave_id = kernel.subgroup.id : index
+    %wave = index.assume %wave_id [range(%wave_id, 0, 1)] : index
+    %lds_size = index.constant 16 : offset
+    %lds = buffer.alloca<workgroup> align(16) %lds_size : buffer
+    %partial = buffer.view %lds[%origin] : buffer -> view<2x2xf32>
+    scf.if %first {
+      view.store %g_wave, %partial[%wave, %zero] : f32, view<2x2xf32>
+      view.store %u_wave, %partial[%wave, %one] : f32, view<2x2xf32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.if %writer {
+      %g0 = view.load %partial[%zero, %zero] : view<2x2xf32> -> f32
+      %g1 = view.load %partial[%one, %zero] : view<2x2xf32> -> f32
+      %u0 = view.load %partial[%zero, %one] : view<2x2xf32> -> f32
+      %u1 = view.load %partial[%one, %one] : view<2x2xf32> -> f32
+      %g = scalar.addf %g0, %g1 : f32
+      %u = scalar.addf %u0, %u1 : f32
+      %value = scf.if %geglu -> (f32) {
+        %v = func.call @llm.geglu_tanh_f32.value(%g, %u) : (f32, f32) -> (f32)
+        scf.yield %v : f32
+      } else {
+        %nonlinear = scalar.siluf<afn> %g : f32
+        %v = scalar.mulf<nnan|ninf|nsz> %nonlinear, %u : f32
+        scf.yield %v : f32
+      }
+      view.store %value, %result[%row, %column] : f32, view<[%C]x[%N]xf32>
+    }
+  } else {
+    %zero_row = scalar.andi %clear, %writer : i1
+    scf.if %zero_row {
+      view.store %f0, %result[%row, %column] : f32, view<[%C]x[%N]xf32>
+    }
+  }
+  kernel.return
+}
+
+template.decl @llm.platform.projection.split_q8_pair_limits(%tag: index) -> (index, index)
+
+config.decl @ggml.linear_q4_0_q8_1_x4.token_capacity : index
+
+config.decl @ggml.linear_q4_0_q8_1_x4.output_capacity : index
+
+template.def<@llm.platform.projection.split_q8_pair_limits> @llm_platform_projection_split_q8_pair_limits_2(%tag: index) -> (index, index) where [eq(%tag, 2)] {
+  %rows = config.get @ggml.linear_q4_0_q8_1_x4.token_capacity : index
+  %columns = config.get @ggml.linear_q4_0_q8_1_x4.output_capacity : index
+  template.return %rows, %columns : index, index
+}
+
+config.decl @ggml.linear_q5_0_q8_1_x4.token_capacity : index
+
+config.decl @ggml.linear_q5_0_q8_1_x4.output_capacity : index
+
+template.def<@llm.platform.projection.split_q8_pair_limits> @llm_platform_projection_split_q8_pair_limits_6(%tag: index) -> (index, index) where [eq(%tag, 6)] {
+  %rows = config.get @ggml.linear_q5_0_q8_1_x4.token_capacity : index
+  %columns = config.get @ggml.linear_q5_0_q8_1_x4.output_capacity : index
+  template.return %rows, %columns : index, index
+}
+
+config.decl @ggml.linear_q8_0_q8_1_x4.token_capacity : index
+
+config.decl @ggml.linear_q8_0_q8_1_x4.output_capacity : index
+
+template.def<@llm.platform.projection.split_q8_pair_limits> @llm_platform_projection_split_q8_pair_limits_8(%tag: index) -> (index, index) where [eq(%tag, 8)] {
+  %rows = config.get @ggml.linear_q8_0_q8_1_x4.token_capacity : index
+  %columns = config.get @ggml.linear_q8_0_q8_1_x4.output_capacity : index
+  template.return %rows, %columns : index, index
+}
+
+config.decl @ggml.linear_q4k_q8_1_x4.token_capacity : index
+
+config.decl @ggml.linear_q4k_q8_1_x4.output_capacity : index
+
+template.def<@llm.platform.projection.split_q8_pair_limits> @llm_platform_projection_split_q8_pair_limits_12(%tag: index) -> (index, index) where [eq(%tag, 12)] {
+  %rows = config.get @ggml.linear_q4k_q8_1_x4.token_capacity : index
+  %columns = config.get @ggml.linear_q4k_q8_1_x4.output_capacity : index
+  template.return %rows, %columns : index, index
+}
+
+config.decl @ggml.linear_q5k_q8_1_x4.token_capacity : index
+
+config.decl @ggml.linear_q5k_q8_1_x4.output_capacity : index
+
+template.def<@llm.platform.projection.split_q8_pair_limits> @llm_platform_projection_split_q8_pair_limits_13(%tag: index) -> (index, index) where [eq(%tag, 13)] {
+  %rows = config.get @ggml.linear_q5k_q8_1_x4.token_capacity : index
+  %columns = config.get @ggml.linear_q5k_q8_1_x4.output_capacity : index
+  template.return %rows, %columns : index, index
+}
+
+config.decl @ggml.linear_q6k_q8_1_x4.token_capacity : index
+
+config.decl @ggml.linear_q6k_q8_1_x4.output_capacity : index
+
+template.def<@llm.platform.projection.split_q8_pair_limits> @llm_platform_projection_split_q8_pair_limits_14(%tag: index) -> (index, index) where [eq(%tag, 14)] {
+  %rows = config.get @ggml.linear_q6k_q8_1_x4.token_capacity : index
+  %columns = config.get @ggml.linear_q6k_q8_1_x4.output_capacity : index
+  template.return %rows, %columns : index, index
+}
+
+config.decl @ggml.linear_iq4_nl_q8_1_x4.token_capacity : index
+
+config.decl @ggml.linear_iq4_nl_q8_1_x4.output_capacity : index
+
+template.def<@llm.platform.projection.split_q8_pair_limits> @llm_platform_projection_split_q8_pair_limits_20(%tag: index) -> (index, index) where [eq(%tag, 20)] {
+  %rows = config.get @ggml.linear_iq4_nl_q8_1_x4.token_capacity : index
+  %columns = config.get @ggml.linear_iq4_nl_q8_1_x4.output_capacity : index
+  template.return %rows, %columns : index, index
+}
+
+config.decl @ggml.linear_iq4_xs_q8_1_x4.token_capacity : index
+
+config.decl @ggml.linear_iq4_xs_q8_1_x4.output_capacity : index
+
+template.def<@llm.platform.projection.split_q8_pair_limits> @llm_platform_projection_split_q8_pair_limits_23(%tag: index) -> (index, index) where [eq(%tag, 23)] {
+  %rows = config.get @ggml.linear_iq4_xs_q8_1_x4.token_capacity : index
+  %columns = config.get @ggml.linear_iq4_xs_q8_1_x4.output_capacity : index
+  template.return %rows, %columns : index, index
+}
+
+template.def<@llm.platform.projection.split_q8_pair_limits> @llm_platform_projection_split_q8_pair_limits_39(%tag: index) -> (index, index) where [eq(%tag, 39)] {
+  %rows = index.constant 16 : index
+  %columns = index.constant 262144 : index
+  template.return %rows, %columns : index, index
+}
+
+template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: index, %row_limit: index, %width: index, %width_limit: index)
+
+// Exact Qwen3 P4 generation opts into the gfx1151 schedule.
+config.def @llm.platform.projection.split_q8_t4 = 0 : %target: index where [range(%target, 0, 1)]
+
+config.def @llm.platform.projection.split_q8_t8 = 0 : %target: index where [range(%target, 0, 1)]
+
+template.decl @llm.platform.projection.split_q8_pair_launch(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %packed: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
+template.def<@llm.platform.projection.split_q8_pair_launch> @llm_platform_projection_split_q8_pair_launch(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %packed: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer) {
+  kernel.launch @llm.platform.projection.split_q8_gate_up[%C, %K, %N, %gt, %ut, %policy, %geglu, %clear](%C, %K, %N, %gt, %ut, %policy, %geglu, %clear, %count, %packed, %gate, %up, %output) : [index, index, index, index, index, index, i1, i1](index, index, index, index, index, index, i1, i1, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+  template.return
+}
+
+template.decl @llm.platform.projection.split_q8_gate_up_activation(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
+template.def<@llm.platform.projection.split_q8_gate_up_activation> @llm_platform_projection_split_q8_gate_up_activation(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer) where [range(%C, 1, 16), range(%K, 256, 32768), multiple_of(%K, 32), range(%N, 1, 262144), range(%policy, 0, 2)] {
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %shape = func.call pure @llm.platform.projection.split_q8_pair_eligible(%C, %K, %N, %gt, %ut) : (index, index, index, index, index) -> (i1)
+  %valid = scf.select %shape, %one, %zero : index
+  template.apply<@llm.platform.projection.split_q8_contract>(%valid, %GB, %GB) : (index, index, index)
+  %gate_block, %gate_size = func.call pure @llm.platform.projection.split_q8_geometry(%gt) : (index) -> (index, index)
+  %up_block, %up_size = func.call pure @llm.platform.projection.split_q8_geometry(%ut) : (index) -> (index, index)
+  %gate_blocks = index.div %K, %gate_block : index
+  %up_blocks = index.div %K, %up_block : index
+  %gate_row = index.mul %gate_blocks, %gate_size : index
+  %up_row = index.mul %up_blocks, %up_size : index
+  %gate_expected = index.mul %N, %gate_row : index
+  %up_expected = index.mul %N, %up_row : index
+  %gate_rows, %gate_columns = template.apply<@llm.platform.projection.split_q8_pair_limits>(%gt) : (index) -> (index, index)
+  %up_rows, %up_columns = template.apply<@llm.platform.projection.split_q8_pair_limits>(%ut) : (index) -> (index, index)
+  template.apply<@llm.projection.contract>(%GB, %gate_expected, %C, %gate_rows, %N, %gate_columns) : (index, index, index, index, index, index)
+  template.apply<@llm.projection.contract>(%UB, %up_expected, %C, %up_rows, %N, %up_columns) : (index, index, index, index, index, index)
+  %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%K) : (index) -> (index)
+  %legacy_groups = index.mul %C, %per_row : index
+  %legacy_capacity = config.get @ggml.quantize_q8_1_x4.group_capacity : index
+  template.apply<@llm.projection.packed_capacity>(%legacy_groups, %legacy_capacity) : (index, index)
+  %group_size = index.constant 32 : index
+  %packet = index.constant 40 : offset
+  %row_groups = index.div %K, %group_size : index
+  %groups = index.mul %C, %row_groups : index
+  %bytes = index.scale %groups, %packet : index, offset -> offset
+  %packed = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @llm.platform.projection.pack_split_q8_pair[%C, %K, %policy](%C, %K, %policy, %count, %input, %packed) : [index, index, index](index, index, index, buffer, buffer, buffer)
+  template.apply<@llm.platform.projection.split_q8_pair_launch>(%C, %K, %N, %gt, %ut, %GB, %UB, %policy, %geglu, %clear, %count, %packed, %gate, %up, %output) : (index, index, index, index, index, index, index, index, i1, i1, buffer, buffer, view<[%GB]xi8>, view<[%UB]xi8>, buffer)
+  template.return
+}

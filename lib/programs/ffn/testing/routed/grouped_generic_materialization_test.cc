@@ -224,8 +224,10 @@ command.def public @probe() launch() {
       std::string error;
       const bool ok = hrx::loomify_gguf::LinkConfiguredProducts(
           context.get(), workspace.get(), text,
-          {Runfile(std::string("lib/programs/ffn/grouped_generic_experts") +
-                   (bc ? ".loombc" : "_text.loom")),
+          {Runfile(
+               std::string(
+                   "lib/programs/ffn/testing/routed/grouped_generic_experts") +
+               (bc ? ".loombc" : "_text.loom")),
            Runfile("lib/platforms/amdgpu/gfx11/targets.loom")},
           {"probe"}, true, &module, &error);
       Owner<loomc_module_t, loomc_module_release> owner(module,

@@ -31,6 +31,11 @@ struct SchedulePlan {
   std::map<std::string, std::vector<uint32_t>> route_layers;
 };
 
+// Some platform products supply operations used by particular model families.
+std::vector<const char *>
+SelectArchitectureProducts(std::string_view family,
+                           const std::vector<const char *> &stock_products);
+
 SchedulePlan PlanSchedules(const model::ModelDescriptor &model,
                            ScheduleFacts facts, uint64_t context_capacity,
                            const std::vector<const char *> &stock_products,

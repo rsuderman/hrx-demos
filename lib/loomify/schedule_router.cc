@@ -197,13 +197,30 @@ std::vector<const char *> SelectEarlyScheduleBindings(ScheduleFacts facts) {
   return bindings;
 }
 
+std::vector<const char *>
+SelectArchitectureProducts(std::string_view family,
+                           const std::vector<const char *> &stock_products) {
+  std::vector<const char *> products;
+  products.reserve(stock_products.size());
+  for (const char *product : stock_products) {
+    const std::string_view path = product ? product : "";
+    if (path == resources::kGfx11AttentionPaged16 && family != "gemma3" &&
+        family != "gemma4" && family != "flint" && family != "spark2_5")
+      continue;
+    if (path == resources::kGfx11Inkling2 && family != "inkling2_loop")
+      continue;
+    products.push_back(product);
+  }
+  return products;
+}
+
 SchedulePlan PlanSchedules(const model::ModelDescriptor &model,
                            ScheduleFacts facts, uint64_t context_capacity,
                            const std::vector<const char *> &stock_products,
                            bool selective_platform_products,
                            const std::vector<uint64_t> &prefill_buckets) {
   SchedulePlan plan{
-      .products = stock_products,
+      .products = SelectArchitectureProducts(model.family, stock_products),
       .early_bindings = SelectEarlyScheduleBindings(facts),
       .route_layers = {},
   };

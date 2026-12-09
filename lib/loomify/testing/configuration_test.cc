@@ -49,10 +49,13 @@ TEST(ConfigurationFactsTest, PlatformProductsHaveOneOrderedOwner) {
   const auto *p = SelectPlatform("amdgpu:gfx11-generic");
   ASSERT_NE(p, nullptr);
   const std::vector<const char *> expected = {
-      resources::kGfx11AttentionDecode, resources::kGfx11ScaledF16Projection,
+      resources::kGfx11AttentionDecode,
+      resources::kGfx11ScaledF16Projection,
       resources::kGfx11AttentionH256Schedule,
       resources::kGfx11AttentionH512Schedule,
-      resources::kGfx11AttentionH128Gqa2};
+      resources::kGfx11AttentionH128Gqa2,
+      resources::kGfx11AttentionPaged16,
+      resources::kGfx11Inkling2};
   ASSERT_EQ(p->products.size(), expected.size());
   for (size_t i = 0; i < expected.size(); ++i)
     EXPECT_STREQ(p->products[i], expected[i]);

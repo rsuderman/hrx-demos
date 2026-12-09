@@ -272,6 +272,7 @@ _SHARED_PROFILES = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/programs/decoder:padded_attention_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_paged16.loom",
         "//lib/kernels/attention:decode_state.loom",
         "//lib/programs/decoder:scaled_attention_sources",
     ],

@@ -272,7 +272,8 @@ _GENERIC_GENERATORS = [
     testonly = True,
     srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-        "//lib/programs/ffn:grouped_generic_experts_sources",
+        "//lib/programs/ffn:grouped_generic_program_sources",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
         "//lib/programs/ffn:direct_routed_sources",
     ],
     output_format = form,

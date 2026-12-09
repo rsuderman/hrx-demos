@@ -251,6 +251,7 @@ TEST(Lfm2Configuration, RejectsConstructedDescriptorErrorsTransactionally) {
 #ifdef LOOMIFY_LFM2_REAL_ASSETS
 #include "lib/loomify/gguf_model_builder.h"
 #include "lib/loomify/platforms.h"
+#include "lib/loomify/schedule_router.h"
 #include "loomc/source.h"
 #include "loomc/target/amdgpu.h"
 #include <cstdlib>
@@ -278,8 +279,10 @@ TEST(Lfm2Actual, BothCheckpointsNumericalOnlySourceAndBytecode) {
   ASSERT_NE(platform, nullptr);
   std::vector<const char *> numerical_sources{
       "lib/architectures/lfm2/implementation.loombc", platform->targets};
-  numerical_sources.insert(numerical_sources.end(), platform->products.begin(),
-                           platform->products.end());
+  const auto platform_products =
+      SelectArchitectureProducts("lfm2", platform->products);
+  numerical_sources.insert(numerical_sources.end(), platform_products.begin(),
+                           platform_products.end());
   for (const auto *relative : numerical_sources) {
     const auto destination = products / relative;
     std::filesystem::create_directories(destination.parent_path());

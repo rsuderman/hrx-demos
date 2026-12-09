@@ -32,6 +32,7 @@ exports_files([
     testonly = True,
     srcs = [
         "//lib/programs/decoder:padded_attention_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_paged16.loom",
         "//lib/kernels/attention:decode_state.loom",
         "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
@@ -73,6 +74,7 @@ loom_checks(
     testonly = True,
     srcs = [
         "//lib/programs/decoder:padded_attention_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_paged16.loom",
         "//lib/kernels/attention:decode_state.loom",
         "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/platforms/amdgpu/gfx11:targets.loom",

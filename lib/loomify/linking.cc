@@ -232,15 +232,19 @@ bool LinkNumericalProducts(
   append(architecture.implementation);
   append(platform.targets);
   std::vector<std::string_view> visited;
-  const auto &products = schedule ? schedule->products : platform.products;
-  for (const auto *product : products) {
+  const auto &available = schedule ? schedule->products : platform.products;
+  for (const auto *product : available) {
     if (!product || !*product)
       return fail("empty platform product");
     if (std::find(visited.begin(), visited.end(), product) != visited.end())
       return fail("duplicate platform product");
     visited.push_back(product);
-    append(product);
   }
+  const auto products =
+      schedule ? available
+               : SelectArchitectureProducts(architecture.family, available);
+  for (const auto *product : products)
+    append(product);
   // Native LINK owns actual symbols/types/predicates. Selection metadata is not
   // a verifier for arbitrary provider IR; loading every selected input is
   // required.

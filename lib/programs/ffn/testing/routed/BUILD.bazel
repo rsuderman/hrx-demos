@@ -96,7 +96,7 @@ filegroup(
         "//lib/kernels/decoder:implementation_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/ffn:rms_routed_sources",
-        "//lib/programs/ffn:grouped_generic_physical_sources",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
     ],
     output_format = form,
 ) for form in [
@@ -214,7 +214,7 @@ loom_provider_checks(
     provider_name = "provider",
     provider_srcs = [
         ":observed_stages",
-        "//lib/programs/ffn:grouped_generic_physical_sources",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
         "activation.loom",
         "formats.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
@@ -249,7 +249,7 @@ loom_provider_checks(
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/experts:indexed_r8.loom",
         "//lib/programs/ffn:direct_routed_sources",
-        "//lib/programs/ffn:grouped_generic_physical_sources",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
     ],
 )
 
@@ -261,8 +261,8 @@ cc_test(
     copts = ["-std=c++17"],
     data = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-        "//lib/programs/ffn:direct_routed",
-        "//lib/programs/ffn:direct_routed_text",
+        ":direct_routed",
+        ":direct_routed_text",
     ],
     linkstatic = True,
     shard_count = 6,
@@ -743,8 +743,8 @@ cc_test(
     copts = ["-std=c++17"],
     data = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-        "//lib/programs/ffn:grouped_generic_experts",
-        "//lib/programs/ffn:grouped_generic_experts_text",
+        ":grouped_generic_experts",
+        ":grouped_generic_experts_text",
     ],
     linkstatic = True,
     deps = [
@@ -1072,3 +1072,29 @@ _BENCHMARK_CHECKS = [
     provider_name = provider,
     tags = ["manual"],
 ) for name, fixture, provider in _BENCHMARK_CHECKS]
+
+[loom_merge(
+    name = "direct_routed" + ("_text" if format == "text" else ""),
+    testonly = True,
+    srcs = [
+        "//lib/programs/ffn:direct_routed_sources",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
+    ],
+    output_format = format,
+) for format in [
+    "bc",
+    "text",
+]]
+
+[loom_merge(
+    name = "grouped_generic_experts" + ("_text" if form == "text" else ""),
+    testonly = True,
+    srcs = [
+        "//lib/programs/ffn:grouped_generic_program_sources",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
+    ],
+    output_format = form,
+) for form in [
+    "bc",
+    "text",
+]]

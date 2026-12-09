@@ -18,8 +18,8 @@ loom_provider_checks(
     provider_srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_pair.loom",
-        "//lib/platforms/amdgpu/gfx11/projection:packed_q8_small_rows.loom",
-        "//lib/platforms/amdgpu/gfx11/projection:q4k_q8_common.loom",
+        "//lib/kernels/projection:packed_q8_small_rows.loom",
+        "//lib/kernels/projection:q4k_q8_common.loom",
         "//lib/kernels/projection:q4k.loom",
         "//lib/kernels/projection:qk_common.loom",
         "//lib/kernels/projection:qk_mmvq_compat.loom",

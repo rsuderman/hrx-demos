@@ -63,7 +63,7 @@ package(default_visibility = ["//visibility:public"])
     srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/ffn:direct_routed_sources",
-        "//lib/programs/ffn:grouped_generic_physical_sources",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
         "//lib/programs/ffn:mxfp4_biased_experts_sources",
         "//lib/kernels/experts:gemma4_routed.loom",
         "//lib/kernels/projection:block32_raw.loom",
@@ -834,7 +834,8 @@ genrule(
     testonly = True,
     srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-        "//lib/programs/ffn:grouped_generic_experts_sources",
+        "//lib/programs/ffn:grouped_generic_program_sources",
+        "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
     ],
     output_format = format,
 ) for format in [

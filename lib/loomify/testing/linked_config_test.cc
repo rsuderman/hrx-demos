@@ -3,6 +3,7 @@
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/architectures.h"
 #include "lib/loomify/platforms.h"
+#include "lib/loomify/schedule_router.h"
 #include "tools/model/testing/inkling2_fixture.h"
 #include "tools/model/testing/smollm3_fixture.h"
 #include "lib/loomify/linking.h"
@@ -1156,7 +1157,8 @@ TEST_P(LinkedConfigTest, MellumPrefillPreservesActualWindowMapAndLatePool) {
   std::vector<std::string> products{
       Fragment("lib/architectures/mellum", "implementation"),
       Product(platform->targets)};
-  for (const auto *provider : platform->products)
+  for (const auto *provider :
+       SelectArchitectureProducts("mellum", platform->products))
     products.push_back(Product(provider));
   loomc_module_t *raw = nullptr;
   ASSERT_TRUE(LinkConfiguredProducts(
@@ -1312,7 +1314,8 @@ TEST_P(LinkedConfigTest, GatedPrefillSupportsLfm3LatePoolGlobalAndLocalPolicy) {
   std::vector<std::string> products{
       Fragment("lib/architectures/lfm3", "implementation"),
       Product(platform->targets)};
-  for (const auto *provider : platform->products)
+  for (const auto *provider :
+       SelectArchitectureProducts("lfm3", platform->products))
     products.push_back(Product(provider));
   const std::string root = "generated.lfm3_epoch";
   loomc_module_t *raw = nullptr;
@@ -1845,7 +1848,8 @@ TEST_P(LinkedConfigTest, OrdinaryGroupedPrefillRetainsCheckedLatePoolRoutes) {
           Fragment(("lib/architectures/" + descriptor.family).c_str(),
                    "implementation"),
           Product(platform->targets)};
-      for (const auto *provider : platform->products)
+      for (const auto *provider :
+           SelectArchitectureProducts(descriptor.family, platform->products))
         products.push_back(Product(provider));
       loomc_module_t *raw = nullptr;
       ASSERT_TRUE(LinkConfiguredProducts(context.get(), workspace.get(),
@@ -1977,7 +1981,7 @@ TEST_P(LinkedConfigTest, ProductionPlatformProductsRejectEmptyAndDuplicates) {
   const auto *actual_platform = SelectPlatform("amdgpu:gfx11-generic");
   ASSERT_NE(arch, nullptr);
   ASSERT_NE(actual_platform, nullptr);
-  ASSERT_EQ(actual_platform->products.size(), 5u);
+  ASSERT_EQ(actual_platform->products.size(), 7u);
   auto expect_failure = [&](const PlatformFiles &platform,
                             const char *message) {
     loomc_module_t *out = nullptr;
@@ -2182,7 +2186,8 @@ TEST_P(LinkedConfigTest,
           Fragment(("lib/architectures/" + descriptor.family).c_str(),
                    "implementation"),
           Product(platform->targets)};
-      for (const auto *provider : platform->products)
+      for (const auto *provider :
+           SelectArchitectureProducts(descriptor.family, platform->products))
         products.push_back(Product(provider));
       loomc_module_t *raw = nullptr;
       ASSERT_TRUE(LinkConfiguredProducts(context.get(), workspace.get(),
@@ -2312,7 +2317,8 @@ TEST_P(LinkedConfigTest, LlamaAndGemmaBucketsReduceActualEmbeddingRows) {
           Fragment(("lib/architectures/" + descriptor.family).c_str(),
                    "implementation"),
           Product(platform->targets)};
-      for (const auto *provider : platform->products)
+      for (const auto *provider :
+           SelectArchitectureProducts(descriptor.family, platform->products))
         products.push_back(Product(provider));
       loomc_module_t *raw = nullptr;
       ASSERT_TRUE(LinkConfiguredProducts(context.get(), workspace.get(),
@@ -2398,7 +2404,8 @@ TEST_P(LinkedConfigTest, LlamaPrefillPreservesFreshPrecisionAndFallback) {
     std::vector<std::string> products{
         Fragment("lib/architectures/llama", "implementation"),
         Product(platform->targets)};
-    for (const auto *provider : platform->products)
+    for (const auto *provider :
+         SelectArchitectureProducts("llama", platform->products))
       products.push_back(Product(provider));
     auto module = Link(source.str(), products);
     ASSERT_NE(module, nullptr);
@@ -2469,7 +2476,8 @@ TEST_P(LinkedConfigTest, SharedSingletonSelectionPreservesLlamaPolicy) {
           Fragment(("lib/architectures/" + descriptor.family).c_str(),
                    "implementation"),
           Product(platform->targets)};
-      for (const auto *provider : platform->products)
+      for (const auto *provider :
+           SelectArchitectureProducts(descriptor.family, platform->products))
         products.push_back(Product(provider));
       loomc_module_t *raw = nullptr;
       ASSERT_TRUE(LinkConfiguredProducts(
@@ -2573,7 +2581,8 @@ TEST_P(LinkedConfigTest, NativeSingletonUsesStructuralCapacityAndPool) {
         Fragment(("lib/architectures/" + descriptor.family).c_str(),
                  "implementation"),
         Product(platform->targets)};
-    for (const auto *provider : platform->products)
+    for (const auto *provider :
+         SelectArchitectureProducts(descriptor.family, platform->products))
       products.push_back(Product(provider));
     loomc_module_t *raw = nullptr;
     ASSERT_TRUE(LinkConfiguredProducts(
@@ -2655,6 +2664,8 @@ TEST_P(LinkedConfigTest, InklingModelMaterializesNestedMmaProviders) {
     ASSERT_TRUE(LinkConfiguredProducts(
         context.get(), workspace.get(), facts.source,
         {Fragment("lib/architectures/inkling2_loop", "implementation"),
+         Fragment("lib/platforms/amdgpu/gfx11/experts",
+                  "inkling2_implementation"),
          Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
          Product(
              "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")},
@@ -2694,6 +2705,8 @@ TEST_P(LinkedConfigTest, InklingServingPoolRemainsLateForBothStageRoots) {
     ASSERT_TRUE(LinkConfiguredProducts(
         context.get(), workspace.get(), facts.source,
         {Fragment("lib/architectures/inkling2_loop", "implementation"),
+         Fragment("lib/platforms/amdgpu/gfx11/experts",
+                  "inkling2_implementation"),
          Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
          Product(
              "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")},
@@ -2734,6 +2747,8 @@ TEST_P(LinkedConfigTest, InklingDecodeRootMaterializesDirectExperts) {
     ASSERT_TRUE(LinkConfiguredProducts(
         context.get(), workspace.get(), facts.source,
         {Fragment("lib/architectures/inkling2_loop", "implementation"),
+         Fragment("lib/platforms/amdgpu/gfx11/experts",
+                  "inkling2_implementation"),
          Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
          Product(
              "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")},
@@ -2767,6 +2782,8 @@ TEST_P(LinkedConfigTest,
       ASSERT_TRUE(LinkConfiguredProducts(
           context.get(), workspace.get(), facts.source,
           {Fragment("lib/architectures/inkling2_loop", "implementation"),
+           Fragment("lib/platforms/amdgpu/gfx11/experts",
+                    "inkling2_implementation"),
            Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
            Product(
                "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")},
@@ -2802,6 +2819,8 @@ TEST_P(LinkedConfigTest, InklingRawEpsilonDoesNotChangeSelectedNormalization) {
     ASSERT_TRUE(LinkConfiguredProducts(
         context.get(), workspace.get(), facts.source,
         {Fragment("lib/architectures/inkling2_loop", "implementation"),
+         Fragment("lib/platforms/amdgpu/gfx11/experts",
+                  "inkling2_implementation"),
          Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
          Product(
              "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")},
@@ -3121,7 +3140,8 @@ TEST_P(LinkedConfigTest, LagunaPrefillPreservesActualWindowMapAndLatePool) {
   std::vector<std::string> products{
       Fragment("lib/architectures/laguna", "implementation"),
       Product(platform->targets)};
-  for (const auto *provider : platform->products)
+  for (const auto *provider :
+       SelectArchitectureProducts("laguna", platform->products))
     products.push_back(Product(provider));
   loomc_module_t *raw = nullptr;
   ASSERT_TRUE(LinkConfiguredProducts(
@@ -3515,7 +3535,8 @@ TEST_P(LinkedConfigTest, Qwen2VlG7PrefillUsesCanonicalTextProductsAndLatePool) {
   std::vector<std::string> products{
       Fragment("lib/architectures/qwen2vl", "implementation"),
       Product(platform->targets)};
-  for (const auto *provider : platform->products)
+  for (const auto *provider :
+       SelectArchitectureProducts("qwen2vl", platform->products))
     products.push_back(Product(provider));
   loomc_module_t *raw = nullptr;
   ASSERT_TRUE(LinkConfiguredProducts(
@@ -3686,6 +3707,8 @@ TEST_P(LinkedConfigTest, LearnedSinkPrefillKeepsTypedBindingAndFallback) {
     auto module = Link(
         source.str(),
         {Fragment("lib/architectures/flint", "implementation"),
+         Fragment("lib/platforms/amdgpu/gfx11",
+                  "attention_paged16_implementation"),
          Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
          Product(
              "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc"),
@@ -3872,7 +3895,8 @@ TEST_P(LinkedConfigTest, Phi3G3PrefillPreservesPartialFactorsAndLatePool) {
     std::vector<std::string> products{
         Fragment("lib/architectures/phi3", "implementation"),
         Product(platform->targets)};
-    for (const auto *provider : platform->products)
+    for (const auto *provider :
+         SelectArchitectureProducts("phi3", platform->products))
       products.push_back(Product(provider));
     loomc_module_t *raw = nullptr;
     ASSERT_TRUE(LinkConfiguredProducts(
@@ -3938,7 +3962,8 @@ TEST_P(LinkedConfigTest, Phi3NonG3PrefillKeepsNativeOwner) {
   std::vector<std::string> products{
       Fragment("lib/architectures/phi3", "implementation"),
       Product(platform->targets)};
-  for (const auto *provider : platform->products)
+  for (const auto *provider :
+       SelectArchitectureProducts("phi3", platform->products))
     products.push_back(Product(provider));
   loomc_module_t *raw = nullptr;
   ASSERT_TRUE(LinkConfiguredProducts(

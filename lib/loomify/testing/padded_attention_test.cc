@@ -660,6 +660,9 @@ TEST(H512Native, TypedProductionAdmission) {
           {Runfile(bc ? "lib/programs/decoder/padded_attention.loombc"
                       : "lib/programs/decoder/padded_attention_text.loom"),
            Runfile(
+               bc ? "lib/platforms/amdgpu/gfx11/attention_paged16_implementation.loombc"
+                  : "lib/platforms/amdgpu/gfx11/attention_paged16_implementation_text.loom"),
+           Runfile(
                "lib/platforms/amdgpu/gfx11/attention_h512_implementation.loombc"),
            Runfile("lib/platforms/amdgpu/gfx11/targets.loombc")},
           {"probe"}, true, &raw, &error);

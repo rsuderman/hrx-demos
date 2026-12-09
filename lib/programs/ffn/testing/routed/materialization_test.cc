@@ -469,7 +469,7 @@ TEST_P(RoutedMaterializationTest, MaterializesExpectedContract) {
   std::string error;
   loomc_module_t *raw_module = nullptr;
   const std::vector<std::string> products = {
-      Runfile(std::string("lib/programs/ffn/direct_routed") +
+      Runfile(std::string("lib/programs/ffn/testing/routed/direct_routed") +
               (bytecode ? ".loombc" : "_text.loom")),
       Runfile("lib/platforms/amdgpu/gfx11/targets.loom")};
   ASSERT_TRUE(linker->Prepare(products, &setup_error)) << setup_error;
@@ -481,7 +481,8 @@ TEST_P(RoutedMaterializationTest, MaterializesExpectedContract) {
                                                      loomc_module_release);
   if (!bytecode && succeeded) {
     auto products_bc = products;
-    products_bc.front() = Runfile("lib/programs/ffn/direct_routed.loombc");
+    products_bc.front() =
+        Runfile("lib/programs/ffn/testing/routed/direct_routed.loombc");
     hrx::loomify_gguf::testing::ExpectPreparedParity(
         *linker, source.str(), products_bc, {"probe.root"}, module.get());
   }

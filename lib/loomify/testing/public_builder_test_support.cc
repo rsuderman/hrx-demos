@@ -155,6 +155,9 @@ void RunRealModuleLifecycle(const char *asset_environment,
         "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc"}) {
     copy_product(product);
   }
+  if (architecture == "gemma3")
+    copy_product(
+        "lib/platforms/amdgpu/gfx11/attention_paged16_implementation.loombc");
   if (architecture == "qwen35")
     copy_product(
         "lib/platforms/amdgpu/gfx11/gdn_chunked_implementation.loombc");

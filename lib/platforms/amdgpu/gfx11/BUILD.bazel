@@ -96,3 +96,12 @@ loom_merge(
 )
 
 exports_files(["attention_flash_h64_h128.loom"])
+
+[loom_merge(
+    name = "attention_paged16_implementation" + ("_text" if form == "text" else ""),
+    srcs = ["attention_paged16.loom"],
+    output_format = form,
+) for form in [
+    "bc",
+    "text",
+]]
