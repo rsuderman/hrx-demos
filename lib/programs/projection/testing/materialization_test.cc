@@ -665,6 +665,49 @@ std::vector<Input> Inputs() {
       dense_case(16, 64, 1, true);
     }
   }
+  // Same-codec Q5_K and IQ4_XS gate/up pairs use the fused integer M256
+  // route with distinct operand buffers.
+  for (int tag : {13, 23}) {
+    Input v;
+    v.name = "gated_dense_integer_m256_codec" + std::to_string(tag);
+    v.tag = v.up_tag = tag;
+    v.width = 1024;
+    v.rows = v.capacity = 256;
+    v.columns = 1024;
+    v.bytes = v.up_bytes =
+        v.columns * (v.width / 256) * (tag == 13 ? 176 : 136);
+    v.matrix_route = v.gated_dense_route = v.distinct_gate_up = true;
+    v.dense_arithmetic = 1;
+    cases.push_back(v);
+    auto short_gate = v;
+    --short_gate.bytes;
+    short_gate.name += "_short_gate";
+    short_gate.expected = false;
+    cases.push_back(short_gate);
+    auto short_up = v;
+    --short_up.up_bytes;
+    short_up.name += "_short_up";
+    short_up.expected = false;
+    cases.push_back(short_up);
+    v.name += "_arithmetic_disabled";
+    v.dense_arithmetic = 0;
+    cases.push_back(v);
+  }
+  for (const auto &[tag, columns] :
+       std::vector<std::pair<int, int>>{{8, 1024}, {13, 512}}) {
+    Input v;
+    v.name = "gated_dense_integer_m256_control_codec" + std::to_string(tag) +
+             "_n" + std::to_string(columns);
+    v.tag = v.up_tag = tag;
+    v.width = 1024;
+    v.rows = v.capacity = 256;
+    v.columns = columns;
+    v.bytes = v.up_bytes =
+        v.columns * (v.width / (tag == 8 ? 32 : 256)) * (tag == 8 ? 34 : 176);
+    v.matrix_route = v.gated_dense_route = v.distinct_gate_up = true;
+    v.dense_arithmetic = 1;
+    cases.push_back(v);
+  }
   // IQ4_XS uses the same integer body with a separately qualified N1024
   // boundary; smaller output widths retain the scaled-F16 route.
   for (const auto &[suffix, rows, width, columns] :
@@ -1213,8 +1256,15 @@ TEST_P(ProjectionMaterializationTest,
         ++n;
       return n;
     };
-    const bool fused = input.rows > 16 && (input.gated_matrix_route ||
-                                           input.dense_arithmetic == 1);
+    const bool integer_m256 =
+        input.dense_arithmetic == 1 && input.rows >= 256 && input.rows <= 512 &&
+        input.rows % 256 == 0 && input.width >= 1024 &&
+        input.width % 256 == 0 && input.columns >= 1024 &&
+        input.columns % 128 == 0 && input.tag == input.up_tag &&
+        (input.tag == 13 || input.tag == 23);
+    const bool fused =
+        !integer_m256 && input.rows > 16 &&
+        (input.gated_matrix_route || input.dense_arithmetic == 1);
     EXPECT_EQ(count("kernel.launch @llm.platform.paired_projection["),
               fused ? 1u : 0u)
         << text;
@@ -1228,6 +1278,12 @@ TEST_P(ProjectionMaterializationTest,
                 0u)
           << text;
     }
+    EXPECT_EQ(count("kernel.launch @llm.platform.q5_integer_m256_swiglu["),
+              integer_m256 && input.tag == 13 ? 1u : 0u)
+        << text;
+    EXPECT_EQ(count("kernel.launch @llm.platform.iq4_xs_integer_m256_swiglu["),
+              integer_m256 && input.tag == 23 ? 1u : 0u)
+        << text;
   }
   if (succeeded && (input.name.find("q4_row_reuse_") == 0 ||
                     input.name.find("q6_row_reuse_") == 0 ||
