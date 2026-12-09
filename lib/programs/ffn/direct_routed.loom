@@ -17,6 +17,12 @@ kernel.decl @llm.routing.weighted_topk_residual(%tokens: index, %width: index, %
 
 kernel.decl @llm.routing.weighted_topk_seeded(%tokens: index, %width: index, %top: index) launch(%tokens_arg: index, %width_arg: index, %top_arg: index, %count: buffer, %ys: buffer, %wts: buffer, %y: buffer, %seed: buffer)
 
+config.def @llm.platform.routing.parallel_softmax_top8 = 0 : %enabled: index where [range(%enabled, 0, 1)]
+
+kernel.decl @llm.routing.softmax_top8_parallel() launch(%x: buffer, %w: buffer, %count: buffer, %logits: buffer, %arrivals: buffer, %ids: buffer, %weights: buffer)
+
+kernel.decl @llm.routing.initialize_parallel_arrivals() launch(%arrivals: buffer)
+
 kernel.decl @llm.routing.softmax_topk(%tokens: index, %experts: index, %width: index, %topk: index) launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer)
 
 kernel.decl @llm.experts.indexed_swiglu_w2_small(%gate_tag$81: index, %up_tag$82: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) launch(%gate_tag$90: index, %up_tag$91: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %gate: buffer, %up: buffer, %y: buffer)
@@ -255,7 +261,29 @@ template.def<@llm.ffn.direct_routed_body> @llm_ffn_direct_routed_body(%C: index,
   %id_bytes = index.scale %C, %id_stride : index, offset -> offset
   %ids = buffer.alloca<global> align(256) %id_bytes : buffer
   %weights = buffer.alloca<global> align(256) %id_bytes : buffer
-  kernel.launch @llm.routing.softmax_topk[%C, %X, %D, %T](%C, %X, %D, %T, %input, %router, %count, %ids, %weights) : [index, index, index, index](index, index, index, index, buffer, view<[%X]x[%D]xf32>, buffer, buffer, buffer)
+  %policy = config.get @llm.platform.routing.parallel_softmax_top8 : index
+  %one = index.constant 1 : index
+  %eight = index.constant 8 : index
+  %experts = index.constant 128 : index
+  %hidden = index.constant 2048 : index
+  %enabled = index.cmp eq, %policy, %one : index
+  %singleton = index.cmp eq, %C, %one : index
+  %qualified_experts = index.cmp eq, %X, %experts : index
+  %qualified_width = index.cmp eq, %D, %hidden : index
+  %top8 = index.cmp eq, %T, %eight : index
+  %geometry = scalar.andi %qualified_experts, %qualified_width : i1
+  %decode = scalar.andi %singleton, %top8 : i1
+  %supported = scalar.andi %enabled, %geometry : i1
+  %parallel = scalar.andi %supported, %decode : i1
+  scf.if %parallel {
+    %logit_bytes = index.scale %X, %id_word : index, offset -> offset
+    %logits = buffer.alloca<global> align(256) %logit_bytes : buffer
+    %arrivals = buffer.alloca<global> align(256) %id_word : buffer
+    kernel.launch @llm.routing.initialize_parallel_arrivals(%arrivals) : (buffer)
+    kernel.launch @llm.routing.softmax_top8_parallel(%input, %router, %count, %logits, %arrivals, %ids, %weights) : (buffer, view<[%X]x[%D]xf32>, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    kernel.launch @llm.routing.softmax_topk[%C, %X, %D, %T](%C, %X, %D, %T, %input, %router, %count, %ids, %weights) : [index, index, index, index](index, index, index, index, buffer, view<[%X]x[%D]xf32>, buffer, buffer, buffer)
+  }
   %seeded = scalar.constant false : i1
   template.apply<@llm.ffn.selected_experts_body>(%C, %D, %F, %X, %T, %gate_tag, %up_tag, %down_tag, %gate_bytes, %up_bytes, %down_bytes, %count, %input, %ids, %weights, %gate, %up, %down, %output, %seeded, %post_add, %output) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, view<[%down_bytes]xi8>, buffer, i1, i1, buffer)
   template.return

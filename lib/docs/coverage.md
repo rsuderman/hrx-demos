@@ -885,6 +885,9 @@ sum starts at zero and completes before the original residual-left F32 add.
 The routed result needs no separate global temporary or residual launch, and
 inactive/invalid-count residual rows stay untouched. Plain and residual-seeded
 expert entrypoints keep their existing arithmetic and inactive-zero behavior.
+The [parallel softmax router](../kernels/routing/softmax_top8.loom) selects eight
+experts for singleton decode with 128 experts on the tuned gfx11 provider.
+Other capacities and geometries retain the shared softmax route.
 The first
 profile is E2048/F768,128 experts/top8, with true rank3 expert tensor bindings;
 the ordinary dense FFN metadata does not determine expert width. The

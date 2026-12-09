@@ -13,6 +13,76 @@ func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %co
 
 target.decl @llm.platform.target.wave32
 
+template.decl @llm.routing.select_softmax_topk(%tokens: index, %token: index, %cE: index, %topk: index, %lg: buffer, %ids: buffer, %wts: buffer)
+
+template.def<@llm.routing.select_softmax_topk> device @llm_routing_select_softmax_topk(%tokens: index, %token: index, %cE: index, %topk: index, %lg: buffer, %ids: buffer, %wts: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lg_view = buffer.view %lg[%zero] : buffer -> view<[%cE]xf32>
+  %t0 = kernel.workitem.id<x> : index
+  %tb = index.assume %t0 [range(%t0, 0, 255)] : index
+  %in_range = index.cmp ult, %tb, %cE : index
+  %removed = scalar.constant -3.0000000000000001e+38 : f32
+  // Donor used the ranking sentinel as padding for max(logits), which can
+  // dominate finite logits below -3e38. Only padding uses F32 lowest here;
+  // normalized probability ranking/removal retains the donor sentinel.
+  %padding_logit = scalar.constant -3.4028234663852886e+38 : f32
+  %prob_r, %raw = scf.if %in_range -> (f32, f32) {
+    %be = index.assume %tb [range(%tb, 0, 255)] : index
+    %lgt = view.load %lg_view[%be] : view<[%cE]xf32> -> f32
+    %prob_v = scalar.addf %lgt, %zero_f : f32
+    %score_v = scalar.addf %prob_v, %zero_f : f32
+    scf.yield %prob_v, %score_v : f32, f32
+  } else {
+    scf.yield %zero_f, %padding_logit : f32, f32
+  }
+  %lmax = kernel.workgroup.reduce<maxnumf> %raw : f32
+  %lsh = scalar.subf %raw, %lmax : f32
+  %lex = scalar.expf<afn> %lsh : f32
+  %lex_in = scf.select %in_range, %lex, %zero_f : f32
+  %lden = kernel.workgroup.reduce<addf> %lex_in : f32
+  %prob = scalar.divf %lex_in, %lden : f32
+  %score0 = scf.select %in_range, %prob, %removed : f32
+  %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]x[%topk]xi32>
+  %wts_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x[%topk]xf32>
+  %t32 = index.cast %tb : index to i32
+  %big_id = scalar.constant 1000000 : i32
+  %minus1 = scalar.constant -1 : i32
+  %rest, %total, %my_w, %my_k = scf.for %round = [%c0 to %topk step %c1](%sc = %score0 : f32, %sum = %zero_f : f32, %mw = %zero_f : f32, %mk = %minus1 : i32) -> (f32, f32, f32, i32) {
+    %best = kernel.workgroup.reduce<maxnumf> %sc : f32
+    %is_best = scalar.cmpf oeq, %sc, %best : f32
+    %cand = scf.select %is_best, %t32, %big_id : i32
+    %winner = kernel.workgroup.reduce<minsi> %cand : i32
+    %won = scalar.cmpi eq, %winner, %t32 : i32
+    %br = index.assume %round [range(%round, 0, 7)] : index
+    scf.if %won {
+      view.store %t32, %ids_view[%token, %br] : i32, view<[%tokens]x[%topk]xi32>
+    }
+    %mine = scf.select %won, %prob, %zero_f : f32
+    %wp = kernel.workgroup.reduce<addf> %mine : f32
+    %round32 = index.cast %br : index to i32
+    %next_mw = scf.select %won, %prob, %mw : f32
+    %next_mk = scf.select %won, %round32, %mk : i32
+    %next_sc = scf.select %won, %removed, %sc : f32
+    %next_sum = scalar.addf %sum, %wp : f32
+    scf.yield %next_sc, %next_sum, %next_mw, %next_mk : f32, f32, f32, i32
+  }
+  // The winner thread of each round keeps its prob in registers and writes the normalized weight
+  // itself: reading back other threads' global stores raced through the per-WGP cache when
+  // neighboring tokens' workgroups share a cache line (prefill outputs varied run to run).
+  %c0_i32r = scalar.constant 0 : i32
+  %writer = scalar.cmpi sge, %my_k, %c0_i32r : i32
+  scf.if %writer {
+    %kb = scalar.assume %my_k [range(%my_k, 0, 7)] : i32
+    %bk = index.cast %kb : i32 to index
+    %wn = func.call @llm.routing.normalize_selected(%my_w, %total) : (f32, f32) -> (f32)
+    view.store %wn, %wts_view[%token, %bk] : f32, view<[%tokens]x[%topk]xf32>
+  }
+  template.return
+}
+
 kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_topk(%tokens: index, %experts: index, %width: index, %topk: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
@@ -26,78 +96,14 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_topk(%tokens
   %multiplier = index.constant 1 : index
   %active = func.call @llm.experts.active(%tokens, %multiplier, %token, %count) : (index, index, index, buffer) -> (i1)
   scf.if %active {
-    %zero = index.constant 0 : offset
-    %c0 = index.constant 0 : index
-    %c1 = index.constant 1 : index
     %cE = index.assume %experts_arg [range(%experts_arg, 64, 256), multiple_of(%experts_arg, 64)] : index
-    %zero_f = scalar.constant 0.0 : f32
     %logit_word_bytes = index.constant 4 : offset
     %lg_bytes = index.scale %cE, %logit_word_bytes : index, offset -> offset
     %lg = buffer.alloca<workgroup> align(16) %lg_bytes : buffer
-    %lg_view = buffer.view %lg[%zero] : buffer -> view<[%cE]xf32>
     func.call @llm.routing.project_f32(%tokens, %token, %cE, %width, %x, %w, %lg) : (index, index, index, index, buffer, buffer, buffer)
 
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-    %t0 = kernel.workitem.id<x> : index
-    %tb = index.assume %t0 [range(%t0, 0, 255)] : index
-    %in_range = index.cmp ult, %tb, %cE : index
-    %removed = scalar.constant -3.0000000000000001e+38 : f32
-    // Donor used the ranking sentinel as padding for max(logits), which can
-    // dominate finite logits below -3e38. Only padding uses F32 lowest here;
-    // normalized probability ranking/removal retains the donor sentinel.
-    %padding_logit = scalar.constant -3.4028234663852886e+38 : f32
-    %prob_r, %raw = scf.if %in_range -> (f32, f32) {
-      %be = index.assume %tb [range(%tb, 0, 255)] : index
-      %lgt = view.load %lg_view[%be] : view<[%cE]xf32> -> f32
-      %prob_v = scalar.addf %lgt, %zero_f : f32
-
-      %score_v = scalar.addf %prob_v, %zero_f : f32
-      scf.yield %prob_v, %score_v : f32, f32
-    } else {
-      scf.yield %zero_f, %padding_logit : f32, f32
-    }
-    %lmax = kernel.workgroup.reduce<maxnumf> %raw : f32
-    %lsh = scalar.subf %raw, %lmax : f32
-    %lex = scalar.expf<afn> %lsh : f32
-    %lex_in = scf.select %in_range, %lex, %zero_f : f32
-    %lden = kernel.workgroup.reduce<addf> %lex_in : f32
-    %prob = scalar.divf %lex_in, %lden : f32
-    %score0 = scf.select %in_range, %prob, %removed : f32
-    %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]x[%topk]xi32>
-    %wts_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x[%topk]xf32>
-    %t32 = index.cast %tb : index to i32
-    %big_id = scalar.constant 1000000 : i32
-    %minus1 = scalar.constant -1 : i32
-    %rest, %total, %my_w, %my_k = scf.for %round = [%c0 to %topk step %c1](%sc = %score0 : f32, %sum = %zero_f : f32, %mw = %zero_f : f32, %mk = %minus1 : i32) -> (f32, f32, f32, i32) {
-      %best = kernel.workgroup.reduce<maxnumf> %sc : f32
-      %is_best = scalar.cmpf oeq, %sc, %best : f32
-      %cand = scf.select %is_best, %t32, %big_id : i32
-      %winner = kernel.workgroup.reduce<minsi> %cand : i32
-      %won = scalar.cmpi eq, %winner, %t32 : i32
-      %br = index.assume %round [range(%round, 0, 7)] : index
-      scf.if %won {
-        view.store %t32, %ids_view[%token, %br] : i32, view<[%tokens]x[%topk]xi32>
-      }
-      %mine = scf.select %won, %prob, %zero_f : f32
-      %wp = kernel.workgroup.reduce<addf> %mine : f32
-      %round32 = index.cast %br : index to i32
-      %next_mw = scf.select %won, %prob, %mw : f32
-      %next_mk = scf.select %won, %round32, %mk : i32
-      %next_sc = scf.select %won, %removed, %sc : f32
-      %next_sum = scalar.addf %sum, %wp : f32
-      scf.yield %next_sc, %next_sum, %next_mw, %next_mk : f32, f32, f32, i32
-    }
-    // The winner thread of each round keeps its prob in registers and writes the normalized weight
-    // itself: reading back other threads' global stores raced through the per-WGP cache when
-    // neighboring tokens' workgroups share a cache line (prefill outputs varied run to run).
-    %c0_i32r = scalar.constant 0 : i32
-    %writer = scalar.cmpi sge, %my_k, %c0_i32r : i32
-    scf.if %writer {
-      %kb = scalar.assume %my_k [range(%my_k, 0, 7)] : i32
-      %bk = index.cast %kb : i32 to index
-      %wn = func.call @llm.routing.normalize_selected(%my_w, %total) : (f32, f32) -> (f32)
-      view.store %wn, %wts_view[%token, %bk] : f32, view<[%tokens]x[%topk]xf32>
-    }
+    template.apply<@llm.routing.select_softmax_topk>(%tokens, %token, %cE, %topk, %lg, %ids, %wts) : (index, index, index, index, buffer, buffer, buffer)
   } else {
     %tid_inactive = kernel.workitem.id<x> : index
     %writer_inactive = index.cmp ult, %tid_inactive, %topk : index
@@ -111,5 +117,99 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_topk(%tokens
       view.store %zf_inactive, %wt_inactive[%token, %tid_inactive] : f32, view<[%tokens]x[%topk]xf32>
     }
   }
+  kernel.return
+}
+
+// The singleton assigns one expert to each wave. The last workgroup selects
+// from the same F32 probability ranks as the ordinary token workgroup.
+kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_top8_parallel() {
+  %one = index.constant 1 : index
+  %groups = index.constant 32 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%x: buffer, %w: buffer, %count: buffer, %logits: buffer, %arrivals: buffer, %ids: buffer, %weights: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %topk = index.constant 8 : index
+  %wave_size = index.constant 32 : index
+  %blocks = index.constant 64 : index
+  %expert_count = index.constant 128 : index
+  %origin = index.constant 0 : offset
+  %word = index.constant 4 : offset
+  %zero_f32 = scalar.constant 0.0 : f32
+  %active = func.call @llm.experts.active(%one, %one, %zero, %count) : (index, index, index, buffer) -> (i1)
+  %group = kernel.workgroup.id<x> : index
+  %workitem = kernel.workitem.id<x> : index
+  scf.if %active {
+    %wave = kernel.subgroup.id : index
+    %lane = kernel.subgroup.lane.id : index
+    %tile = index.mul %group, %four : index
+    %expert_id = index.add %tile, %wave : index
+    %expert = index.assume %expert_id [range(%expert_id, 0, 127)] : index
+    %input = buffer.view %x[%origin] : buffer -> view<64x32xf32>
+    %router = buffer.view %w[%origin] : buffer -> view<128x64x32xf32>
+    %raw = buffer.view %logits[%origin] : buffer -> view<128xf32>
+    %partial = scf.for %block = [%lane to %blocks step %wave_size](%sum = %zero_f32 : f32) -> (f32) {
+      %bounded = index.assume %block [range(%block, 0, 63)] : index
+      %values = vector.load %input[%bounded, %zero] : view<64x32xf32> -> vector<32xf32>
+      %coefficients = vector.load %router[%expert, %bounded, %zero] : view<128x64x32xf32> -> vector<32xf32>
+      %result = vector.dotf<reassoc|contract> %coefficients, %values, %zero_f32 : vector<32xf32>, vector<32xf32>, f32
+      %next = scalar.addf %sum, %result : f32
+      scf.yield %next : f32
+    }
+    %logit = kernel.subgroup.reduce<addf> %partial : f32
+    %wave_leader = index.cmp eq, %lane, %zero : index
+    scf.if %wave_leader {
+      view.store %logit, %raw[%expert] : f32, view<128xf32>
+    }
+
+    %counter = buffer.view %arrivals[%origin] : buffer -> view<1xi32>
+    %scratch = buffer.alloca<workgroup> align(4) %word : buffer
+    %prior = buffer.view %scratch[%origin] : buffer -> view<1xi32>
+    %leader = index.cmp eq, %workitem, %zero : index
+    %increment = scalar.constant 1 : i32
+    %last = scalar.constant 31 : i32
+    kernel.barrier<global> scope(workgroup) ordering(release)
+    scf.if %leader {
+      %old = view.atomic.rmw<addi> %increment, %counter[%zero] {ordering = acq_rel, scope = device} : i32, view<1xi32> -> i32
+      view.store %old, %prior[%zero] : i32, view<1xi32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %previous = view.load %prior[%zero] : view<1xi32> -> i32
+    %complete = scalar.cmpi eq, %previous, %last : i32
+    scf.if %complete {
+      kernel.barrier<global> scope(workgroup) ordering(acquire)
+      template.apply<@llm.routing.select_softmax_topk>(%one, %zero, %expert_count, %topk, %logits, %ids, %weights) : (index, index, index, index, buffer, buffer, buffer)
+      kernel.barrier<global> scope(workgroup) ordering(release)
+      scf.if %leader {
+        %reset = scalar.constant -32 : i32
+        view.atomic.reduce<addi> %reset, %counter[%zero] {ordering = release, scope = device} : i32, view<1xi32>
+      }
+    }
+  } else {
+    %first = index.cmp eq, %group, %zero : index
+    %writer = index.cmp ult, %workitem, %topk : index
+    %zero_row = scalar.andi %first, %writer : i1
+    scf.if %zero_row {
+      %slot = index.assume %workitem [range(%workitem, 0, 7)] : index
+      %id_row = buffer.view %ids[%origin] : buffer -> view<8xi32>
+      %weight_row = buffer.view %weights[%origin] : buffer -> view<8xf32>
+      %zero_i32 = scalar.constant 0 : i32
+      view.store %zero_i32, %id_row[%slot] : i32, view<8xi32>
+      view.store %zero_f32, %weight_row[%slot] : f32, view<8xf32>
+    }
+  }
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.routing.initialize_parallel_arrivals() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%arrivals: buffer) {
+  %origin = index.constant 0 : offset
+  %counter = buffer.view %arrivals[%origin] : buffer -> view<1xi32>
+  %zero = scalar.constant 0 : i32
+  view.store %zero, %counter[0] : i32, view<1xi32>
   kernel.return
 }

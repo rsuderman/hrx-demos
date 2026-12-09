@@ -5,6 +5,7 @@
 #include "lib/loomify/linking.h"
 #include "lib/loomify/testing/qwen3moe_fixture.h"
 #include "gtest/gtest.h"
+#include "loomc/module_config.h"
 #include "loomc/source.h"
 #include "loomc/target/amdgpu.h"
 #include <cstdlib>
@@ -110,12 +111,35 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
         std::vector<const char *> roots = {"generated.qwen3moe_epoch"};
         if (rows == 1)
           roots.push_back("generated.qwen3moe_decode_epoch");
+        loomc_module_t *raw_provider = nullptr;
+        ASSERT_TRUE(::hrx::loom::ReadLinkProduct(
+            context.get(), workspace.get(), product.string(), &raw_provider,
+            &error, nullptr, nullptr))
+            << error;
+        std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)>
+            provider(raw_provider, loomc_module_release);
+        loomc_config_binding_t binding{
+            loomc_make_cstring_view(
+                "llm.platform.routing.parallel_softmax_top8"),
+            loomc_make_cstring_view("1")};
+        loomc_module_config_options_t config_options{};
+        config_options.config.bindings = &binding;
+        config_options.config.binding_count = 1;
+        loomc_result_t *raw_config_result = nullptr;
+        ASSERT_TRUE(Ok(loomc_module_apply_config(
+            provider.get(), workspace.get(), &config_options,
+            loomc_allocator_system(), &raw_config_result)));
+        std::unique_ptr<loomc_result_t, decltype(&loomc_result_release)>
+            config_result(raw_config_result, loomc_result_release);
+        ASSERT_TRUE(config_result &&
+                    loomc_result_succeeded(config_result.get()));
         loomc_module_t *raw_module = nullptr;
         ASSERT_TRUE(LinkConfiguredProducts(
             context.get(), workspace.get(), configuration,
             {product.string(), targets.string(), projection.string(),
              attention.string(), decode.string()},
-            roots, true, &raw_module, &error))
+            roots, true, &raw_module, &error, nullptr, nullptr, {},
+            provider.get()))
             << error;
         std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> module(
             raw_module, loomc_module_release);
@@ -146,14 +170,20 @@ TEST(Qwen3MoeMaterialization, PublicEpochConsumesExpertsAndActualOutputPolicy) {
                   std::string::npos);
         // These names are existing routed-operation launch contracts. Strict
         // normalization must consume the selected provider to reach them.
-        for (const char *kernel :
-             {"llm.routing.softmax_topk", "llm.experts.pack_split_q8_small",
-              "llm.experts.indexed_swiglu_w2_small",
-              "llm.experts.indexed_down_w1_small",
-              "llm.routing.weighted_topk_residual"})
+        for (const char *kernel : {"llm.experts.pack_split_q8_small",
+                                   "llm.experts.indexed_swiglu_w2_small",
+                                   "llm.experts.indexed_down_w1_small",
+                                   "llm.routing.weighted_topk_residual"})
           EXPECT_NE(text.find(std::string("kernel.launch @") + kernel + "["),
                     std::string::npos)
               << kernel;
+        EXPECT_EQ(
+            text.find("kernel.launch @llm.routing.softmax_top8_parallel(") !=
+                std::string::npos,
+            rows == 1);
+        EXPECT_EQ(text.find("kernel.launch @llm.routing.softmax_topk[") !=
+                      std::string::npos,
+                  rows != 1);
         EXPECT_EQ(text.find("kernel.launch @llm.routing.weighted_topk["),
                   std::string::npos);
         EXPECT_TRUE(HasIndexedDownCodec(text, 12));
