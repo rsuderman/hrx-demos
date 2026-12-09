@@ -177,6 +177,9 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
                                          f.residual_streams *
                                          m.embedding_width * 2}})
     p.Index(prefix + key, value, "i64");
+  // The ordinary Serve origin table holds 16 four-word records before its
+  // page map. A whole-context QSA page has one map entry for the resident row.
+  p.Index(prefix + "map_origin", 16 * 4 * sizeof(uint64_t), "offset");
   EmitModelRootFacts(p, m, settings, f.logical_vocabulary_size, m.rms_epsilon);
   p.Index("loomify.model.query_heads", m.layers.front().query_heads);
   p.Index(prefix + "ple_row_blocks", f.ple_width / 32);

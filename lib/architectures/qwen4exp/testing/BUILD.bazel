@@ -1,5 +1,15 @@
 # Copyright 2026 AMD ROCm Software
 # SPDX-License-Identifier: MIT
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
+
 package(default_visibility = ["//visibility:public"])
 
 exports_files(["prepare_test.cc"])
+
+loom_provider_checks(
+    name = "epoch_page_map",
+    checks = ["epoch_page_map_checks.loom"],
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    provider_name = "epoch_page_map_provider",
+    provider_srcs = ["//lib/architectures/qwen4exp:epoch_packet.loom"],
+)

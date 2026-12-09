@@ -1,0 +1,80 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+config.def @qwen4exp.model.map_origin = 512 : offset
+
+config.def @qwen4exp.model.qsa_state_bytes = 67108864 : i64
+
+kernel.decl @qwen4exp_encode_numerical_packet() launch(%paged: i1, %host_epoch: buffer, %host_rows: buffer, %epoch: buffer, %rows: buffer)
+
+command.def @check_epoch_page_map() launch(%host_epoch: buffer, %host_rows: buffer, %epoch: buffer, %rows: buffer) {
+  %paged = scalar.constant true : i1
+  kernel.launch @qwen4exp_encode_numerical_packet(%paged, %host_epoch, %host_rows, %epoch, %rows) : (i1, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected_epoch_page_map(%host_epoch: buffer, %host_rows: buffer, %epoch: buffer, %rows: buffer) {
+  %base = index.constant 0 : offset
+  %input = buffer.view %host_epoch[%base] : buffer -> view<8xi32>
+  %descriptor = buffer.view %epoch[%base] : buffer -> view<12xi32>
+  %origins = buffer.view %rows[%base] : buffer -> view<10xi64>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %seven = index.constant 7 : index
+  scf.for %i = [%zero to %seven step %one] {
+    %value = view.load %input[%i] : view<8xi32> -> i32
+    view.store %value, %descriptor[%i] : i32, view<12xi32>
+  }
+  %zero32 = scalar.constant 0 : i32
+  view.store %zero32, %descriptor[7] : i32, view<12xi32>
+  view.store %zero32, %descriptor[8] : i32, view<12xi32>
+  %count = view.load %input[0] : view<8xi32> -> i32
+  %active = scalar.cmpi sgt, %count, %zero32 : i32
+  %host = buffer.view %host_rows[%base] : buffer -> view<4xi64>
+  %reader = view.load %host[0] : view<4xi64> -> i64
+  %writer = view.load %host[1] : view<4xi64> -> i64
+  %cache = view.load %host[2] : view<4xi64> -> i64
+  %frontier = view.load %host[3] : view<4xi64> -> i64
+  // The iota places page 128 at the map location (word 128).
+  // Its 64 MiB stride moves the cache origin by 8 GiB.
+  %displacement = scalar.constant 8589934592 : i64
+  %mapped = scalar.addi %cache, %displacement : i64
+  %physical = scf.select %active, %mapped, %cache : i64
+  %zero64 = scalar.constant 0 : i64
+  view.store %reader, %origins[0] : i64, view<10xi64>
+  view.store %writer, %origins[1] : i64, view<10xi64>
+  view.store %physical, %origins[2] : i64, view<10xi64>
+  view.store %frontier, %origins[3] : i64, view<10xi64>
+  view.store %zero64, %origins[4] : i64, view<10xi64>
+  func.return
+}
+
+check.scenario @mapped_nonzero_qsa_origin {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(2) step(1) : tensor<8xi32>
+    %host_rows = check.generate.iota offset(0) step(1) : tensor<129xi32>
+    %epoch = check.generate.fill value(-11) : tensor<12xi32>
+    %origins = check.generate.fill value(-17) : tensor<10xi64>
+    check.compare<@check_epoch_page_map, @expected_epoch_page_map>(%input, %host_rows, %epoch, %origins) : (tensor<8xi32>, tensor<129xi32>, tensor<12xi32>, tensor<10xi64>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<8xi32>
+      check.expect.bitwise actual(%host_rows) expected(%host_rows) : tensor<129xi32>
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<12xi32>
+      check.expect.bitwise actual(%origins) expected(%origins) : tensor<10xi64>
+    }
+  }
+  check.return
+}
+
+check.scenario @empty_epoch_without_page_map {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<8xi32>
+    %host_rows = check.generate.fill value(0) : tensor<8xi32>
+    %epoch = check.generate.fill value(-11) : tensor<12xi32>
+    %origins = check.generate.fill value(-17) : tensor<10xi64>
+    check.compare<@check_epoch_page_map, @expected_epoch_page_map>(%input, %host_rows, %epoch, %origins) : (tensor<8xi32>, tensor<8xi32>, tensor<12xi32>, tensor<10xi64>) -> () {
+      check.expect.bitwise actual(%epoch) expected(%epoch) : tensor<12xi32>
+      check.expect.bitwise actual(%origins) expected(%origins) : tensor<10xi64>
+    }
+  }
+  check.return
+}

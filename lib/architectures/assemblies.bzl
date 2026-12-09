@@ -335,7 +335,7 @@ ASSEMBLIES = [
         resource_stem = "Qwen4Exp",
         publication = None,
         context_limit = None,
-        roots = ["generated.qwen4exp_epoch"],
+        roots = ["generated.qwen4exp_epoch", "generated.qwen4exp_paged_epoch"],
         products = [
             "//lib/architectures/qwen4exp:implementation",
             "//lib/architectures/qwen4exp:prepare_library",

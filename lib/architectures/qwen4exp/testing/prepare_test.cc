@@ -86,7 +86,8 @@ std::string Config(int64_t T, int64_t C) {
   const int64_t recurrent = 115642624, qsa = 12 * (2112 * C + 768);
   std::ostringstream out;
   out << "config.def @loomify.model.token_capacity = " << T << " : index\n"
-      << "config.def @loomify.model.context_capacity = " << C << " : index\n";
+      << "config.def @loomify.model.context_capacity = " << C << " : index\n"
+      << "config.def @qwen4exp.model.map_origin = 512 : offset\n";
   for (auto [name, n] : std::map<std::string, int64_t>{
            {"hidden_capacity_bytes", T * 20480},
            {"private_row_stride", 256 + recurrent + qsa + 2048 + 256},
@@ -144,15 +145,16 @@ bool RunProfile(const std::string &config, bool bc,
 }
 TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
   for (bool bc : {false, true})
-    for (bool pooled : {false, true})
+    for (int64_t pages : {0, 1, 3, 1024})
       for (auto [T, C] : std::vector<std::pair<int64_t, int64_t>>{
                {8, 128}, {17, 2048}, {8, 262144}}) {
+        const bool pooled = pages != 0;
         SCOPED_TRACE(::testing::Message() << "T=" << T << " C=" << C << " BC="
-                                          << bc << " pooled=" << pooled);
+                                          << bc << " pages=" << pages);
         PreparationRequest r;
         r.prefill = T;
         r.context = C;
-        r.pool = pooled ? C : 0;
+        r.pool = pages * C;
         r.weights = "primary";
         r.span_capacity = 1;
         PreparationObservation out;
@@ -164,7 +166,8 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
         std::vector<int64_t> allocations;
         for (auto [bytes, clear] : std::vector<std::pair<int64_t, int64_t>>{
                  {T * 20480, T * 20480},
-                 {stride, pooled ? cache : stride},
+                 {pooled ? cache + pages * qsa : stride,
+                  pooled ? cache : stride},
                  {4192, 0},
                  {pooled ? 768 : 512, 0},
                  {4096, 0},
@@ -189,7 +192,7 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
         std::vector<int64_t> geometry{pooled ? C : 64, 512,       0, 384, 256,
                                       stride,          recurrent, 1};
         if (pooled)
-          geometry.insert(geometry.end(), {1, cache, 1, qsa, qsa});
+          geometry.insert(geometry.end(), {1, cache, 1, pages * qsa, qsa});
         EXPECT_EQ(Words(out.buffers[6]), geometry);
         EXPECT_EQ(Words(out.buffers[0], 4),
                   (std::vector<int64_t>{101, 102, T}));
@@ -202,7 +205,9 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
         ASSERT_EQ(out.source_files.size(), 2u);
         const std::vector<int64_t> tags{T, 1};
         for (size_t i = 0; i < 2; ++i) {
-          EXPECT_EQ(out.stages[i].root, "generated.qwen4exp_epoch");
+          EXPECT_EQ(out.stages[i].root, pooled
+                                            ? "generated.qwen4exp_paged_epoch"
+                                            : "generated.qwen4exp_epoch");
           EXPECT_EQ(out.stages[i].tag, tags[i]);
           EXPECT_EQ(out.parameters[i].binding, 0);
           EXPECT_EQ(out.parameters[i].stage, 101 + i);
@@ -225,7 +230,7 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
 TEST(FlashPreparation, RejectsUnsupportedProfilesAndMissingConfiguration) {
   const auto config = Config(8, 128);
   for (bool bc : {false, true}) {
-    for (unsigned bad = 0; bad < 13; ++bad) {
+    for (unsigned bad = 0; bad < 16; ++bad) {
       SCOPED_TRACE(::testing::Message() << "bad=" << bad << " BC=" << bc);
       PreparationRequest r;
       r.prefill = 8;
@@ -240,7 +245,7 @@ TEST(FlashPreparation, RejectsUnsupportedProfilesAndMissingConfiguration) {
         r.context = 64;
         break;
       case 2:
-        r.pool = 256;
+        r.pool = 129;
         break;
       case 3:
         r.rows = 2;
@@ -271,6 +276,15 @@ TEST(FlashPreparation, RejectsUnsupportedProfilesAndMissingConfiguration) {
         break;
       case 12:
         r.span_capacity = INT64_MIN;
+        break;
+      case 13:
+        r.pool = -128;
+        break;
+      case 14:
+        r.pool = int64_t{4294967296} * r.context;
+        break;
+      case 15:
+        r.pool = INT64_MAX - (INT64_MAX % r.context);
         break;
       }
       PreparationObservation out;

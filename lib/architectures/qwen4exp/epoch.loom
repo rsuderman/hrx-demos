@@ -3,53 +3,26 @@
 
 command.decl @qwen4exp_model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer)
 
-// The ordinary host packet describes one resident row. Expand the span and
-// row record to the internal QSA, GDN and PLE packet shared by the numerics.
-kernel.def @qwen4exp_encode_numerical_packet() {
-  %one = index.constant 1 : index
-  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
-} launch(%host_epoch: buffer, %host_rows: buffer, %epoch: buffer, %rows: buffer) {
-  %zero = index.constant 0 : offset
-  %src = buffer.view %host_epoch[%zero] : buffer -> view<8xi32>
-  %dst = buffer.view %epoch[%zero] : buffer -> view<9xi32>
-  %tokens = view.load %src[0] : view<8xi32> -> i32
-  %spans = view.load %src[1] : view<8xi32> -> i32
-  %selected = view.load %src[2] : view<8xi32> -> i32
-  %length = view.load %src[3] : view<8xi32> -> i32
-  %position = view.load %src[4] : view<8xi32> -> i32
-  %begin = view.load %src[5] : view<8xi32> -> i32
-  %row = view.load %src[6] : view<8xi32> -> i32
-  %zero32 = scalar.constant 0 : i32
-  view.store %tokens, %dst[0] : i32, view<9xi32>
-  view.store %spans, %dst[1] : i32, view<9xi32>
-  view.store %selected, %dst[2] : i32, view<9xi32>
-  view.store %length, %dst[3] : i32, view<9xi32>
-  view.store %position, %dst[4] : i32, view<9xi32>
-  view.store %begin, %dst[5] : i32, view<9xi32>
-  view.store %row, %dst[6] : i32, view<9xi32>
-  view.store %zero32, %dst[7] : i32, view<9xi32>
-  view.store %zero32, %dst[8] : i32, view<9xi32>
-  %origins = buffer.view %host_rows[%zero] : buffer -> view<4xi64>
-  %numerical = buffer.view %rows[%zero] : buffer -> view<5xi64>
-  %reader = view.load %origins[0] : view<4xi64> -> i64
-  %writer = view.load %origins[1] : view<4xi64> -> i64
-  %cache = view.load %origins[2] : view<4xi64> -> i64
-  %frontier = view.load %origins[3] : view<4xi64> -> i64
-  %zero64 = scalar.constant 0 : i64
-  view.store %reader, %numerical[0] : i64, view<5xi64>
-  view.store %writer, %numerical[1] : i64, view<5xi64>
-  view.store %cache, %numerical[2] : i64, view<5xi64>
-  view.store %frontier, %numerical[3] : i64, view<5xi64>
-  view.store %zero64, %numerical[4] : i64, view<5xi64>
-  kernel.return
-}
+kernel.decl @qwen4exp_encode_numerical_packet() launch(%paged: i1, %host_epoch: buffer, %host_rows: buffer, %epoch: buffer, %rows: buffer)
 
-command.def public @generated.qwen4exp_epoch() launch(%parameters: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
+command.def @qwen4exp_launch_epoch(%paged: i1) launch(%parameters: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
   %packet_bytes = index.constant 36 : offset
   %row_bytes = index.constant 40 : offset
   %epoch = buffer.alloca<global> align(256) %packet_bytes : buffer
   %rows = buffer.alloca<global> align(256) %row_bytes : buffer
-  kernel.launch @qwen4exp_encode_numerical_packet(%host_epoch, %host_rows, %epoch, %rows) : (buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_encode_numerical_packet(%paged, %host_epoch, %host_rows, %epoch, %rows) : (i1, buffer, buffer, buffer, buffer)
   command.launch @qwen4exp_model(%parameters, %residual, %epoch, %rows, %state, %input_ids, %output_ids) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @generated.qwen4exp_epoch() launch(%parameters: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
+  %paged = scalar.constant false : i1
+  command.launch @qwen4exp_launch_epoch[%paged](%parameters, %residual, %host_epoch, %host_rows, %state, %input_ids, %output_ids) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @generated.qwen4exp_paged_epoch() launch(%parameters: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %input_ids: buffer, %output_ids: buffer) {
+  %paged = scalar.constant true : i1
+  command.launch @qwen4exp_launch_epoch[%paged](%parameters, %residual, %host_epoch, %host_rows, %state, %input_ids, %output_ids) : [i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

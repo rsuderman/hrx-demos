@@ -102,14 +102,15 @@ checkpoint mismatch returns the runtime's existing incompatibility error.
 Generated controls qualify their bounded plain-output reuse candidate separately
 from the legacy authored catalog's completion policy.
 
-Serve packages require `context_capacity` to be a multiple of64 and use
-`--pool_backing=fixed` with the current Loom Serve pin. Package export rejects
+Serve packages require `context_capacity` to be a multiple of 64. Package export rejects
 an unaligned context before writing the destination; it never rounds the logical
 context silently. The model document omits `pool_capacity`: fixed backing derives
-that physical capacity from the context. `rows=1` and `max_sessions=1` retain
-the fixed one-resident-request ceiling; resident growth is unsupported.
-Numerical-only module generation and
-configuration inspection continue to support arbitrary admitted context sizes.
+that physical capacity from the context. Qwen4Exp also supports
+`--pool_backing=elastic` with an explicit `--memory_bytes` budget. Each QSA
+page covers one logical context, and the pool can hold multiple physical pages.
+`rows=1` and `max_sessions=1` retain the one-resident-request ceiling.
+Numerical-only module generation and configuration inspection continue to
+support arbitrary admitted context sizes.
 
 For a local export/Serve smoke check with already-built tools:
 
