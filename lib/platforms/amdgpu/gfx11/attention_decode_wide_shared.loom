@@ -1,20 +1,43 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// Wide singleton KV-sharing adaptation of landed attention_decode.loom (a051).
-// REAL8/16 columns per Wave32 lane at H256/H512, up to4 queries sharing each KV
-// load. No narrow-body assumption is widened. F32 Q/O/M,D,N and F16 cache.
-// Config/launch geometry agrees; divisible QH/KH<=128, KH*H<=32768, S1..64.
-// Caller admits aligned disjoint origins/extents, even stride>=2*KH*H and map64.
-// Only live P is launched; no gate/sink or production selector is supplied here.
+// Wide Wave32 split-KV attention. Singleton adapters share loads across
+// query slots. The row adapter tiles the same producer across query-head waves.
+// F32 Q/O and partial state, F16 KV, dense or Map64 addressing.
 target.decl @llm.platform.target.wave32
 
 func.decl readonly @llm.attention.decode_interval(%capacity: index, %window: index, %slots: index, %co: offset, %control: buffer) -> (i1, index, index, index)
 
-func.decl @llm.attention.merge_partial_f32(%m: f32, %d: f32, %n: f32, %pm: f32, %pd: f32, %pn: f32) -> (f32, f32, f32)
-
 func.decl @qwen38_kv_position(%capacity: index, %map: buffer, %origin: offset, %position: index, %pool: index) -> (index)
 
-func.decl @llm_attention_online_softmax_update(%m: f32, %d: f32, %n: f32, %score: f32, %value: f32) -> (f32, f32, f32)
+func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %control: buffer) -> (i1, index)
+
+func.def inline @llm.platform.attention.wide_row_interval(%row: index, %rows: index, %capacity: index, %slots: index, %co: offset, %control: buffer) -> (i1, index, index) {
+  %valid, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
+  %one = index.constant 1 : index
+  %end = index.add %position, %one : index
+  %visible0 = scf.select %valid, %end, %one : index
+  %visible = index.assume %visible0 [range(%visible0, 1, 262144)] : index
+  %grain = index.constant 32 : index
+  %bias = index.constant 31 : index
+  %rounded = index.add %visible, %bias : index
+  %needed = index.div %rounded, %grain : index
+  %parts = index.min %needed, %slots : index
+  func.return %valid, %visible, %parts : i1, index, index
+}
+
+func.def pure inline @llm.platform.attention.wide_row_offsets(%row: index, %H: index, %QH: index, %slots: index) -> (offset, offset) {
+  %two = index.constant 2 : index
+  %word = index.constant 4 : offset
+  %row_elements = index.mul %QH, %H : index
+  %record = index.add %H, %two : index
+  %records = index.mul %QH, %slots : index
+  %state_elements = index.mul %records, %record : index
+  %row_bytes = index.scale %row_elements, %word : index, offset -> offset
+  %state_bytes = index.scale %state_elements, %word : index, offset -> offset
+  %query_offset = index.scale %row, %row_bytes : index, offset -> offset
+  %state_offset = index.scale %row, %state_bytes : index, offset -> offset
+  func.return %query_offset, %state_offset : offset, offset
+}
 
 // Adapted from the landed A3 pair/tree score with REAL eight/sixteen columns.
 // Four adjacent pairs form one balanced group; H512 combines two real groups.
@@ -81,20 +104,27 @@ func.def inline @llm.platform.attention.wide_update(%columns: index, %state_valu
   %m = vector.extract %old[%zero] : vector<[%state_values]xf32> -> f32
   %l = vector.extract %old[%one] : vector<[%state_values]xf32> -> f32
   %score = func.call @llm.platform.attention.wide_score(%columns, %query, %keys, %scale) : (index, vector<[%columns]xf32>, vector<[%columns]xf32>, f32) -> (f32)
-  %result = scf.for %j = [%zero to %columns step %one](%bank = %old : vector<[%state_values]xf32>) -> (vector<[%state_values]xf32>) unroll {
+  %max = scalar.maxnumf %m, %score : f32
+  %old_shift = scalar.subf %m, %max : f32
+  %new_shift = scalar.subf %score, %max : f32
+  %old_weight = scalar.expf<afn> %old_shift : f32
+  %new_weight = scalar.expf<afn> %new_shift : f32
+  %den = scalar.fmaf %l, %old_weight, %new_weight : f32
+  %with_max = vector.insert %max into %old[%zero] : f32, vector<[%state_values]xf32>
+  %with_den = vector.insert %den into %with_max[%one] : f32, vector<[%state_values]xf32>
+  %result = scf.for %j = [%zero to %columns step %one](%bank = %with_den : vector<[%state_values]xf32>) -> (vector<[%state_values]xf32>) unroll {
     %slot = index.add %j, %two : index
     %n = vector.extract %old[%slot] : vector<[%state_values]xf32> -> f32
     %v = vector.extract %values[%j] : vector<[%columns]xf32> -> f32
-    %nm, %nl, %nn = func.call @llm_attention_online_softmax_update(%m, %l, %n, %score, %v) : (f32, f32, f32, f32, f32) -> (f32, f32, f32)
-    %b0 = vector.insert %nm into %bank[%zero] : f32, vector<[%state_values]xf32>
-    %b1 = vector.insert %nl into %b0[%one] : f32, vector<[%state_values]xf32>
-    %b2 = vector.insert %nn into %b1[%slot] : f32, vector<[%state_values]xf32>
-    scf.yield %b2 : vector<[%state_values]xf32>
+    %previous = scalar.mulf %n, %old_weight : f32
+    %next = scalar.fmaf %v, %new_weight, %previous : f32
+    %updated = vector.insert %next into %bank[%slot] : f32, vector<[%state_values]xf32>
+    scf.yield %updated : vector<[%state_values]xf32>
   }
   func.return %result : vector<[%state_values]xf32>
 }
 
-func.def inline @llm.platform.attention.decode_wide_body(%H0: index, %QH0: index, %KH0: index, %capacity: index, %window: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
+func.def inline @llm.platform.attention.decode_wide_body(%H0: index, %rows: index, %waves: index, %QH0: index, %KH0: index, %capacity: index, %window: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qbase: offset, %sbase: offset, %obase: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
   %H = index.assume %H0 [range(%H0, 256, 512), multiple_of(%H0, 256)] : index
   %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
   %KH = index.assume %KH0 [range(%KH0, 1, 128), le(%KH0, %QH)] : index
@@ -106,18 +136,22 @@ func.def inline @llm.platform.attention.decode_wide_body(%H0: index, %QH0: index
   %two = index.constant 2 : index
   %four = index.constant 4 : index
   %thirtytwo = index.constant 32 : index
+  %row_mode = index.cmp ugt, %waves, %one : index
   %ratio = index.div %QH, %KH : index
-  %share = index.min %ratio, %four : index
-  %less = index.sub %share, %one : index
+  %singleton_share = index.min %ratio, %four : index
+  %share = scf.select %row_mode, %one, %singleton_share : index
+  %tile = index.mul %share, %waves : index
+  %less = index.sub %tile, %one : index
   %rounded = index.add %ratio, %less : index
-  %groups = index.div %rounded, %share : index
+  %groups = index.div %rounded, %tile : index
   %total = index.mul %KH, %groups : index
   %group0 = kernel.workgroup.id<x> : index
   %group = index.assume %group0 [range(%group0, 0, 127), lt(%group0, %total)] : index
   %kv0 = index.div %group, %groups : index
   %kv = index.assume %kv0 [range(%kv0, 0, 127), lt(%kv0, %KH)] : index
   %local_group = index.rem %group, %groups : index
-  %first = index.mul %local_group, %share : index
+  %wave = kernel.subgroup.id : index
+  %first = index.madd %local_group, %tile, %wave : index
   %lane = kernel.subgroup.lane.id : index
   %columns = index.div %H, %thirtytwo : index
   %state_values = index.add %columns, %two : index
@@ -129,7 +163,20 @@ func.def inline @llm.platform.attention.decode_wide_body(%H0: index, %QH0: index
   %kv_base = index.mul %kv, %H : index
   %part0 = kernel.workgroup.id<y> : index
   %part = index.assume %part0 [range(%part0, 0, 63), lt(%part0, %slots)] : index
-  %valid, %begin, %visible, %parts0 = func.call readonly @llm.attention.decode_interval(%capacity, %window, %slots, %co, %control) : (index, index, index, offset, buffer) -> (i1, index, index, index)
+  %qo, %so, %oo, %valid, %begin, %visible0, %parts0 = scf.if %row_mode -> (offset, offset, offset, i1, index, index, index) {
+    %row0 = kernel.workgroup.id<z> : index
+    %row = index.assume %row0 [range(%row0, 0, 65534), lt(%row0, %rows)] : index
+    %qoff, %soff = func.call pure @llm.platform.attention.wide_row_offsets(%row, %H, %QH, %slots) : (index, index, index, index) -> (offset, offset)
+    %q = index.add %qbase, %qoff : offset
+    %s = index.add %sbase, %soff : offset
+    %o = index.add %obase, %qoff : offset
+    %live, %length, %splits = func.call @llm.platform.attention.wide_row_interval(%row, %rows, %capacity, %slots, %co, %control) : (index, index, index, index, offset, buffer) -> (i1, index, index)
+    scf.yield %q, %s, %o, %live, %zero, %length, %splits : offset, offset, offset, i1, index, index, index
+  } else {
+    %live, %start, %length, %splits = func.call readonly @llm.attention.decode_interval(%capacity, %window, %slots, %co, %control) : (index, index, index, offset, buffer) -> (i1, index, index, index)
+    scf.yield %qbase, %sbase, %obase, %live, %start, %length, %splits : offset, offset, offset, i1, index, index, index
+  }
+  %visible = index.assume %visible0 [range(%visible0, 1, 262144)] : index
   %parts = index.assume %parts0 [range(%parts0, 1, 64), le(%parts0, %slots)] : index
   %p_less = index.sub %parts, %one : index
   %padded = index.add %visible, %p_less : index
@@ -159,14 +206,9 @@ func.def inline @llm.platform.attention.decode_wide_body(%H0: index, %QH0: index
         %head0 = index.madd %kv, %ratio, %within : index
         %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %QH)] : index
         %head_base = index.mul %head, %H : index
-        %row = scf.for %j = [%zero to %columns step %one](%values = %bank : vector<[%share]x[%columns]xf32>) -> (vector<[%share]x[%columns]xf32>) unroll {
-          %col = index.add %lane_base, %j : index
-          %element0 = index.add %head_base, %col : index
-          %element = index.assume %element0 [range(%element0, 0, 65535), lt(%element0, %qwidth)] : index
-          %value = view.load %q[%element] : view<[%qwidth]xf32> -> f32
-          %next = vector.insert %value into %values[%slot, %j] : f32, vector<[%share]x[%columns]xf32>
-          scf.yield %next : vector<[%share]x[%columns]xf32>
-        }
+        %element = index.add %head_base, %lane_base : index
+        %value = vector.load %q[%element] : view<[%qwidth]xf32> -> vector<[%columns]xf32>
+        %row = vector.insert %value into %bank[%slot] : vector<[%columns]xf32>, vector<[%share]x[%columns]xf32>
         scf.yield %row : vector<[%share]x[%columns]xf32>
       } else {
         scf.yield %bank : vector<[%share]x[%columns]xf32>
@@ -175,7 +217,6 @@ func.def inline @llm.platform.attention.decode_wide_body(%H0: index, %QH0: index
     }
     %pooled = index.cmp ne, %pool, %zero : index
     %physical = scf.select %pooled, %pool, %capacity : index
-    %empty_kv = vector.splatf 0.0 : vector<[%columns]xf32>
     %result = scf.for %token = [%start to %stop step %one](%bank = %initial : vector<[%share]x[%state_values]xf32>) -> (vector<[%share]x[%state_values]xf32>) {
       %logical = index.assume %token [range(%token, 0, 262143), lt(%token, %capacity)] : index
       %mapped0 = scf.if %pooled -> (index) {
@@ -191,18 +232,11 @@ func.def inline @llm.platform.attention.decode_wide_body(%H0: index, %QH0: index
       %keys = buffer.view %cache[%key_row] : buffer -> view<[%kvwidth]xf16>
       %values = buffer.view %cache[%value_row] : buffer -> view<[%kvwidth]xf16>
       // K/V loads are shared by every admitted query slot of this KV group.
-      %k, %v = scf.for %j = [%zero to %columns step %one](%ks = %empty_kv : vector<[%columns]xf32>, %vs = %empty_kv : vector<[%columns]xf32>) -> (vector<[%columns]xf32>, vector<[%columns]xf32>) unroll {
-        %col = index.add %lane_base, %j : index
-        %element0 = index.add %kv_base, %col : index
-        %element = index.assume %element0 [range(%element0, 0, 32767), lt(%element0, %kvwidth)] : index
-        %kh = view.load %keys[%element] : view<[%kvwidth]xf16> -> f16
-        %vh = view.load %values[%element] : view<[%kvwidth]xf16> -> f16
-        %kf = scalar.extf %kh : f16 to f32
-        %vf = scalar.extf %vh : f16 to f32
-        %kn = vector.insert %kf into %ks[%j] : f32, vector<[%columns]xf32>
-        %vn = vector.insert %vf into %vs[%j] : f32, vector<[%columns]xf32>
-        scf.yield %kn, %vn : vector<[%columns]xf32>, vector<[%columns]xf32>
-      }
+      %element = index.add %kv_base, %lane_base : index
+      %kh = vector.load %keys[%element] : view<[%kvwidth]xf16> -> vector<[%columns]xf16>
+      %vh = vector.load %values[%element] : view<[%kvwidth]xf16> -> vector<[%columns]xf16>
+      %k = vector.extf %kh : vector<[%columns]xf16> to vector<[%columns]xf32>
+      %v = vector.extf %vh : vector<[%columns]xf16> to vector<[%columns]xf32>
       %updated = scf.for %slot = [%zero to %share step %one](%states = %bank : vector<[%share]x[%state_values]xf32>) -> (vector<[%share]x[%state_values]xf32>) unroll {
         %within = index.add %first, %slot : index
         %active = index.cmp ult, %within, %ratio : index
@@ -225,7 +259,9 @@ func.def inline @llm.platform.attention.decode_wide_body(%H0: index, %QH0: index
   }
   %partials = buffer.view %state[%so] : buffer -> view<[%QH]x[%slots]x[%record_values]xf32>
   %out = buffer.view %output[%oo] : buffer -> view<[%qwidth]xf32>
-  %single = index.cmp eq, %parts, %one : index
+  %single_part = index.cmp eq, %parts, %one : index
+  %direct = index.cmp eq, %waves, %one : index
+  %single = scalar.andi %single_part, %direct : i1
   %first_lane = index.cmp eq, %lane, %zero : index
   scf.for %slot = [%zero to %share step %one] unroll {
     %within = index.add %first, %slot : index
@@ -280,7 +316,8 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.decode_wi
   kernel.launch.config workgroups(%total, %parts, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%QH0: index, %KH0: index, %capacity: index, %window: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
   %H = index.constant 256 : index
-  func.call @llm.platform.attention.decode_wide_body(%H, %QH0, %KH0, %capacity, %window, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %one = index.constant 1 : index
+  func.call @llm.platform.attention.decode_wide_body(%H, %one, %one, %QH0, %KH0, %capacity, %window, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -301,8 +338,77 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.decode_wi
   kernel.launch.config workgroups(%total, %parts, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%QH0: index, %KH0: index, %capacity: index, %window: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
   %H = index.constant 512 : index
-  func.call @llm.platform.attention.decode_wide_body(%H, %QH0, %KH0, %capacity, %window, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %one = index.constant 1 : index
+  func.call @llm.platform.attention.decode_wide_body(%H, %one, %one, %QH0, %KH0, %capacity, %window, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.decode_wide_rows_state(%QH0: index, %KH0: index, %grid_parts0: index, %rows: index) {
+  %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
+  %KH = index.assume %KH0 [range(%KH0, 1, 128), le(%KH0, %QH)] : index
+  %parts = index.assume %grid_parts0 [range(%grid_parts0, 0, 64)] : index
+  %one = index.constant 1 : index
+  %eight = index.constant 8 : index
+  %seven = index.constant 7 : index
+  %threads = index.constant 256 : index
+  %ratio = index.div %QH, %KH : index
+  %rounded = index.add %ratio, %seven : index
+  %groups = index.div %rounded, %eight : index
+  %total0 = index.mul %KH, %groups : index
+  %total = index.assume %total0 [range(%total0, 1, 128)] : index
+  kernel.launch.config workgroups(%total, %parts, %rows) workgroup_size(%threads, %one, %one) : index
+} launch(%row_limit: index, %QH0: index, %KH0: index, %capacity: index, %window: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer) {
+  %H = index.constant 512 : index
+  %waves = index.constant 8 : index
+  func.call @llm.platform.attention.decode_wide_body(%H, %row_limit, %waves, %QH0, %KH0, %capacity, %window, %pool0, %slots0, %scale, %stride0, %ko, %vo, %co, %mo, %qo, %so, %oo, %control, %map, %query, %cache, %state, %output) : (index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+func.def inline @llm.platform.attention.combine_wide_body(%H: index, %QH: index, %slots: index, %so: offset, %oo: offset, %state: buffer, %output: buffer, %valid: i1, %parts: index) {
+  %head0 = kernel.workgroup.id<x> : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %QH)] : index
+  %lane = kernel.subgroup.lane.id : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %negative = scalar.constant -3.4028234663852886e+38 : f32
+  %zero_value = scalar.constant 0.0 : f32
+  %thirtytwo = index.constant 32 : index
+  %columns = index.div %H, %thirtytwo : index
+  %first = index.mul %lane, %columns : index
+  %empty = vector.splatf 0.0 : vector<[%columns]xf32>
+  // A common maximum gives one scalar weight per partition for the whole lane.
+  %result = scf.if %valid -> (vector<[%columns]xf32>) {
+    %record_values = index.add %H, %two : index
+    %column = index.add %first, %two : index
+    %partials = buffer.view %state[%so] : buffer -> view<[%QH]x[%slots]x[%record_values]xf32>
+    %max = scf.for %part = [%zero to %parts step %one](%old = %negative : f32) -> (f32) {
+      %pm = view.load %partials[%head, %part, 0] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
+      %next = scalar.maxnumf %old, %pm : f32
+      scf.yield %next : f32
+    }
+    %d, %n = scf.for %part = [%zero to %parts step %one](%old_d = %zero_value : f32, %old_n = %empty : vector<[%columns]xf32>) -> (f32, vector<[%columns]xf32>) {
+      %pm = view.load %partials[%head, %part, 0] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
+      %pd = view.load %partials[%head, %part, 1] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
+      %pn = vector.load %partials[%head, %part, %column] : view<[%QH]x[%slots]x[%record_values]xf32> -> vector<[%columns]xf32>
+      %shift = scalar.subf %pm, %max : f32
+      %weight = scalar.expf<afn> %shift : f32
+      %weight_v = vector.splat %weight : vector<[%columns]xf32>
+      %next_d = scalar.fmaf %pd, %weight, %old_d : f32
+      %next_n = vector.fmaf %pn, %weight_v, %old_n : vector<[%columns]xf32>
+      scf.yield %next_d, %next_n : f32, vector<[%columns]xf32>
+    }
+    %unit = scalar.constant 1.0 : f32
+    %inverse = scalar.divf %unit, %d : f32
+    %inv = vector.splat %inverse : vector<[%columns]xf32>
+    %normalized = vector.mulf %n, %inv : vector<[%columns]xf32>
+    scf.yield %normalized : vector<[%columns]xf32>
+  } else {
+    scf.yield %empty : vector<[%columns]xf32>
+  }
+  %out = buffer.view %output[%oo] : buffer -> view<[%QH]x[%H]xf32>
+  vector.store %result, %out[%head, %first] : vector<[%columns]xf32>, view<[%QH]x[%H]xf32>
+  func.return
 }
 
 kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.combine_decode_wide_state(%heads0: index) {
@@ -314,39 +420,23 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.combine_d
   %H = index.assume %H0 [range(%H0, 256, 512), multiple_of(%H0, 256)] : index
   %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
   %slots = index.assume %slots0 [range(%slots0, 1, 64)] : index
-  %head0 = kernel.workgroup.id<x> : index
-  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %QH)] : index
-  %lane0 = kernel.workitem.id<x> : index
-  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
-  %valid, %begin, %visible, %parts0 = func.call readonly @llm.attention.decode_interval(%capacity, %window, %slots, %co, %control) : (index, index, index, offset, buffer) -> (i1, index, index, index)
-  %parts = index.assume %parts0 [range(%parts0, 1, 64), le(%parts0, %slots)] : index
-  %zero = index.constant 0 : index
+  %valid, %begin, %visible, %parts = func.call readonly @llm.attention.decode_interval(%capacity, %window, %slots, %co, %control) : (index, index, index, offset, buffer) -> (i1, index, index, index)
+  func.call @llm.platform.attention.combine_wide_body(%H, %QH, %slots, %so, %oo, %state, %output, %valid, %parts) : (index, index, index, offset, offset, buffer, buffer, i1, index)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.combine_decode_wide_rows(%heads0: index, %rows0: index) {
+  %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
+  %rows = index.assume %rows0 [range(%rows0, 1, 64)] : index
   %one = index.constant 1 : index
-  %two = index.constant 2 : index
-  %negative = scalar.constant -3.4028234663852886e+38 : f32
-  %zero_value = scalar.constant 0.0 : f32
-  // Literal launch extent; each lane independently finalizes its wide columns.
-  %step = index.constant 32 : index
-  scf.for %dim = [%lane to %H step %step] {
-    %value = scf.if %valid -> (f32) {
-      %record_values = index.add %H, %two : index
-      %column = index.add %dim, %two : index
-      %partials = buffer.view %state[%so] : buffer -> view<[%QH]x[%slots]x[%record_values]xf32>
-      %m, %d, %n = scf.for %part = [%zero to %parts step %one](%old_m = %negative : f32, %old_d = %zero_value : f32, %old_n = %zero_value : f32) -> (f32, f32, f32) {
-        %pm = view.load %partials[%head, %part, 0] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
-        %pd = view.load %partials[%head, %part, 1] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
-        %pn = view.load %partials[%head, %part, %column] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
-        %next_m, %next_d, %next_n = func.call @llm.attention.merge_partial_f32(%old_m, %old_d, %old_n, %pm, %pd, %pn) : (f32, f32, f32, f32, f32, f32) -> (f32, f32, f32)
-        scf.yield %next_m, %next_d, %next_n : f32, f32, f32
-      }
-      %normalized = scalar.divf<nnan|ninf|nsz|arcp> %n, %d : f32
-      scf.yield %normalized : f32
-    } else {
-      // A direct invalid combine does not inspect stale/poisoned state.
-      scf.yield %zero_value : f32
-    }
-    %out = buffer.view %output[%oo] : buffer -> view<[%QH]x[%H]xf32>
-    view.store %value, %out[%head, %dim] : f32, view<[%QH]x[%H]xf32>
-  }
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%heads, %one, %rows) workgroup_size(%threads, %one, %one) : index
+} launch(%H: index, %QH: index, %rows: index, %capacity: index, %slots: index, %co: offset, %obase: offset, %control: buffer, %state: buffer, %output: buffer) {
+  %row0 = kernel.workgroup.id<z> : index
+  %row = index.assume %row0 [range(%row0, 0, 65534), lt(%row0, %rows)] : index
+  %valid, %visible, %parts = func.call @llm.platform.attention.wide_row_interval(%row, %rows, %capacity, %slots, %co, %control) : (index, index, index, index, offset, buffer) -> (i1, index, index)
+  %ooff, %so = func.call pure @llm.platform.attention.wide_row_offsets(%row, %H, %QH, %slots) : (index, index, index, index) -> (offset, offset)
+  %oo = index.add %obase, %ooff : offset
+  func.call @llm.platform.attention.combine_wide_body(%H, %QH, %slots, %so, %oo, %state, %output, %valid, %parts) : (index, index, index, offset, offset, buffer, buffer, i1, index)
   kernel.return
 }

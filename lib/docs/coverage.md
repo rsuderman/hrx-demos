@@ -1459,10 +1459,13 @@ packet policy, while the physical query/tile span stays bounded by C and the
 remaining context. Spark and padded Gemma4 retain strict count<=C. Inactive
 attended scratch is zero-defined without loading inactive Q/gates/maps.
 
-Existing Gemma4 H256/H512 wrappers keep literal scale1 and no gate. The scalar
-F32 traversal remains for counts<=16 and singleton decode. The shared selector
-admits divisible positive GQA groups through128 heads, C1..512, global or
-positive windows, and explicit dense or64-token-page layouts; it contains no
+Existing Gemma4 H256/H512 wrappers keep literal scale1 and no gate. The
+[wide split-KV provider](../platforms/amdgpu/gfx11/attention_decode_wide_shared.loom)
+uses Wave32 query-head tiles for global H512 singletons and small row batches
+with at least 128 visible keys. It shares F32 partials and the vector merge
+with the singleton wide provider. The
+shared selector admits divisible positive GQA groups through 128 heads, C1..512,
+global or positive windows, and dense or 64-token-page layouts; it contains no
 checkpoint-name routing. Numerical fixtures cover nonunit scale, cancellation,
 half-probability underflow, ragged/window/page edges, invalid packets and guards.
 [Attention benchmarks](../../benchmarks/attention/README.md) cover actual model

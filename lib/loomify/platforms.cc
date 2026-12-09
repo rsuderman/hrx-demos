@@ -19,7 +19,7 @@ const std::array<PlatformProfile, 2> &RegisteredPlatforms() {
         .indexed_experts_r8 = resources::kGfx11IndexedExpertsR8,
         .attention_h256_flash2 = resources::kGfx11AttentionH256Flash2,
         .chunked_gdn = resources::kGfx11ChunkedGdn,
-        .early_bindings = {},
+        .early_bindings = {{"llm.platform.attention.wide_split_rows"}},
     };
     PlatformProfile generic{
         "amdgpu:gfx11-generic",
@@ -42,6 +42,7 @@ const std::array<PlatformProfile, 2> &RegisteredPlatforms() {
         {"llm.platform.projection.m256", 512},
         {"llm.platform.attention.paged16.enabled"},
         {"llm.platform.attention.grouped_h128_decode"},
+        {"llm.platform.attention.wide_split_rows"},
         {"llm.platform.projection.singleton_qkv"},
         // Gemma4 owns the PLE callers and checks their row, layout and codec
         // policy.

@@ -29,6 +29,7 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
       "llm.platform.projection.decode_rows_enabled",
       "llm.platform.attention.paged16.enabled",
       "llm.platform.attention.grouped_h128_decode",
+      "llm.platform.attention.wide_split_rows",
       "llm.platform.projection.singleton_qkv",
       "llm.platform.projection.gemma4_singleton_gemv",
       "llm.platform.projection.raw_bulk_prefill",
@@ -49,8 +50,8 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
       expected.push_back(binding);
     expected.push_back("llm.platform.attention.llama_short_split");
     EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx1151"), capacity}), expected);
-    EXPECT_TRUE(
-        Keys({*SelectPlatform("amdgpu:gfx11-generic"), capacity}).empty());
+    EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx11-generic"), capacity}),
+              (std::vector<std::string_view>{shared[5]}));
   }
   EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx1151"), 512}),
             (std::vector<std::string_view>{
@@ -65,6 +66,7 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
                 shared[5],
                 shared[6],
                 shared[7],
+                shared[8],
                 "llm.platform.attention.direct_flash2",
                 "llm.platform.attention.llama_short_split",
                 "llm.platform.attention.llama_direct_value_cache",
