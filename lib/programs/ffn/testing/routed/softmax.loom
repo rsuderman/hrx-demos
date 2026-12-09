@@ -5,9 +5,9 @@ func.decl @llm.routing.softmax_select(%C: index, %row: index, %experts: index, %
 
 func.decl @llm.experts.active(%C: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
 
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
-kernel.def target(@llm.platform.experts.wave32) @routed.fixed_softmax4(%tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @routed.fixed_softmax4(%tokens: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %one, %one) workgroup_size(%threads, %one, %one) : index

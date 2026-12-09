@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]
 
-amdgpu.target<gfx11-generic> @qwen4exp_q8_wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.wave32
 
 func.decl @qwen4exp_token_count(%count: buffer, %capacity: index) -> (index)
 
@@ -10,7 +10,7 @@ func.decl pure @qwen4exp_token_workers(%capacity: index, %groups: index, %units:
 
 func.decl @ggml.q8_0.bf16_partial(%width: index, %input_origin: offset, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32)
 
-kernel.def target(@qwen4exp_q8_wave32) @qwen4exp_q8_project(%columns: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_q8_project(%columns: index) {
   %four = index.constant 4 : index
   %tail = index.constant 3 : index
   %padded = index.add %columns, %tail : index

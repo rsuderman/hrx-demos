@@ -1,10 +1,10 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-target.decl @llm.platform.projection.q6k.canonical.wave32
+target.decl @llm.platform.target.wave32
 
 template.decl @llm.platform.projection.packed_q8.small_rows(%tag: index, %rows_per_group: index, %rows0: index, %width0: index, %columns0: index, %active_rows: index, %q8_input: buffer, %weight: buffer, %output: buffer)
 
-kernel.def target(@llm.platform.projection.q6k.canonical.wave32) @llm.projection.q6k_q8_quad(%rows: index, %width: index, %columns: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.projection.q6k_q8_quad(%rows: index, %width: index, %columns: index) {
   %one = index.constant 1 : index
   %three = index.constant 3 : index
   %four = index.constant 4 : index

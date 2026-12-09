@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Curated from loom-pipeline/llm/motifs/ggml/linear_q4k_q8_1_x4.loom at0aed77a.
 // Independently maintained ordinary canonical Qwen closure.
-target.decl @llm.platform.projection.q4k.canonical.wave32
+target.decl @llm.platform.target.wave32
 
 config.decl @ggml.linear_q4k_q8_1_x4.token_capacity : %value: index where [range(%value, 1, 2048)]
 
@@ -132,7 +132,7 @@ func.def pure inline @llm.projection.canonical_pair_grid(%token_count: index, %o
   func.return %tiles, %token_count : index, index
 }
 
-kernel.def target(@llm.platform.projection.q4k.canonical.wave32) @llm.projection.q4k_swiglu(%token_count: index, %input_size: index, %output_size: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.projection.q4k_swiglu(%token_count: index, %input_size: index, %output_size: index) {
   %subgroup = target.subgroup.size : index
   %tiles, %rows = func.call pure @llm.projection.canonical_pair_grid(%token_count, %output_size, %subgroup) : (index, index, index) -> (index, index)
   %one = index.constant 1 : index
@@ -143,7 +143,7 @@ kernel.def target(@llm.platform.projection.q4k.canonical.wave32) @llm.projection
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.q4k.canonical.wave32) @llm.projection.q4k_swiglu_active(%token_count: index, %input_size: index, %output_size: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.projection.q4k_swiglu_active(%token_count: index, %input_size: index, %output_size: index) {
   %subgroup = target.subgroup.size : index
   %tiles, %rows = func.call pure @llm.projection.canonical_pair_grid(%token_count, %output_size, %subgroup) : (index, index, index) -> (index, index)
   %one = index.constant 1 : index
@@ -187,7 +187,7 @@ template.def<@llm.projection.canonical_pair_body> device @llm_canonical_pair_bod
   template.return
 }
 
-kernel.def target(@llm.platform.projection.q4k.canonical.wave32) @llm.projection.canonical_swiglu(%gate_tag: index, %up_tag: index, %token_count: index, %input_size: index, %output_size: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.projection.canonical_swiglu(%gate_tag: index, %up_tag: index, %token_count: index, %input_size: index, %output_size: index) {
   %subgroup = target.subgroup.size : index
   %tiles, %rows = func.call pure @llm.projection.canonical_pair_grid(%token_count, %output_size, %subgroup) : (index, index, index) -> (index, index)
   %one = index.constant 1 : index
@@ -199,7 +199,7 @@ kernel.def target(@llm.platform.projection.q4k.canonical.wave32) @llm.projection
 }
 
 // A static codec adapter keeps template facts available during module linking.
-kernel.def target(@llm.platform.projection.q4k.canonical.wave32) @llm.projection.q5k_swiglu(%token_count: index, %input_size: index, %output_size: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.projection.q5k_swiglu(%token_count: index, %input_size: index, %output_size: index) {
   %subgroup = target.subgroup.size : index
   %tiles, %rows = func.call pure @llm.projection.canonical_pair_grid(%token_count, %output_size, %subgroup) : (index, index, index) -> (index, index)
   %one = index.constant 1 : index

@@ -77,7 +77,7 @@ def codec_check(tag, encoded, rounded, width, columns):
     data = b"".join(struct.pack("<e", v) for row in rounded for v in row)
     return (
         h.bank(name + ".half", data)
-        + f"""kernel.def target(@llm.platform.projection.scaled_f16.wave32) @{name}.kernel(%K:index,%N:index) {{
+        + f"""kernel.def target(@llm.platform.target.wave32) @{name}.kernel(%K:index,%N:index) {{
   %one=index.constant 1:index
   %groups=index.constant {(size+4095)//4096}:index
   %threads=index.constant 256:index
@@ -186,7 +186,7 @@ def emit(destination, width=256, logical_capacity=0, public_route=False):
     out = [
         "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
         h.fixture_config(tokens=512),
-        "target.decl @llm.platform.projection.scaled_f16.wave32\n",
+        "target.decl @llm.platform.target.wave32\n",
         "template.decl @ggml.qk.f16_fma16(%tag:index,%weight:buffer,%row:offset,%column:index) -> (vector<16xf16>)\n",
         "kernel.decl @llm.projection.prepare_scaled_f16(%C:index,%P:index,%K:index) launch(%C:index,%P:index,%K:index,%origin:offset,%count:buffer,%input:buffer,%scales:buffer,%output:buffer)\n",
         "kernel.decl @llm.platform.regular_matmul(%tag:index,%M:index,%N:index,%logical_capacity: index,%rows:index,%K:index,%columns:index,%depth:index,%factor:index,%arithmetic:index) launch(%tag:index,%M:index,%N:index,%logical_capacity: index,%rows:index,%K:index,%columns:index,%depth:index,%factor:index,%arithmetic:index,%count:buffer,%input:buffer,%scales:buffer,%weight:buffer,%output:buffer)\n",

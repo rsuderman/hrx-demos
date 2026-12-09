@@ -5,7 +5,7 @@ func.decl @llm.routing.project_f32(%tokens: index, %token: index, %experts: inde
 
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
 
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.def public inline @llm.routing.softmax_select(%tokens: index, %token: index, %experts: index, %topk: index, %biased: i1, %logits: buffer, %bias: buffer, %ids: buffer, %weights: buffer) {
   %origin = index.constant 0 : offset
@@ -73,7 +73,7 @@ func.def public inline @llm.routing.softmax_select(%tokens: index, %token: index
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_selected_topk(%tokens: index, %experts: index, %width: index, %topk: index, %has_bias: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_selected_topk(%tokens: index, %experts: index, %width: index, %topk: index, %has_bias: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %one, %one) workgroup_size(%threads, %one, %one) : index

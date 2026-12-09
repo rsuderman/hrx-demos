@@ -17,7 +17,7 @@ func.decl @qwen4exp_qsa_physical_token(%rows: buffer, %row: index, %position: in
 
 func.decl @qwen4exp_qsa_cache_origin(%rows: buffer, %row: index, %plane_origin: offset) -> (offset)
 
-amdgpu.target<gfx11-generic> @qwen4exp_qsa_attention_wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.wave32
 
 func.decl @qwen4exp_qsa_normalize_rotate(%width: index, %position: index, %input: buffer, %input_origin: offset, %weight: buffer, %output: buffer, %output_origin: offset, %output_group_stride: index)
 
@@ -87,7 +87,7 @@ template.def<@qwen4exp.qsa.qsa_append_kv> device @qwen4exp_qsa_append_kv_body(%m
   template.return
 }
 
-kernel.def target(@qwen4exp_qsa_attention_wave32) @qwen4exp_qsa_append_kv(%neural_enabled: i1) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_append_kv(%neural_enabled: i1) {
   %heads = index.constant 2 : index
   %tokens = config.get @loomify.model.token_capacity : index
   %wave_width = index.constant 32 : index

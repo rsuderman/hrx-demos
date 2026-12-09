@@ -30,7 +30,7 @@ config.decl @llm.platform.attention.h256.query_tile_rows : %rows: index where [r
 
 config.decl @llm.platform.attention.h256.workgroup_size : %threads: index where [range(%threads, 1, 1024)]
 
-target.decl @llm.platform.attention.h256_prefill.wave64
+target.decl @llm.platform.target.wave64
 
 config.decl @loomify.attention.cache_capacity : %value: index where [range(%value, 1, 262144)]
 
@@ -54,7 +54,7 @@ template.def<@qwen38.attention.wmma> device @qwen38_attention_wmma(%logical_capa
   template.return
 }
 
-kernel.def target(@llm.platform.attention.h256_prefill.wave64) export("qwen38_attention_prefill_f16_wmma") @qwen38_attention_prefill_f16_wmma(%token_count0: index) {
+kernel.def target(@llm.platform.target.wave64) export("qwen38_attention_prefill_f16_wmma") @qwen38_attention_prefill_f16_wmma(%token_count0: index) {
   %token_count = index.assume %token_count0 [range(%token_count0, 1, 512)] : index
   %c1 = index.constant 1 : index
   %c16 = config.get @llm.platform.attention.h256.query_tile_rows : index

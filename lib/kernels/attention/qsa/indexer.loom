@@ -27,11 +27,11 @@ func.decl @qwen4exp_qsa_cache_origin(%rows: buffer, %row: index, %plane_origin: 
 
 func.decl @qwen4exp_qsa_row_state(%rows: buffer, %row: index, %position: index, %layer_origin: offset) -> (offset, offset)
 
-amdgpu.target<gfx11-generic> @qwen4exp_qsa_wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.wave32
 
 func.decl @qwen4exp_qsa_rotary_coefficients(%position: index, %pair: index) -> (bf16, bf16)
 
-kernel.def target(@qwen4exp_qsa_wave32) @qwen4exp_qsa_index_dot(%count: index, %width: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_index_dot(%count: index, %width: index) {
   %c4 = index.constant 4 : index
   %groups = index.div %width, %c4 : index
   %threads = index.constant 128 : index
@@ -183,7 +183,7 @@ template.def<@qwen4exp.qsa.qsa_prepare_queries> device @qwen4exp_qsa_prepare_que
 
 // Four wave-private queries share a physical group. The target bounds the
 // group count; waves walk the live packed prefix without shared scratch.
-kernel.def target(@qwen4exp_qsa_wave32) @qwen4exp_qsa_prepare_queries(%neural_enabled: i1, %heads: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_prepare_queries(%neural_enabled: i1, %heads: index) {
   %units = target.execution.unit.count : index
   %workers = func.call pure @qwen4exp_qsa_query_workers(%heads, %units) : (index, index) -> (index)
   %threads = index.constant 128 : index
@@ -199,7 +199,7 @@ kernel.def target(@qwen4exp_qsa_wave32) @qwen4exp_qsa_prepare_queries(%neural_en
   kernel.return
 }
 
-kernel.def target(@qwen4exp_qsa_wave32) @qwen4exp_qsa_pool_blocks(%neural_enabled: i1) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_pool_blocks(%neural_enabled: i1) {
   %tokens = config.get @loomify.model.token_capacity : index
   %wave_width = index.constant 32 : index
   %maximum_waves = index.constant 4 : index
@@ -321,7 +321,7 @@ template.def<@qwen4exp.qsa.qsa_prepare_blocks> device @qwen4exp_qsa_prepare_bloc
   template.return
 }
 
-kernel.def target(@qwen4exp_qsa_wave32) @qwen4exp_qsa_prepare_blocks(%neural_enabled: i1) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_prepare_blocks(%neural_enabled: i1) {
   %tokens = config.get @loomify.model.token_capacity : index
   %wave_width = index.constant 32 : index
   %maximum_waves = index.constant 4 : index
@@ -426,7 +426,7 @@ template.def<@qwen4exp.qsa.qsa_publish_tail.body> device @qwen4exp_qsa_publish_t
   template.return
 }
 
-kernel.def target(@qwen4exp_qsa_wave32) @qwen4exp_qsa_publish_tail(%neural_enabled: i1) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_publish_tail(%neural_enabled: i1) {
   %span_capacity = index.constant 1 : index
   %spans = func.call pure @qwen4exp_qsa_span_workers(%span_capacity) : (index) -> (index)
   %threads = index.constant 32 : index

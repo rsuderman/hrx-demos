@@ -7,7 +7,7 @@ func.decl @llm.routing.normalize_selected(%probability: f32, %total: f32) -> (f3
 
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
 
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.def public inline @llm.routing.sigmoid_score(%logit: f32, %bias: f32) -> (f32, f32) {
   %probability = scalar.logisticf<afn> %logit : f32
@@ -101,7 +101,7 @@ func.def public inline @llm.routing.sigmoid_select(%tokens: index, %token: index
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.routing.sigmoid_topk(%tokens: index, %experts: index, %width: index, %topk: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.routing.sigmoid_topk(%tokens: index, %experts: index, %width: index, %topk: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -138,7 +138,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.routing.sigmoid_topk(%token
 }
 
 // Load precomputed logits into invocation-local workgroup storage.
-kernel.def target(@llm.platform.experts.wave32) @llm.routing.sigmoid_topk_from_logits(%tokens: index, %experts: index, %topk: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.routing.sigmoid_topk_from_logits(%tokens: index, %experts: index, %topk: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %one, %one) workgroup_size(%threads, %one, %one) : index

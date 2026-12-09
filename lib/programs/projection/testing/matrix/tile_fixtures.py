@@ -40,12 +40,16 @@ def emit():
         "kernel.decl @llm.projection.prepare_scaled_f16(%C:index,%P:index,%K:index) launch(%C:index,%P:index,%K:index,%origin:offset,%count:buffer,%input:buffer,%scales:buffer,%output:buffer)\n"
     )
     for tag in (12, 14):
-        for tile in (64, 128, 256):
+        for tile in (64, 128):
             suffix = "" if tile == 64 else f"_m{tile}"
             symbol = f"llm.platform.q{4 if tag==12 else 6}k_scaled_f16_store{suffix}"
             out.append(
                 f"kernel.decl @{symbol}(%P:index,%K:index,%N:index) launch(%P:index,%K:index,%N:index,%count:buffer,%input:buffer,%scales:buffer,%weight:buffer,%output:buffer)\n"
             )
+        donor = f"llm.platform.q{4 if tag==12 else 6}k_donor_m256"
+        out.append(
+            f"kernel.decl @{donor}(%P:index,%N:index) launch(%P:index,%K:index,%N:index,%input:buffer,%scales:buffer,%weight:buffer,%output:buffer)\n"
+        )
     out.append(
         """// Inputs in these tile fixtures are exact small dyadics, so power-of-two
 // preparation has scale/inverse1 for each active row (including zero rows).
@@ -117,9 +121,17 @@ func.def @tile.expected_preparation(%C:index,%P:index,%K:index,%active:index,%in
             )
             name = f"tiled_q{tag}_m{tile}_c{capacity}_a{active}_k{k}_n{n}_{boundary}"
             wb = n * (k // 256) * {12: 144, 14: 210}[tag]
-            symbol = f"llm.platform.q{4 if tag==12 else 6}k_scaled_f16_store" + (
-                "" if selected == 64 else f"_m{selected}"
-            )
+            codec = "q4k" if tag == 12 else "q6k"
+            # The current M256 store accepts full tiles. Its partial and
+            # invalid packets continue through a count-guarded base64 store.
+            use_donor = selected == 256 and active == p and not overflow
+            if use_donor:
+                symbol = f"llm.platform.{codec}_donor_m256"
+                launch = f"kernel.launch @{symbol}[%P,%N](%P,%K,%N,%half,%scales,%weight,%output) : [index,index](index,index,index,buffer,buffer,buffer,buffer)"
+            else:
+                suffix = "_m128" if selected == 128 else ""
+                symbol = f"llm.platform.{codec}_scaled_f16_store{suffix}"
+                launch = f"kernel.launch @{symbol}[%P,%K,%N](%P,%K,%N,%count,%half,%scales,%weight,%output) : [index,index,index](index,index,index,buffer,buffer,buffer,buffer,buffer)"
             out.append(
                 f"""func.def @{name}.init(%input:buffer,%weight:buffer,%count:buffer,%scales:buffer,%half:buffer) {{
   %zero = index.constant 0 : index
@@ -198,7 +210,7 @@ func.def @tile.expected_preparation(%C:index,%P:index,%K:index,%active:index,%in
   %N = index.constant {n} : index
   %origin = index.constant 0 : offset
 {'' if prepared else '  kernel.launch @llm.projection.prepare_scaled_f16[%C,%P,%K](%C,%P,%K,%origin,%count,%input,%scales,%half) : [index,index,index](index,index,index,offset,buffer,buffer,buffer,buffer)'}
-  kernel.launch @{symbol}[%P,%K,%N](%P,%K,%N,%count,%half,%scales,%weight,%output) : [index,index,index](index,index,index,buffer,buffer,buffer,buffer,buffer)
+  {launch}
   command.return
 }}
 func.def @{name}.expected(%input:buffer,%weight:buffer,%count:buffer,%scales:buffer,%half:buffer,%output:buffer) {{
@@ -249,8 +261,13 @@ func.def @{name}.expected(%input:buffer,%weight:buffer,%count:buffer,%scales:buf
                 if active < p
                 else ""
             )
+            requirement = (
+                '  check.requires<hal.amdgpu.target> {target = "gfx1151"}\n'
+                if use_donor
+                else ""
+            )
             out.append(f"""check.scenario @{name}.case {{
-  check.trial[1](%trial:index,%entropy:check.entropy) {{
+{requirement}  check.trial[1](%trial:index,%entropy:check.entropy) {{
     %input_owner = check.generate.fill value(-777.0) : tensor<{capacity*k+8}xf32>
     %input = check.tensor.view %input_owner offset(16) : tensor<{capacity*k+8}xf32> -> tensor<{capacity*k}xf32>
     %weight_owner = check.generate.fill value(17) : tensor<{wb+32}xi8>

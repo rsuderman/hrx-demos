@@ -7,7 +7,7 @@
 
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
 
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl pure @llm.experts.selected_launch_count(%groups: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index)
 
@@ -35,7 +35,7 @@ func.def inline @llm.experts.pack_split_q8_body(%rows_arg: index, %width_arg: in
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.pack_split_q8(%rows: index, %width: index, %active_rows: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.pack_split_q8(%rows: index, %width: index, %active_rows: index) {
   %c1 = index.constant 1 : index
   %c32 = index.constant 32 : index
   %c63 = index.constant 63 : index
@@ -49,7 +49,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.pack_split_q8(%rows
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.pack_split_q8_small(%rows: index, %width: index, %active_rows: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.pack_split_q8_small(%rows: index, %width: index, %active_rows: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %c32 = index.constant 32 : index
   %c63 = index.constant 63 : index

@@ -1,10 +1,10 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-target.decl @llm.platform.projection.scaled_f16.wave32
+target.decl @llm.platform.target.wave32
 
 template.decl @llm.platform.projection.paired_scaled_f16.body(%gate_tag: index, %up_tag: index, %depth: index, %factor: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %w2: buffer, %y: buffer)
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.q4k_scaled_f16_swiglu") @llm.platform.q4k_scaled_f16_swiglu(%rows: index, %input_width: index, %n: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.q4k_scaled_f16_swiglu") @llm.platform.q4k_scaled_f16_swiglu(%rows: index, %input_width: index, %n: index) {
   %c1 = index.constant 1 : index
   %c64 = index.constant 64 : index
   %c256 = index.constant 256 : index
@@ -20,7 +20,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.paired_scaled_f16_swiglu") @llm.platform.paired_scaled_f16_swiglu(%gate_tag: index, %up_tag: index, %depth: index, %factor: index, %rows: index, %input_width: index, %n: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.paired_scaled_f16_swiglu") @llm.platform.paired_scaled_f16_swiglu(%gate_tag: index, %up_tag: index, %depth: index, %factor: index, %rows: index, %input_width: index, %n: index) {
   %c1 = index.constant 1 : index
   %c64 = index.constant 64 : index
   %c256 = index.constant 256 : index

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Select the row-group-8 geometry for the qualified 64-token batch.
 
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl pure @llm.experts.selected_launch_count(%groups: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index)
 
@@ -31,7 +31,7 @@ func.def pure inline @llm.experts.indexed_live_assignments(%capacity: index, %fa
   func.return %selected : index
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_r8_swiglu(%gate_tag: index, %up_tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_r8_swiglu(%gate_tag: index, %up_tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 64 : index
   %selection_M = index.div %tokens, %fanout : index
@@ -62,7 +62,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_r8_swiglu(%
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_r8_down(%tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_r8_down(%tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 32 : index
   %selection_M = index.div %tokens, %fanout : index

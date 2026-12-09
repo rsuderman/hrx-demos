@@ -66,6 +66,7 @@ loom_merge(
         "//lib/kernels/attention:split_context_h128.loom",
         "//lib/programs/decoder:attention_gqa2.loom",
         "//lib/programs/decoder:attention_prefill.loom",
+        "//lib/programs/decoder:attention_prefill_config",
         "//lib/programs/attention:prefill_gated.loom",
     ],
     output_format = form,

@@ -24,7 +24,7 @@ def main():
     out = h.Emit()
     ret = "vector<8xf32>,vector<8xf32>,vector<8xf32>,vector<8xf32>"
     out.add(
-        "target.decl @llm.platform.projection.scaled_f16.wave32\ntemplate.decl @llm.platform.gfx11.mma_f16_pair_16x32x64(%L:index,%G:index,%U:index,%depth:index,%factor:index,%lhs:view<16x[%L]xf16>,%gate:view<32x[%G]xf16>,%up:view<32x[%U]xf16>,%g0:vector<8xf32>,%g1:vector<8xf32>,%u0:vector<8xf32>,%u1:vector<8xf32>)->("
+        "target.decl @llm.platform.target.wave32\ntemplate.decl @llm.platform.gfx11.mma_f16_pair_16x32x64(%L:index,%G:index,%U:index,%depth:index,%factor:index,%lhs:view<16x[%L]xf16>,%gate:view<32x[%G]xf16>,%up:view<32x[%U]xf16>,%g0:vector<8xf32>,%g1:vector<8xf32>,%u0:vector<8xf32>,%u1:vector<8xf32>)->("
         + ret
         + ")"
     )
@@ -90,7 +90,7 @@ def main():
             )
         args = list(arrays)
         out.add(
-            f"""kernel.def target(@llm.platform.projection.scaled_f16.wave32) @{name}.kernel() {{
+            f"""kernel.def target(@llm.platform.target.wave32) @{name}.kernel() {{
   %one=index.constant 1:index
   %threads=index.constant {waves*32}:index
   kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%threads,%one,%one):index

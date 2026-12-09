@@ -3,7 +3,7 @@
 // Gemma4 E2B wide singleton schedules from Loom-fun revision
 // 1504485a07eaf6a85ac8fc5f9603026ae287ccc9. The adapter reuses Loomify's
 // F32 query and adjacent F16 K/V planes via the supplied cache origin.
-target.decl @llm.platform.attention.decode.wave32
+target.decl @llm.platform.target.wave32
 
 func.def inline @llm.platform.attention.paged16.kv_offset(%origins: buffer, %row: index, %position: index, %blocks: index, %plane: index, %pool: index) -> (offset) {
   %c1 = index.constant 1 : index
@@ -97,7 +97,7 @@ func.def inline @llm.platform.attention.paged16.h512_active_parts(%visible: inde
   func.return %ra : index
 }
 
-kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.paged16.h256_fused(%tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.paged16.h256_fused(%tokens: index) {
   %c1 = index.constant 1 : index
   %ckvh = index.constant 1 : index
   %cS = index.constant 64 : index
@@ -1370,7 +1370,7 @@ kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention
   kernel.return
 }
 
-kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.paged16.h512_split(%tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.paged16.h512_split(%tokens: index) {
   %c1 = index.constant 1 : index
   %ckvh = index.constant 1 : index
   %cS = index.constant 64 : index
@@ -2748,7 +2748,7 @@ kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention
   kernel.return
 }
 
-kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.paged16.h512_long_split(%tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.paged16.h512_long_split(%tokens: index) {
   %c1 = index.constant 1 : index
   %cqb = index.constant 2 : index
   %cS = index.constant 64 : index
@@ -3616,7 +3616,7 @@ kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention
   kernel.return
 }
 
-kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.paged16.h512_merge(%tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.paged16.h512_merge(%tokens: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   %cqh = index.constant 8 : index

@@ -7,7 +7,7 @@
 
 config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]
 
-amdgpu.target<gfx11-generic> @qwen4exp_gdn_wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.wave32
 
 func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
 
@@ -102,7 +102,7 @@ template.def<@qwen4exp.gdn_convolve.body> device @qwen4exp_gdn_convolve_body(%ca
   template.return
 }
 
-kernel.def target(@qwen4exp_gdn_wave32) @qwen4exp_gdn_convolve(%active_spans: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_gdn_convolve(%active_spans: index) {
   %groups = index.constant 20 : index
   %threads = index.constant 128 : index
   %c1 = index.constant 1 : index
@@ -254,7 +254,7 @@ template.def<@qwen4exp.gdn_recur.body> device @qwen4exp_gdn_recur_body(%capacity
   template.return
 }
 
-kernel.def target(@qwen4exp_gdn_wave32) @qwen4exp_gdn_recur(%span_count: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_gdn_recur(%span_count: index) {
   %work_per_span = index.constant 192 : index
   %groups_per_unit = index.constant 4 : index
   %units = target.execution.unit.count : index
@@ -278,7 +278,7 @@ kernel.def target(@qwen4exp_gdn_wave32) @qwen4exp_gdn_recur(%span_count: index) 
 // A workgroup visits a contiguous 256-token panel, with independent waves
 // owning rows. Paneling bounds the launch and keeps neighboring heads on the
 // same input region without changing the per-row subgroup reduction.
-kernel.def target(@qwen4exp_gdn_wave32) @qwen4exp_gdn_gate(%live_rows: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_gdn_gate(%live_rows: index) {
   %heads = index.constant 48 : index
   %tokens = config.get @loomify.model.token_capacity : index
   %wave_size = index.constant 32 : index

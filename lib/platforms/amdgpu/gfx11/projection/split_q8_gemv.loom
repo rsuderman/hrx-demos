@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 
-target.decl @llm.platform.projection.split_q8.wave32
+target.decl @llm.platform.target.wave32
 
 config.decl @ggml.quantize_q8_1_x4.group_capacity : index
 
@@ -29,7 +29,7 @@ func.def inline @llm.platform.projection.split_q8_active(%fixed_count: i32, %str
   func.return %active : i1
 }
 
-kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.pack_split_q8_singleton(%width: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.projection.pack_split_q8_singleton(%width: index) {
   %one = index.constant 1 : index
   %lanes = index.constant 64 : index
   %elements = index.constant 2048 : index
@@ -345,7 +345,7 @@ template.def<@llm.platform.projection.split_q8_gemv_body> device @llm_platform_p
   template.return
 }
 
-kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.split_q8_gemv_64(%tag: index, %K: index, %N: index, %tile: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.projection.split_q8_gemv_64(%tag: index, %K: index, %N: index, %tile: index) {
   %threads = index.constant 64 : index
   %one = index.constant 1 : index
   %tiles = index.div %N, %tile : index
@@ -356,7 +356,7 @@ kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projec
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.split_q8_gemv_128(%tag: index, %K: index, %N: index, %tile: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.projection.split_q8_gemv_128(%tag: index, %K: index, %N: index, %tile: index) {
   %threads = index.constant 128 : index
   %one = index.constant 1 : index
   %tiles = index.div %N, %tile : index
@@ -367,7 +367,7 @@ kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projec
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.split_q8_gemv_256(%tag: index, %K: index, %N: index, %tile: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.projection.split_q8_gemv_256(%tag: index, %K: index, %N: index, %tile: index) {
   %threads = index.constant 256 : index
   %one = index.constant 1 : index
   %tiles = index.div %N, %tile : index
@@ -378,7 +378,7 @@ kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projec
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.split_q8_gemv_512(%tag: index, %K: index, %N: index, %tile: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.projection.split_q8_gemv_512(%tag: index, %K: index, %N: index, %tile: index) {
   %threads = index.constant 512 : index
   %one = index.constant 1 : index
   %tiles = index.div %N, %tile : index

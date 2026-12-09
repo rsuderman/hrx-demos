@@ -21,6 +21,7 @@ genrule(
     testonly = True,
     srcs = [
         "programs.loom",
+        "//lib/programs/decoder:attention_prefill_config",
         "//lib/kernels/llama:configured_provider_sources",
         "//lib/kernels/decoder:implementation_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
@@ -307,6 +308,7 @@ loom_checks(
     testonly = True,
     srcs = [
         "programs_gqa4_h" + str(width) + ".loom",
+        "//lib/programs/decoder:attention_prefill_config",
         "//lib/kernels/llama:configured_provider_sources",
         "//lib/kernels/decoder:implementation_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
@@ -356,12 +358,14 @@ loom_checks(
     48,
 ]]
 
-# The adapter declares the route key itself. Merge it separately so
-# model_config's default is supplied by the other fixture compilation units.
+# The complete adapter is needed by checks that call ordinary prefill.
 loom_merge(
     name = "ordinary_prefill_adapter",
     testonly = True,
-    srcs = ["//lib/programs/decoder:attention_prefill.loom"],
+    srcs = [
+        "//lib/programs/decoder:attention_prefill.loom",
+        "//lib/programs/decoder:attention_prefill_config",
+    ],
 )
 
 [loom_merge(
@@ -567,6 +571,7 @@ loom_checks(
     srcs = [
         ":gqa4_h64_provider_" + form,
         "//lib/programs/decoder:attention_prefill.loom",
+        "//lib/programs/decoder:attention_prefill_config",
         "//lib/platforms/amdgpu/gfx11:attention_h128_rows.loom",
     ],
     output_format = form,

@@ -1006,8 +1006,8 @@ def emit_qk_finite_policy(helper, destination):
         "func.decl @llm.attention.flash_finite_fragment(%k:vector<16xf16>,%q:vector<16xf16>,%low:vector<16xf16>) -> (i1)"
     )
     out.add("""
-target.decl @llm.platform.attention.flash_prefill.wave32
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @flash.fixture.qk_finite() {
+target.decl @llm.platform.target.wave32
+kernel.def target(@llm.platform.target.wave32) @flash.fixture.qk_finite() {
   %one=index.constant 1:index
   %threads=index.constant 128:index
   kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%threads,%one,%one):index

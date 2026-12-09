@@ -30,7 +30,7 @@ def main():
         """func.decl @llm.platform.gfx11.dot32_f32_accumulate(%x:vector<32xf32>,%w:vector<32xf32>,%init:f32)->(f32)
 func.decl @llm.platform.gfx11.dot_f32_subgroup_sum(%local:f32)->(f32)
 template.decl @llm.platform.gfx11.dot_f32_wave_sum(%W:index,%parts:view<[%W]x8xf32>,%r:index)->(f32)
-target.decl @llm.platform.experts.wave32"""
+target.decl @llm.platform.target.wave32"""
     )
     for waves in (1, 2, 3, 4):
         for exact in (True, False):
@@ -89,7 +89,7 @@ target.decl @llm.platform.experts.wave32"""
             out.add(f"  func.call @{name}.reference(%output):(buffer)")
             out.end()
             out.add(
-                f"""kernel.def target(@llm.platform.experts.wave32) @{name}.kernel() {{
+                f"""kernel.def target(@llm.platform.target.wave32) @{name}.kernel() {{
   %one=index.constant 1:index
   %threads=index.constant {n}:index
   kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%threads,%one,%one):index

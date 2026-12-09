@@ -13,6 +13,7 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provide
     provider_srcs = [
         "config.loom",
         "//lib/architectures/qwen4exp:recurrent_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 ) for name, checks in [
     ("recurrence", "recurrent_checks.loom"),

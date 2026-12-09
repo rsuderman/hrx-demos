@@ -20,6 +20,12 @@ exports_files([
     "sink_attention.loom",
 ])
 
+# The route policy can link without the complete ordinary prefill adapter.
+loom_merge(
+    name = "attention_prefill_config",
+    srcs = ["attention_prefill_config.loom"],
+)
+
 filegroup(
     name = "implementation_sources",
     srcs = [

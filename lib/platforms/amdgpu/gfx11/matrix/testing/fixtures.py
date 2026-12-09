@@ -27,7 +27,7 @@ def main():
     raw = load(paths["real_weight_fixtures.py"], "mma_raw")
     out = h.Emit()
     out.add(
-        "template.decl @llm.platform.gfx11.mma_f16_16x32x64(%L:index,%R:index,%depth:index,%factor:index,%lhs:view<16x[%L]xf16>,%rhs:view<32x[%R]xf16>,%a0:vector<8xf32>,%a1:vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)\ntarget.decl @llm.platform.projection.scaled_f16.wave32"
+        "template.decl @llm.platform.gfx11.mma_f16_16x32x64(%L:index,%R:index,%depth:index,%factor:index,%lhs:view<16x[%L]xf16>,%rhs:view<32x[%R]xf16>,%a0:vector<8xf32>,%a1:vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)\ntarget.decl @llm.platform.target.wave32"
     )
     out.add(
         "template.decl @llm.platform.gfx11.mma_f16_16x32x64_nonnegative_parts(%L:index,%R:index,%depth:index,%factor:index,%lhs:view<16x[%L]xf16>,%rhs:view<32x[%R]xf16>,%a0:vector<8xf32>,%a1:vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)"
@@ -188,8 +188,7 @@ def main():
             next0, next1 = f"%chain{invocation}_0", f"%chain{invocation}_1"
             chain += f"  {next0},{next1}=template.apply<@{motif}>(%L,%R,%d1,%u1,%lhs,%rhs,{final0},{final1}):(index,index,index,index,view<16x[%L]xf16>,view<32x[%R]xf16>,vector<8xf32>,vector<8xf32>) -> (vector<8xf32>,vector<8xf32>)\n"
             final0, final1 = next0, next1
-        out.add(
-            f"""kernel.def target(@llm.platform.projection.scaled_f16.wave32) @{name}.kernel() {{
+        out.add(f"""kernel.def target(@llm.platform.target.wave32) @{name}.kernel() {{
   %one=index.constant 1:index
   %threads=index.constant 64:index
   kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%threads,%one,%one):index
@@ -248,8 +247,7 @@ def main():
 {chain}  vector.fragment.store<result> {final0},%s[%z,%z] shape [%c16,%c16]:vector<8xf32>,view<16x32xf32>
   vector.fragment.store<result> {final1},%s[%z,%c16] shape [%c16,%c16]:vector<8xf32>,view<16x32xf32>
   kernel.return
-}}"""
-        )
+}}""")
         args = ["left", "right", "first", "second"]
         out.func(name + ".init", args)
         for key in args[:2]:

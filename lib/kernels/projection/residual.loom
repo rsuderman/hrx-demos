@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Thin residual epilogues reuse the plain canonical dot/coordinate motifs.
-target.decl @llm.platform.projection.q4k.canonical.wave32
+target.decl @llm.platform.target.wave32
 
 template.decl @ggml.linear_q4k_q8_1_x4.body(%rows: index, %k: index, %n: index, %packed: buffer, %weight: buffer) -> (f32, index, index, i1, index, index)
 
@@ -41,7 +41,7 @@ template.def<@llm.projection.canonical_residual.body> device @llm_projection_can
   template.return
 }
 
-kernel.def target(@llm.platform.projection.q4k.canonical.wave32) @llm.projection.q4k_add_residual(%rows: index, %k: index, %n: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.projection.q4k_add_residual(%rows: index, %k: index, %n: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   %columns = index.assume %n [range(%n, 1, 262144)] : index

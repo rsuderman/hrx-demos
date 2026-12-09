@@ -1,6 +1,6 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl @llm.experts.decode_selected(%count: buffer, %ids: buffer, %slot: index) -> (i1, index)
 
@@ -15,7 +15,7 @@ template.decl @llm.platform.gfx11.dot_f32_wave_sum(%waves: index, %partials: vie
 func.decl @llm.experts.situ(%gate: f32, %up: f32) -> (f32)
 
 // One input group32 per thread; inactive threads do no numerical loads.
-kernel.def target(@llm.platform.experts.wave32) @llm.platform.experts.situ_gate_up_decode() {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.experts.situ_gate_up_decode() {
   %tiles = index.constant 144 : index
   %slots = index.constant 8 : index
   %one = index.constant 1 : index
@@ -145,7 +145,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.platform.experts.situ_gate_
 }
 
 // One input group32 per thread; inactive threads do no numerical loads.
-kernel.def target(@llm.platform.experts.wave32) @llm.platform.experts.situ_down_decode() {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.experts.situ_down_decode() {
   %tiles = index.constant 288 : index
   %slots = index.constant 8 : index
   %one = index.constant 1 : index

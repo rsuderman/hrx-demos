@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Unchanged finite dense block32 F32 reduction and selected launch wrappers.
 // Historical symbols/target ABI retained; grouped expert execution stays separate.
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
 
@@ -119,7 +119,7 @@ func.def inline @gemma4_dense_down_q5_0.body(%n_arg: index, %tokens_arg: index, 
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q5_0(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @gemma4_dense_down_q5_0(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 2 : index
@@ -130,7 +130,7 @@ kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q5_0(%n: inde
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q5_0.selected(%n: index, %tokens: index, %launch_rows: index) {
+kernel.def target(@llm.platform.target.wave32) @gemma4_dense_down_q5_0.selected(%n: index, %tokens: index, %launch_rows: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 2 : index
@@ -149,7 +149,7 @@ func.def inline @gemma4_dense_down_q8_0.body(%n_arg: index, %tokens_arg: index, 
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q8_0(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @gemma4_dense_down_q8_0(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 2 : index
@@ -160,7 +160,7 @@ kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q8_0(%n: inde
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @gemma4_dense_down_q8_0.selected(%n: index, %tokens: index, %launch_rows: index) {
+kernel.def target(@llm.platform.target.wave32) @gemma4_dense_down_q8_0.selected(%n: index, %tokens: index, %launch_rows: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 2 : index

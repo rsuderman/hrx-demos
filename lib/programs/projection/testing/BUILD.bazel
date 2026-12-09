@@ -121,6 +121,7 @@ loom_provider_checks(
     provider_name = "f32_rows_provider",
     provider_srcs = [
         "//lib/kernels/projection:f32_rows.loom",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/kernels/quantization:q8_1_x4.loom",
         "//lib/programs/projection:rows.loom",
     ],
@@ -140,6 +141,7 @@ loom_provider_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "f16_rows_provider",
     provider_srcs = [
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
         ":fixture_config",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",

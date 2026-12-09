@@ -15,7 +15,7 @@ func.decl @qwen4exp_qsa_physical_token(%rows: buffer, %row: index, %position: in
 
 func.decl @qwen4exp_qsa_cache_origin(%rows: buffer, %row: index, %plane_origin: offset) -> (offset)
 
-amdgpu.target<gfx11-generic> @qwen4exp_qsa_selection_wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.wave32
 
 // Each packed query needs 6144 bf16 outputs after selection. Its scores use
 // one f32 per four context positions, or context_capacity bytes per query.
@@ -47,7 +47,7 @@ func.def public pure inline @qwen4exp_qsa_tile_rows(%end: index, %begin: index, 
 }
 
 // Each wave visits its share of completed blocks through the resident page map.
-kernel.def target(@qwen4exp_qsa_selection_wave32) @qwen4exp_qsa_score_blocks(%tile_rows: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_score_blocks(%tile_rows: index) {
   %capacity = config.get @loomify.model.context_capacity : index
   %c4 = index.constant 4 : index
   %blocks = index.div %capacity, %c4 : index
@@ -427,7 +427,7 @@ func.def pure inline @qwen4exp_qsa_first_set_bits(%mask: i32, %count: i32) -> (i
 // Nonnegative F32 keys preserve score order. Histograms narrow the exact
 // top-512 threshold; final compaction preserves logical order and earliest
 // ties. Bounded LDS candidates replace repeated full-row threshold scans.
-kernel.def target(@qwen4exp_qsa_selection_wave32) @qwen4exp_qsa_select_blocks(%tile_rows: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_select_blocks(%tile_rows: index) {
   %tokens = config.get @loomify.model.token_capacity : index
   %capacity = config.get @loomify.model.context_capacity : index
   %query_capacity, %output_bytes, %workspace_bytes = func.call pure @qwen4exp_qsa_score_layout(%tokens, %capacity) : (index, index) -> (index, offset, offset)

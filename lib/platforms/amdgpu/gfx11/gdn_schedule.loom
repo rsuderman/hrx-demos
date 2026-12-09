@@ -13,7 +13,7 @@ config.decl @qwen.model.gdn_width : index
 
 config.decl @qwen.model.gdn_column_tiles : index
 
-amdgpu.target<gfx11-generic> @llm.platform.gdn.wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.wave32
 
 func.decl @qwen38_span_binding(%epoch: buffer, %span: index) -> (offset, index, index)
 
@@ -99,7 +99,7 @@ kernel.def @gdn_prepare_decay(%C: index, %epoch_for_grid: buffer) {
   kernel.return
 }
 
-kernel.def target(@llm.platform.gdn.wave32) @gdn_chunked_scan(%epoch_for_grid: buffer) {
+kernel.def target(@llm.platform.target.wave32) @gdn_chunked_scan(%epoch_for_grid: buffer) {
   %heads = config.get @qwen.model.gdn_value_heads : index
   %zero_groups = index.constant 0 : index
   %one = index.constant 1 : index

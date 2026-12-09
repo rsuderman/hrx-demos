@@ -7,9 +7,9 @@ func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %co
 
 func.decl @llm.routing.sigmoid_select_mode(%tokens: index, %token: index, %experts: index, %topk: index, %scale: f32, %biased: i1, %normalization: index, %lg: buffer, %bias: buffer, %ids: buffer, %wts: buffer)
 
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
-kernel.def target(@llm.platform.experts.wave32) @llm.routing.inkling2_top8_kernel(%tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.routing.inkling2_top8_kernel(%tokens: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %one, %one) workgroup_size(%threads, %one, %one) : index

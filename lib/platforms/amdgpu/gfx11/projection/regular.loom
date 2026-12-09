@@ -5,7 +5,7 @@
 // provable without duplicating the shared panel, codec or publication bodies.
 // The direct regular_matmul/paired_matmul component APIs remain tile-generic;
 // public projection uses the common 64x64 fallback here.
-target.decl @llm.platform.projection.scaled_f16.wave32
+target.decl @llm.platform.target.wave32
 
 template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
@@ -13,7 +13,7 @@ template.decl @llm.platform.projection.scaled_f16.product_store(%reject_invalid:
 
 template.decl @llm.platform.regular_projection(%tag: index, %C: index, %P: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer)
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec0(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec0(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -38,7 +38,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec0(%tag
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec1(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec1(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -63,7 +63,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec1(%tag
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec2(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec2(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -88,7 +88,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec2(%tag
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec3(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec3(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -113,7 +113,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec3(%tag
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec6(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec6(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -138,7 +138,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec6(%tag
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec7(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec7(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -163,7 +163,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec7(%tag
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec8(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec8(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -188,7 +188,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec8(%tag
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec11(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec11(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -213,7 +213,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec11(%ta
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec12(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec12(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -264,7 +264,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec12(%ta
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec13(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec13(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -289,7 +289,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec13(%ta
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec14(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec14(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -333,7 +333,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec14(%ta
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec20(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec20(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -358,7 +358,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec20(%ta
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec21(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec21(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -383,7 +383,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec21(%ta
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec22(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec22(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -408,7 +408,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec22(%ta
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec23(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec23(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -433,7 +433,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec23(%ta
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec30(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec30(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -458,7 +458,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec30(%ta
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec41(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec41(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -487,7 +487,7 @@ template.def<@llm.platform.regular_projection> @llm_platform_regular_codec41(%ta
 // 128x128 product binding, with logical C forwarded independently of P.
 func.decl pure @llm.projection.q6_m128_shape(%rows: index, %width: index, %columns: index) -> (i1)
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec14_m128(%rows: index, %input_width: index, %n: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec14_m128(%rows: index, %input_width: index, %n: index) {
   %one = index.constant 1 : index
   %M = index.constant 128 : index
   %N = index.constant 128 : index
@@ -510,7 +510,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regu
 
 // The row workload selects the workgroup count. The launch argument still
 // carries the physical row extent for the shared panel and publication.
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec0_m128(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec0_m128(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 128 : index
   %threads = index.constant 256 : index
@@ -532,7 +532,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regu
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec1_m128(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec1_m128(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 128 : index
   %threads = index.constant 256 : index
@@ -554,7 +554,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regu
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec2_m128(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec2_m128(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 128 : index
   %threads = index.constant 256 : index
@@ -576,7 +576,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regu
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec6_m128(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec6_m128(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 128 : index
   %threads = index.constant 256 : index
@@ -598,7 +598,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regu
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec8_m128(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec8_m128(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 128 : index
   %threads = index.constant 256 : index
@@ -620,7 +620,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regu
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec12_m128(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec12_m128(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 128 : index
   %threads = index.constant 256 : index
@@ -642,7 +642,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regu
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec13_m128(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec13_m128(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 128 : index
   %threads = index.constant 256 : index
@@ -664,7 +664,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regu
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.regular_projection.codec30_m128(%P: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec30_m128(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 128 : index
   %threads = index.constant 256 : index

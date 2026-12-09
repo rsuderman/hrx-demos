@@ -1,10 +1,10 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 template.decl @llm.platform.gfx11.dot_f32_wave_sum(%waves: index, %parts: view<[%waves]x8xf32>, %row: index) -> (f32)
 
-kernel.def target(@llm.platform.experts.wave32) @reject_waves() {
+kernel.def target(@llm.platform.target.wave32) @reject_waves() {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -19,7 +19,7 @@ kernel.def target(@llm.platform.experts.wave32) @reject_waves() {
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @reject_row() {
+kernel.def target(@llm.platform.target.wave32) @reject_row() {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index

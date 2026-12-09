@@ -179,18 +179,23 @@ protected:
       EXPECT_EQ(text.find("target.decl"), std::string::npos) << path;
       EXPECT_NE(text.find("subgroup_size = 32"), std::string::npos) << path;
       EXPECT_NE(text.find("subgroup_size = 64"), std::string::npos) << path;
-      EXPECT_NE(text.find("target(@llm.platform.selection.greedy.wave64)"),
+      EXPECT_NE(text.find("target(@llm.platform.target.wave64)"),
                 std::string::npos)
           << path;
       EXPECT_NE(
-          text.find(
-              "amdgpu.target<gfx11-generic> @llm.platform.selection.greedy.wave64"),
+          text.find("amdgpu.target<gfx11-generic> @llm.platform.target.wave64"),
           std::string::npos)
           << path;
       loomc_source_release(source);
-      const auto exact_target = text.find(
-          "amdgpu.target<gfx1151> @llm.platform.normalization.flat_post_add.wave32");
-      EXPECT_EQ(exact_target != std::string::npos, gfx1151_prefill) << path;
+      // The platform supplies the shared exact target even when this package
+      // does not select the tuned normalization schedule.
+      if (gfx1151_prefill) {
+        EXPECT_NE(
+            text.find(
+                "amdgpu.target<gfx1151> @llm.platform.target.tuned_wave32"),
+            std::string::npos)
+            << path;
+      }
       if (qwen_buckets) {
         constexpr std::string_view fused =
             "kernel.launch @llm.platform.normalization.flat_post_add_scaled_f16_1024(";

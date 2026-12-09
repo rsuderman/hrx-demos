@@ -3,7 +3,7 @@
 // Four-stream BF16 E2560/rank320 hyperconnection, ordinary target path.
 config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]
 
-amdgpu.target<gfx11-generic> @qwen4exp_hc_wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.wave32
 
 func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
 
@@ -11,7 +11,7 @@ func.decl pure @qwen4exp_token_workers(%capacity: index, %groups: index, %units:
 
 func.decl @ggml.q8_0.bf16_batch_partial(%width: index, %group_size: index, %batch_size: index, %first: index, %end: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<[%group_size]xf32>)
 
-kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_normalize(%neural_enabled: i1, %row_capacity: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_normalize(%neural_enabled: i1, %row_capacity: index) {
   %c1 = index.constant 1 : index
   %streams = index.constant 4 : index
   %units = target.execution.unit.count : index
@@ -66,7 +66,7 @@ kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_normalize(%neural_enabled: i
   kernel.return
 }
 
-kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_down(%active_rows: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_down(%active_rows: index) {
   %groups = index.constant 80 : index
   %threads = index.constant 128 : index
   %c1 = index.constant 1 : index
@@ -122,7 +122,7 @@ kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_down(%active_rows: index) {
   kernel.return
 }
 
-kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_up_mix(%neural_enabled: i1, %row_capacity: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_up_mix(%neural_enabled: i1, %row_capacity: index) {
   %tokens = index.assume %row_capacity [range(%row_capacity, 0, 32768)] : index
   %groups = index.constant 640 : index
   %c1 = index.constant 1 : index
@@ -223,7 +223,7 @@ kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_up_mix(%neural_enabled: i1, 
   kernel.return
 }
 
-kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_combine(%neural_enabled: i1) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_combine(%neural_enabled: i1) {
   %groups = index.constant 20 : index
   %tokens = config.get @loomify.model.token_capacity : index
   %units = target.execution.unit.count : index
@@ -289,7 +289,7 @@ template.def<@qwen4exp.hc_combine.panel> device @qwen4exp_hc_combine_panel(%toke
   template.return
 }
 
-kernel.def target(@qwen4exp_hc_wave32) @qwen4exp_hc_inject(%active_rows: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_inject(%active_rows: index) {
   %four = index.constant 4 : index
   %threads = index.constant 128 : index
   %one = index.constant 1 : index

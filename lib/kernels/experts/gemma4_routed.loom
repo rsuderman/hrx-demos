@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Finite F32 adapters extracted from Gemma4 routed donor e0d397fb6423f3e03c520f1a920b04ac0c8a93fbb350396629a02d5f158a5adf.
 // Preserve physical fused expert strides and block32 tails; count guards are maintained adaptations.
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl pure @llm.experts.selected_launch_count(%groups: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index)
 
@@ -169,7 +169,7 @@ func.def inline @gemma4_expert_geglu.body(%n_arg: index, %tokens_arg: index, %co
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @gemma4_expert_geglu(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @gemma4_expert_geglu(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 2 : index
@@ -180,7 +180,7 @@ kernel.def target(@llm.platform.experts.wave32) @gemma4_expert_geglu(%n: index, 
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @gemma4_expert_geglu_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @gemma4_expert_geglu_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 2 : index
@@ -314,7 +314,7 @@ func.def inline @gemma4_expert_down_q5_0.body(%n_arg: index, %tokens_arg: index,
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @gemma4_expert_down_q5_0(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @gemma4_expert_down_q5_0(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 32 : index
   %rows_per = index.constant 2 : index
@@ -325,7 +325,7 @@ kernel.def target(@llm.platform.experts.wave32) @gemma4_expert_down_q5_0(%n: ind
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @gemma4_expert_down_q5_0_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @gemma4_expert_down_q5_0_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 32 : index
   %rows_per = index.constant 2 : index
@@ -351,7 +351,7 @@ func.def inline @gemma4_expert_down_q8_0.body(%n_arg: index, %tokens_arg: index,
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @gemma4_expert_down_q8_0(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @gemma4_expert_down_q8_0(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 32 : index
   %rows_per = index.constant 2 : index
@@ -362,7 +362,7 @@ kernel.def target(@llm.platform.experts.wave32) @gemma4_expert_down_q8_0(%n: ind
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @gemma4_expert_down_q8_0_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @gemma4_expert_down_q8_0_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 32 : index
   %rows_per = index.constant 2 : index

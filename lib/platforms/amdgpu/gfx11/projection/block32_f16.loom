@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Finite K2112 block32 adapter over the common K64 MMA traversal. The owning
 // operation validates tag6/8 and the complete encoded extent before launch.
-target.decl @llm.platform.projection.scaled_f16.wave32
+target.decl @llm.platform.target.wave32
 
 template.decl @llm.platform.block32_scaled_f16_store(%tag: index, %rows: index, %row_tiles: index, %bytes: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
 
@@ -10,7 +10,7 @@ template.decl @llm.platform.projection.scaled_f16.product_store(%reject_invalid:
 
 template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.q5_0_block32_scaled_f16_store(%rows: index, %row_tiles: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.q5_0_block32_scaled_f16_store(%rows: index, %row_tiles: index) {
   %one = index.constant 1 : index
   %out_tiles = index.constant 44 : index
   %threads = index.constant 256 : index
@@ -39,7 +39,7 @@ template.def<@llm.platform.block32_scaled_f16_store> @llm_platform_q5_0_block32_
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.q8_0_block32_scaled_f16_store(%rows: index, %row_tiles: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.q8_0_block32_scaled_f16_store(%rows: index, %row_tiles: index) {
   %one = index.constant 1 : index
   %out_tiles = index.constant 44 : index
   %threads = index.constant 256 : index

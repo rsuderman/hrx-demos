@@ -34,9 +34,9 @@ def main():
     h = load(paths["fixtures.py"], "bf16_helpers")
     raw = load(paths["real_weight_fixtures.py"], "bf16_raw")
     out = h.Emit()
-    out.add("""target.decl @llm.platform.experts.wave32
+    out.add("""target.decl @llm.platform.target.wave32
 func.decl @llm.experts.bf16_partial(%tag:index,%width:index,%input_origin:offset,%weight_origin:offset,%lane:index,%input:buffer,%weight:buffer)->(f32)
-kernel.def target(@llm.platform.experts.wave32) @bf16_probe(%tag:index,%width:index) {
+kernel.def target(@llm.platform.target.wave32) @bf16_probe(%tag:index,%width:index) {
   %one=index.constant 1:index
   %threads=index.constant 32:index
   kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%threads,%one,%one):index

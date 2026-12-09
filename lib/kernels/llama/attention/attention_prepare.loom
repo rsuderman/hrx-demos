@@ -15,7 +15,7 @@ template.decl @llm.rotary.query_row(%head_width: index, %row_count: index, %head
 
 template.decl @llm.rotary.kv_row(%head_width: index, %row_count: index, %heads: index, %physical_capacity: index, %token: index, %head: index, %lane: index, %logical_position: index, %physical_position: index, %theta_scale: f32, %projection_origin: offset, %key_origin: offset, %value_origin: offset, %factors: buffer, %key: buffer, %value: buffer, %cache: buffer)
 
-target.decl @llm.platform.attention.llama_prepare.wave32
+target.decl @llm.platform.target.wave32
 
 // Native/span packet adaptation is model-owned; numerical cores see scalars.
 // token_begin selects packed projection/query rows. Reject a malformed active
@@ -50,7 +50,7 @@ func.def public inline @llama32_rotary_position(%token_capacity: index, %token: 
   func.return %valid, %position, %count : i1, index, i32
 }
 
-kernel.def target(@llm.platform.attention.llama_prepare.wave32) @llama32_rotary_query(%token_capacity0: index) {
+kernel.def target(@llm.platform.target.wave32) @llama32_rotary_query(%token_capacity0: index) {
   %tokens = index.assume %token_capacity0 [range(%token_capacity0, 1, 512)] : index
   %heads = config.get @loomify.model.query_heads : index
   %width = config.get @loomify.model.head_size : index
@@ -81,7 +81,7 @@ kernel.def target(@llm.platform.attention.llama_prepare.wave32) @llama32_rotary_
   kernel.return
 }
 
-kernel.def target(@llm.platform.attention.llama_prepare.wave32) @llama32_publish_kv(%token_capacity0: index) {
+kernel.def target(@llm.platform.target.wave32) @llama32_publish_kv(%token_capacity0: index) {
   %tokens = index.assume %token_capacity0 [range(%token_capacity0, 1, 512)] : index
   %heads = config.get @loomify.model.kv_heads : index
   %width = config.get @loomify.model.head_size : index
@@ -151,7 +151,7 @@ template.def<@llm.rotary.adjacent_pair> device @llm_rotary_adjacent_pair(%even: 
 // The Loom-fun Llama 3.1 schedule gives one workgroup to each token and
 // strides the 40 Q/KV heads across eight waves. Retain the checkpoint factors,
 // adjacent rotation, and Loomify's separate query and mapped K/V destinations.
-kernel.def target(@llm.platform.attention.llama_prepare.wave32) @llama32_rotary_publish_kv() {
+kernel.def target(@llm.platform.target.wave32) @llama32_rotary_publish_kv() {
   %one = index.constant 1 : index
   %tokens = index.constant 512 : index
   %threads = index.constant 256 : index

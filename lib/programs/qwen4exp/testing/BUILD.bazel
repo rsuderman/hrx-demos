@@ -11,6 +11,7 @@ loom_provider_checks(
     provider_srcs = [
         "config.loom",
         "//lib/programs/qwen4exp:hyperconnection_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )
 
@@ -34,6 +35,7 @@ loom_provider_checks(
     provider_srcs = [
         "ple_chain_config.loom",
         "//lib/programs/qwen4exp:ple_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )
 
@@ -45,6 +47,7 @@ loom_provider_checks(
     provider_srcs = [
         "model_io_config.loom",
         "//lib/programs/qwen4exp:model_io_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )
 
@@ -56,6 +59,7 @@ loom_provider_checks(
     provider_srcs = [
         "sparse_config.loom",
         "//lib/programs/qwen4exp:sparse_attention_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )
 
@@ -67,6 +71,7 @@ loom_provider_checks(
     provider_srcs = [
         "sparse_numeric_config.loom",
         "//lib/programs/qwen4exp:sparse_attention_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )
 
@@ -78,6 +83,7 @@ loom_provider_checks(
     provider_srcs = [
         "sparse_config.loom",
         "//lib/programs/qwen4exp:sparse_attention_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )
 
@@ -107,6 +113,7 @@ loom_provider_checks(
     provider_srcs = [
         "sparse_numeric_config.loom",
         "//lib/programs/qwen4exp:sparse_attention_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )
 
@@ -118,5 +125,6 @@ loom_provider_checks(
     provider_srcs = [
         "sparse_config.loom",
         "//lib/programs/qwen4exp:sparse_attention_sources",
+        "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )

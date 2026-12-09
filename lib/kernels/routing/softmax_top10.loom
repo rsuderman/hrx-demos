@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 // Selection/softmax tree from installed Flash-Next279afe36 kernel/routing.loom.
 // A uniform existing count guard replaces donor span/worker scheduling.
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
 
-kernel.def target(@llm.platform.experts.wave32) @llm.routing.softmax_top10(%capacity: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_top10(%capacity: index) {
   %bounded = index.assume %capacity [range(%capacity, 1, 512)] : index
   %one = index.constant 1 : index
   %threads = index.constant 256 : index

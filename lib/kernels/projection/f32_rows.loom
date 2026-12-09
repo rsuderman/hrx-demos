@@ -112,7 +112,7 @@ template.def<@llm.projection.unquantized_rows> device @llm_projection_unquantize
   template.return
 }
 
-amdgpu.target<gfx1151> @llm.platform.projection.raw_singleton.wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.tuned_wave32
 
 template.decl @llm.projection.raw_singleton_product(%bf16: i1, %K: index, %N: index, %column: index, %channel: index, %input: view<[%K]xf32>, %weight: buffer) -> (f32)
 
@@ -147,7 +147,7 @@ func.def pure inline @llm.projection.raw_singleton_tile(%columns: index) -> (ind
 }
 
 // A workgroup owns one output tile. Each lane keeps the original K order.
-kernel.def target(@llm.platform.projection.raw_singleton.wave32) @llm.projection.raw_singleton(%columns: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.projection.raw_singleton(%columns: index) {
   %N = index.assume %columns [range(%columns, 256, 10752)] : index
   %one = index.constant 1 : index
   %wave = index.constant 32 : index

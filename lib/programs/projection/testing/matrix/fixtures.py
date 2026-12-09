@@ -81,7 +81,7 @@ def golden(tag, k_width, row, channel, dyadic, fill):
 
 def controlled_provider(name, tag, depth, factor):
     """A thin fixture entry invokes the maintained complete projection body."""
-    return f"""kernel.def target(@llm.platform.projection.scaled_f16.wave32) @{name}(%rows:index,%k:index,%n:index) {{
+    return f"""kernel.def target(@llm.platform.target.wave32) @{name}(%rows:index,%k:index,%n:index) {{
   %one=index.constant 1:index
   %tile=index.constant 64:index
   %threads=index.constant 256:index
@@ -110,7 +110,7 @@ def emit(negative_controls=False):
     )
     out.append(fixture_config(tokens=512))
     out.append(
-        "target.decl @llm.platform.projection.scaled_f16.wave32\n"
+        "target.decl @llm.platform.target.wave32\n"
         "kernel.decl @llm.projection.prepare_scaled_f16(%capacity:index,%padded:index,%width:index) launch(%capacity:index,%padded:index,%width:index,%origin:offset,%count:buffer,%input:buffer,%scales:buffer,%output:buffer)\n"
         "template.decl @llm.platform.projection.scaled_f16.body(%tag:index,%depth:index,%factor:index,%rows:index,%k:index,%n:index,%count:buffer,%input:buffer,%scales:buffer,%weight:buffer,%output:buffer)\n"
     )

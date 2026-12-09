@@ -15,13 +15,13 @@ template.decl @llm.attention.row_f16_pv_blas_boundary(%query_heads: index, %key_
 
 template.decl @llm.residual_add_f32.row(%hidden_size0: index, %row_count0: index, %row0: index, %lhs: buffer, %rhs: buffer, %output: buffer)
 
-target.decl @llm.platform.attention.llama_rows.wave32
+target.decl @llm.platform.target.wave32
 
 // One head/token workgroup consumes exactly128 lanes. Publish all active K/V
 // first, then traverse only [0,absolute_position] for each query. Padded and
 // nonselected rows are zeroed in this transient attention matrix, ensuring
 // the following full-capacity packing/projection never reads stale scratch.
-kernel.def target(@llm.platform.attention.llama_rows.wave32) @llama32_attention_rows(%token_capacity0: index) {
+kernel.def target(@llm.platform.target.wave32) @llama32_attention_rows(%token_capacity0: index) {
   %tokens = index.assume %token_capacity0 [range(%token_capacity0, 0, 512)] : index
   %heads = config.get @loomify.model.query_heads : index
   %width = config.get @loomify.model.head_size : index
@@ -112,7 +112,7 @@ kernel.def target(@llm.platform.attention.llama_rows.wave32) @llama32_attention_
 
 // The residual provider permits lhs/output aliasing. Guard each selected row;
 // caller-owned padded rows and rows of other packed spans remain untouched.
-kernel.def target(@llm.platform.attention.llama_rows.wave32) @llama32_attention_residual(%token_capacity0: index) {
+kernel.def target(@llm.platform.target.wave32) @llama32_attention_residual(%token_capacity0: index) {
   %tokens = index.assume %token_capacity0 [range(%token_capacity0, 1, 512)] : index
   %hidden = config.get @loomify.model.hidden_size : index
   %tile = index.constant 1024 : index

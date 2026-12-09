@@ -18,11 +18,11 @@ template.decl @llm.attention.rope_neox_rotate(%own: f32, %other: f32, %sine: f32
 // Loom-fun Qwen2.5-1.5B revision db22f779bd2eb1dcc5aacceb2ef91e6919ad2fe3,
 // program/llm.loom. Keep the token-owned wave schedule and reuse the local
 // RoPE coefficients and paged cache layout.
-amdgpu.target<gfx1151> @llm.attention.qwen2_donor.wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.tuned_wave32
 
 template.decl @llm.attention.rope_neox_sincos(%pair: index, %log_frequency_step: f32, %position: i32, %factor: f32) -> (f32, f32)
 
-kernel.def target(@llm.attention.qwen2_donor.wave32) @llm.attention.qwen2_donor_rope_store(%tokens0: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.attention.qwen2_donor_rope_store(%tokens0: index) {
   %tokens = index.assume %tokens0 [range(%tokens0, 0, 512)] : index
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index

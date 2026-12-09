@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // One group64 full-K owner. Formats and scalar profiles are static adapters.
-target.decl @llm.platform.projection.scaled_f16.wave32
+target.decl @llm.platform.target.wave32
 
 template.decl @llm.experts.grouped_half.values16(%tag: index, %weight: buffer, %origin: offset, %column: index) -> (vector<16xf16>)
 
@@ -215,7 +215,7 @@ template.def<@llm.platform.experts.grouped_half.body> device @llm_grouped_half_b
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.experts.grouped_half.mxfp4_gate_up") @llm.platform.experts.grouped_half.mxfp4_gate_up(%G: index, %M: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.experts.grouped_half.mxfp4_gate_up") @llm.platform.experts.grouped_half.mxfp4_gate_up(%G: index, %M: index) {
   %one = index.constant 1 : index
   %c64 = index.constant 64 : index
   %N = index.constant 2880 : index
@@ -237,7 +237,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.experts.grouped_half.mxfp4_down") @llm.platform.experts.grouped_half.mxfp4_down(%G: index, %M: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.experts.grouped_half.mxfp4_down") @llm.platform.experts.grouped_half.mxfp4_down(%G: index, %M: index) {
   %one = index.constant 1 : index
   %c64 = index.constant 64 : index
   %N = index.constant 2880 : index
@@ -259,7 +259,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.experts.grouped_half.q4_geglu") @llm.platform.experts.grouped_half.q4_geglu(%G: index, %M: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.experts.grouped_half.q4_geglu") @llm.platform.experts.grouped_half.q4_geglu(%G: index, %M: index) {
   %one = index.constant 1 : index
   %c64 = index.constant 64 : index
   %N = index.constant 704 : index
@@ -281,7 +281,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.experts.grouped_half.q8_down") @llm.platform.experts.grouped_half.q8_down(%G: index, %M: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.experts.grouped_half.q8_down") @llm.platform.experts.grouped_half.q8_down(%G: index, %M: index) {
   %one = index.constant 1 : index
   %c64 = index.constant 64 : index
   %N = index.constant 2816 : index
@@ -303,7 +303,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.experts.grouped_half.q5_down") @llm.platform.experts.grouped_half.q5_down(%G: index, %M: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.experts.grouped_half.q5_down") @llm.platform.experts.grouped_half.q5_down(%G: index, %M: index) {
   %one = index.constant 1 : index
   %c64 = index.constant 64 : index
   %N = index.constant 2816 : index
@@ -327,7 +327,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
 
 func.decl pure @llm.experts.selected_launch_count(%groups: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index)
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.experts.grouped_half.mxfp4_gate_up_large") @llm.platform.experts.grouped_half.mxfp4_gate_up_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.experts.grouped_half.mxfp4_gate_up_large") @llm.platform.experts.grouped_half.mxfp4_gate_up_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %c64 = index.constant 64 : index
   %N = index.constant 2880 : index
@@ -353,7 +353,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.experts.grouped_half.mxfp4_down_large") @llm.platform.experts.grouped_half.mxfp4_down_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.experts.grouped_half.mxfp4_down_large") @llm.platform.experts.grouped_half.mxfp4_down_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %c64 = index.constant 64 : index
   %N = index.constant 2880 : index
@@ -379,7 +379,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.experts.grouped_half.q4_geglu_large") @llm.platform.experts.grouped_half.q4_geglu_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.experts.grouped_half.q4_geglu_large") @llm.platform.experts.grouped_half.q4_geglu_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %c64 = index.constant 64 : index
   %N = index.constant 704 : index
@@ -405,7 +405,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.experts.grouped_half.q8_down_large") @llm.platform.experts.grouped_half.q8_down_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.experts.grouped_half.q8_down_large") @llm.platform.experts.grouped_half.q8_down_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %c64 = index.constant 64 : index
   %N = index.constant 2816 : index
@@ -431,7 +431,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.experts.grouped_half.q5_down_large") @llm.platform.experts.grouped_half.q5_down_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.experts.grouped_half.q5_down_large") @llm.platform.experts.grouped_half.q5_down_large(%G: index, %M: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %c64 = index.constant 64 : index
   %N = index.constant 2816 : index

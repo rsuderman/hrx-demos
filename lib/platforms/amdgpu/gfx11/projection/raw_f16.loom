@@ -1,13 +1,13 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Thin raw-weight binding of the same complete body used by Q4_K and Q6_K.
-target.decl @llm.platform.projection.scaled_f16.wave32
+target.decl @llm.platform.target.wave32
 
 template.decl @llm.platform.projection.scaled_f16.product_store(%reject_invalid: index, %tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows: index, %tile_columns: index, %logical_capacity: index, %rows: index, %width: index, %columns: index, %row_bytes: offset, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
 
 template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.raw_f16_scaled_store") @llm.platform.raw_f16_scaled_store(%rows: index, %width: index, %columns: index, %depth: index, %factor: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.raw_f16_scaled_store") @llm.platform.raw_f16_scaled_store(%rows: index, %width: index, %columns: index, %depth: index, %factor: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -26,7 +26,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
 }
 
 // All admitted raw storages bind the same maintained full-K owner.
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.raw_scaled_f16_store") @llm.platform.raw_scaled_f16_store(%tag: index, %rows: index, %width: index, %columns: index, %depth: index, %factor: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.raw_scaled_f16_store") @llm.platform.raw_scaled_f16_store(%tag: index, %rows: index, %width: index, %columns: index, %depth: index, %factor: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index

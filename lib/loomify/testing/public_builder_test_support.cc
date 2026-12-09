@@ -141,6 +141,11 @@ void RunRealModuleLifecycle(const char *asset_environment,
   EXPECT_NE(error.find("unsupported generation platform: amdgpu:gfx942"),
             std::string::npos);
   options.platform = "amdgpu:gfx11-generic";
+  const auto copy_product = [&](const char *product) {
+    const auto path = std::filesystem::path(product);
+    std::filesystem::create_directories((directory / path).parent_path());
+    std::filesystem::copy_file(root / path, directory / path);
+  };
   for (const char *product :
        {"lib/platforms/amdgpu/gfx11/targets.loombc",
         "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
@@ -148,10 +153,11 @@ void RunRealModuleLifecycle(const char *asset_environment,
         "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
         "lib/platforms/amdgpu/gfx11/attention_h512_implementation.loombc",
         "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc"}) {
-    const auto path = std::filesystem::path(product);
-    std::filesystem::create_directories((directory / path).parent_path());
-    std::filesystem::copy_file(root / path, directory / path);
+    copy_product(product);
   }
+  if (architecture == "qwen35")
+    copy_product(
+        "lib/platforms/amdgpu/gfx11/gdn_chunked_implementation.loombc");
   const auto malformed_path = directory / "unlisted-template.gguf";
   ASSERT_TRUE(HeaderWithUnlistedTemplate(asset, malformed_path));
   std::unique_ptr<GgufModelBuilder> malformed;
@@ -269,12 +275,11 @@ void RunRealModuleLifecycle(const char *asset_environment,
     EXPECT_EQ(text.find("target.decl"), std::string::npos) << path;
     EXPECT_NE(text.find("subgroup_size = 32"), std::string::npos) << path;
     EXPECT_NE(text.find("subgroup_size = 64"), std::string::npos) << path;
-    EXPECT_NE(text.find("target(@llm.platform.selection.greedy.wave64)"),
+    EXPECT_NE(text.find("target(@llm.platform.target.wave64)"),
               std::string::npos)
         << path;
     EXPECT_NE(
-        text.find(
-            "amdgpu.target<gfx11-generic> @llm.platform.selection.greedy.wave64"),
+        text.find("amdgpu.target<gfx11-generic> @llm.platform.target.wave64"),
         std::string::npos)
         << path;
     loomc_source_release(source);

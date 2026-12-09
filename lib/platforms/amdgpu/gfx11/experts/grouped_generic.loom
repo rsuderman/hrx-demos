@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 
-target.decl @llm.platform.projection.scaled_f16.wave32
+target.decl @llm.platform.target.wave32
 
 template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)
 
@@ -112,7 +112,7 @@ template.def<@llm.platform.experts.grouped_generic.body> device @llm_grouped_gen
 
 template.decl @llm.ffn.grouped_generic.launch(%G: index, %M: index, %K: index, %N: index, %X: index, %T: index, %Q: index, %R: index, %GB: index, %UB: index, %tag: index, %up_tag: index, %kind: index, %tiles: view<[%Q]xi32>, %map: view<[%G]xi32>, %input: view<[%R]x[%K]xf16>, %factors: view<[%R]x2xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: view<[%G]x[%N]xf32>)
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.experts.grouped_generic_down(%tag: index, %G: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.experts.grouped_generic_down(%tag: index, %G: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -131,7 +131,7 @@ template.def<@llm.ffn.grouped_generic.launch> @llm_grouped_generic_down(%G: inde
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.experts.grouped_generic_swiglu(%tag: index, %up_tag: index, %G: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.experts.grouped_generic_swiglu(%tag: index, %up_tag: index, %G: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -161,7 +161,7 @@ func.decl pure @llm.experts.grouped_dispatch_rows(%capacity: index, %used: i32) 
 
 template.decl @llm.ffn.grouped_generic.launch_large(%G: index, %M: index, %K: index, %N: index, %X: index, %T: index, %Q: index, %R: index, %GB: index, %UB: index, %tag: index, %up_tag: index, %kind: index, %minimum: index, %selection_count: view<3xi32>, %clip: i1, %occupied: view<1xi32>, %tiles: view<[%Q]xi32>, %map: view<[%G]xi32>, %input: view<[%R]x[%K]xf16>, %factors: view<[%R]x2xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: view<[%G]x[%N]xf32>)
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.experts.grouped_generic_down_large(%tag: index, %G: index, %N: index, %M: index, %minimum: index, %selection_count: view<3xi32>, %clip_grid: i1, %occupied: view<1xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.experts.grouped_generic_down_large(%tag: index, %G: index, %N: index, %M: index, %minimum: index, %selection_count: view<3xi32>, %clip_grid: i1, %occupied: view<1xi32>) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -195,7 +195,7 @@ template.def<@llm.ffn.grouped_generic.launch_large> @llm_grouped_generic_down_la
   template.return
 }
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.experts.grouped_generic_swiglu_large(%tag: index, %up_tag: index, %G: index, %N: index, %M: index, %minimum: index, %selection_count: view<3xi32>, %clip_grid: i1, %occupied: view<1xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.experts.grouped_generic_swiglu_large(%tag: index, %up_tag: index, %G: index, %N: index, %M: index, %minimum: index, %selection_count: view<3xi32>, %clip_grid: i1, %occupied: view<1xi32>) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index

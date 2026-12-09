@@ -222,9 +222,9 @@ kernel.def @llm.platform.attention.llama_h128_scores(%heads0: index, %groups0: i
   kernel.return
 }
 
-target.decl @llm.platform.attention.decode.wave32
+target.decl @llm.platform.target.wave32
 
-kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.llama_h128_ordered(%heads0: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.llama_h128_ordered(%heads0: index) {
   %heads = index.assume %heads0 [range(%heads0, 0, 32)] : index
   %one = index.constant 1 : index
   %lanes = index.constant 128 : index

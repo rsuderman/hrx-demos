@@ -4,7 +4,7 @@
 // Shared16Qx32K schedule, existing epoch/page ABI. The precise mode
 // reconstructs F32 operands; a second pass preserves normalized-half PV.
 // Component availability is not production-family or numerical-domain admission.
-target.decl @llm.platform.attention.flash_prefill.wave32
+target.decl @llm.platform.target.wave32
 
 // Read only the shared two-word active-count/absolute-base prefix. Native
 // three-word phase0 controls and ordinary five-word epochs retain their owners;
@@ -716,7 +716,7 @@ func.def readonly inline @llm.attention.flash_prefill_full_chunk_counts(%C: inde
   func.return %native_rows, %bulk_heads : index, index
 }
 
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa3(%C: index, %KH: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa3(%C: index, %KH: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -739,7 +739,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   kernel.return
 }
 
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa3_bulk(%C: index, %launch_kh: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa3_bulk(%C: index, %launch_kh: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -762,7 +762,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
   kernel.return
 }
 
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa3_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -786,7 +786,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 
 // Six-head sharing follows Qwen2.5 a78f4fd5 g_attention_flash2.
 // Prepared ordinary F32 evaluation requires literal prefix_limit0.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa6_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -810,7 +810,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 
 // Qwen3 b7b3ec8e shares two query heads per key head across four waves.
 // This literal leaf adapts one16Q subtile to two waves over the common body.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa2_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa2_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -834,7 +834,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 
 // Qwen2.5 975ba274 flash2 shares seven H64 query heads across seven waves.
 // Preserve its four head fragments while reusing precise residual evaluation.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h64_gqa7_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h64_gqa7_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -858,7 +858,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 
 // LFM2.5 2c7ea601 first flash2 shares four H64 heads across four waves.
 // Reuse the common precise body; caller packets and residual math stay shared.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h64_gqa4_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -882,7 +882,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 
 // Qwen3-VL 71a2e1b flash2 shares four H128 heads across four waves.
 // Reuse the common precise correction policy and existing packet ABI.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa4_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -905,7 +905,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 }
 
 // Global H128/G4 F32 head-sigmoid policy. Plain leaves keep their public ABI.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk(%C: index, %launch_kh: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk(%C: index, %launch_kh: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -929,7 +929,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 
 // Window traversal/mask donor: LFM3-Omni-2B 843a0fbc gen/flash2.loom.
 // Existing F32 per-head sigmoid and packet/precision policy remain authoritative.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_window_bulk(%C: index, %launch_kh: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_window_bulk(%C: index, %launch_kh: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -952,7 +952,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 
 // Qwen3-30B-A3B 9c7bcd6b first flash2 maps eight H128 heads to eight waves.
 // The common precise body retains residuals in group8-only unpadded Q-low LDS.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa8_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa8_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -976,7 +976,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 
 // Mellum 8910b903 first flash2 shares eight H128 heads and masks a local window.
 // Reuse owned precise traversal; no gate or donor peeled-tail schedule is added.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa8_window_bulk(%C: index, %launch_kh: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa8_window_bulk(%C: index, %launch_kh: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -1000,7 +1000,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 
 // Laguna 4c1d6524 first flash2 shares eight heads; native head logits
 // use F32 softplus after normalization instead of donor-expanded factors.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa8_softplus_window_bulk(%C: index, %launch_kh: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa8_softplus_window_bulk(%C: index, %launch_kh: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -1023,7 +1023,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 
 // Laguna 4c1d6524 first flash2_h48 shares six heads; native head logits
 // use F32 softplus after normalization instead of donor-expanded factors.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa6_softplus_window_bulk(%C: index, %launch_kh: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa6_softplus_window_bulk(%C: index, %launch_kh: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -1046,7 +1046,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 
 // Same donor 16Q/32K evaluator with one logical head and one physical wave.
 // Two staging rounds cover the original 64 H128 key/segment slots.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa1_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa1_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -1070,7 +1070,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 
 // Qwen2.5-VL ef0a1fea first flash2 shares seven H128 heads with 224 threads.
 // Preserve common precise residual evaluation and the current prepared packet.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa7_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa7_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -1093,7 +1093,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 }
 
 // Muse f5b01be7 donor logical16-head group, two eight-wave WMMA shards/KV.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa16_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa16_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -1118,7 +1118,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 }
 
 // Muse prepared per-element sigmoid factors, shared global/window evaluator.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa16_element_window_bulk(%C: index, %launch_kh: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa16_element_window_bulk(%C: index, %launch_kh: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -1142,7 +1142,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 }
 
 // Flint b438b1bf: same G8/H128 tile with a per-head denominator-only sink.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h128_gqa8_sink_window_bulk(%C: index, %launch_kh: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa8_sink_window_bulk(%C: index, %launch_kh: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -1165,7 +1165,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 }
 
 // GPT-OSS 15aca714: same G8/H64 tile with a per-head denominator-only sink.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.flash_prefill_h64_gqa8_sink_window_bulk(%C: index, %launch_kh: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h64_gqa8_sink_window_bulk(%C: index, %launch_kh: index) {
   %one = index.constant 1 : index
   %c15 = index.constant 15 : index
   %c16 = index.constant 16 : index
@@ -1192,7 +1192,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 // Qwen2.5-1.5B: db22f779bd2eb1dcc5aacceb2ef91e6919ad2fe3, program/llm.loom.
 // HyperCLOVAX-1.5B: c408c5b27093c60eac08762010c669257197a9cb, gen/flash2.loom.
 // The paired-head specialization preserves its two query tiles per workgroup.
-amdgpu.target<gfx1151> @llm.platform.attention.flash2.wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.tuned_wave32
 
 template.decl @llm.platform.attention.flash2_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %query_tiles: index, %masked_staging: i1, %head_width: index)
 
@@ -1690,7 +1690,7 @@ template.def<@llm.platform.attention.flash2_h128_body> @llm_platform_attention_f
   template.return
 }
 
-kernel.def target(@llm.platform.attention.flash2.wave32) @llm.platform.attention.loomfun_flash2_h128_gqa4(%tokens: index, %heads: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.platform.attention.loomfun_flash2_h128_gqa4(%tokens: index, %heads: index) {
   %one = index.constant 1 : index
   %kv_heads = index.constant 8 : index
   %group = index.constant 4 : index
@@ -1705,7 +1705,7 @@ kernel.def target(@llm.platform.attention.flash2.wave32) @llm.platform.attention
   kernel.return
 }
 
-kernel.def target(@llm.platform.attention.flash2.wave32) @llm.platform.attention.loomfun_flash2_h128_gqa6(%tokens: index, %heads: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.platform.attention.loomfun_flash2_h128_gqa6(%tokens: index, %heads: index) {
   %one = index.constant 1 : index
   %kv_heads = index.constant 2 : index
   %group = index.constant 6 : index
@@ -1722,7 +1722,7 @@ kernel.def target(@llm.platform.attention.flash2.wave32) @llm.platform.attention
 
 // Published HyperCLOVAX G2/H128 schedule: two16-query tiles share one32-key
 // staging tile across four waves. Head count and cache origins remain operands.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.loomfun_flash2_h128_gqa2(%tokens: index, %heads: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.loomfun_flash2_h128_gqa2(%tokens: index, %heads: index) {
   %one = index.constant 1 : index
   %group = index.constant 2 : index
   %query_tiles = index.constant 2 : index
@@ -1820,7 +1820,7 @@ func.def readonly inline @llm.attention.flash_prefill_donor_counts(%C: index, %K
 
 // Qwen2.5-0.5B donor dad263bdf7c45f2e41c05b02df6cb7fae99f20c3:
 // gen/flash2.loom g_attention_flash2. One16-query tile, seven shared-KV waves.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.loomfun_flash2_h64_gqa7(%tokens: index, %heads: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.loomfun_flash2_h64_gqa7(%tokens: index, %heads: index) {
   %one = index.constant 1 : index
   %tile = index.constant 16 : index
   %threads = index.constant 224 : index
@@ -1837,7 +1837,7 @@ kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.at
 }
 
 // Adapt the shared H64 donor body to four shared-KV waves;128 staging lanes.
-kernel.def target(@llm.platform.attention.flash_prefill.wave32) @llm.platform.attention.loomfun_flash2_h64_gqa4(%tokens: index, %heads: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.loomfun_flash2_h64_gqa4(%tokens: index, %heads: index) {
   %one = index.constant 1 : index
   %tile = index.constant 16 : index
   %threads = index.constant 128 : index

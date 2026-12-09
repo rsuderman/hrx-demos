@@ -3,7 +3,7 @@
 // GPT-OSS20B donor b597f33d: raw-F32 MXFP4, biased OAISwiGLU and down.
 // Retains the 96-thread/three-wave reduction; N parameterizes expert stride.
 // Active-count wrappers define inactive rows without reading IDs or weights.
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl pure @llm.experts.selected_launch_count(%groups: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index)
 
@@ -171,7 +171,7 @@ func.def inline @llm.experts.mxfp4_gate_up.body(%n_arg: index, %tokens_arg: inde
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_gate_up(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.mxfp4_gate_up(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 8 : index
@@ -182,7 +182,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_gate_up(%n: i
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_gate_up_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.mxfp4_gate_up_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 8 : index
@@ -279,7 +279,7 @@ func.def inline @llm.experts.mxfp4_down.body(%n_arg: index, %tokens_arg: index, 
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_down(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.mxfp4_down(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 8 : index
@@ -290,7 +290,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_down(%n: inde
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.mxfp4_down_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.mxfp4_down_small(%n: index, %tokens: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 8 : index

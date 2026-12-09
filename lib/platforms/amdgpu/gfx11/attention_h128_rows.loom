@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Finite one/two-query register schedules share one F32 causal traversal.
-target.decl @llm.platform.attention.h128_gqa2.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
 
@@ -261,7 +261,7 @@ template.def<@llm.platform.attention.h128_register_rows> device @llm_platform_h1
   template.return
 }
 
-kernel.def target(@llm.platform.attention.h128_gqa2.wave32) export("llm.platform.attention.h128_gqa2_rows") @llm.platform.attention.h128_gqa2_rows(%rows0: index, %kvheads0: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.attention.h128_gqa2_rows") @llm.platform.attention.h128_gqa2_rows(%rows0: index, %kvheads0: index) {
   %one = index.constant 1 : index
   %threads = index.constant 64 : index
   kernel.launch.config workgroups(%kvheads0, %rows0, %one) workgroup_size(%threads, %one, %one) : index
@@ -273,7 +273,7 @@ kernel.def target(@llm.platform.attention.h128_gqa2.wave32) export("llm.platform
   kernel.return
 }
 
-kernel.def target(@llm.platform.attention.h128_gqa2.wave32) export("llm.platform.attention.h128_gqa2_rows_pair") @llm.platform.attention.h128_gqa2_rows_pair(%rows0: index, %kvheads0: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.attention.h128_gqa2_rows_pair") @llm.platform.attention.h128_gqa2_rows_pair(%rows0: index, %kvheads0: index) {
   %one = index.constant 1 : index
   %threads = index.constant 64 : index
   %two = index.constant 2 : index

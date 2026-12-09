@@ -6,7 +6,7 @@
 // The checked-row adapters mask inactive reads and keep zero output.
 config.def @llm.platform.projection.gemma4_singleton_gemv = 0 : index
 
-amdgpu.target<gfx1151> @llm.platform.projection.singleton_gemv.wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.tuned_wave32
 
 func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
 
@@ -39,7 +39,7 @@ func.def inline @llm.projection.singleton_bf16_values(%w: buffer, %origin: offse
   func.return %values : vector<32xf32>
 }
 
-kernel.def target(@llm.platform.projection.singleton_gemv.wave32) @llm.projection.singleton_quant_q8(%rows: index, %width: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.projection.singleton_quant_q8(%rows: index, %width: index) {
   %c1 = index.constant 1 : index
   %c3 = index.constant 3 : index
   %c4 = index.constant 4 : index
@@ -107,7 +107,7 @@ kernel.def target(@llm.platform.projection.singleton_gemv.wave32) @llm.projectio
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.singleton_gemv.wave32) @llm.projection.singleton_q6k_k12288(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.projection.singleton_q6k_k12288(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 384 : index
   %rows_per = index.constant 2 : index
@@ -256,7 +256,7 @@ kernel.def target(@llm.platform.projection.singleton_gemv.wave32) @llm.projectio
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.singleton_gemv.wave32) @llm.projection.singleton_bf16_k1536(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.projection.singleton_bf16_k1536(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 64 : index
   %rows_per = index.constant 2 : index
@@ -367,7 +367,7 @@ kernel.def target(@llm.platform.projection.singleton_gemv.wave32) @llm.projectio
 }
 
 // F32 PLE schedules from g_mv_f32_k1536_r1_pg and g_mv_f32_k256_r1.
-kernel.def target(@llm.platform.projection.singleton_gemv.wave32) @llm.projection.singleton_f32_ple_gate(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.projection.singleton_f32_ple_gate(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %c32 = index.constant 32 : index
   %cTG = index.constant 1 : index
@@ -484,7 +484,7 @@ kernel.def target(@llm.platform.projection.singleton_gemv.wave32) @llm.projectio
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.singleton_gemv.wave32) @llm.projection.singleton_f32_k256(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.projection.singleton_f32_k256(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
   %c32 = index.constant 32 : index
@@ -676,7 +676,7 @@ kernel.def @llm.projection.singleton_post_add_scale_norm(%tokens: index) {
 }
 
 // Q4_K uses the same planar Q8 packet as the Q6_K specialization.
-kernel.def target(@llm.platform.projection.singleton_gemv.wave32) @llm.projection.singleton_q4k_k12288(%n: index, %tokens: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.projection.singleton_q4k_k12288(%n: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 384 : index
   %rows_per = index.constant 2 : index
@@ -779,7 +779,7 @@ kernel.def target(@llm.platform.projection.singleton_gemv.wave32) @llm.projectio
 }
 
 // Q/K/V share one launch grid and one planar Q8 input packet.
-kernel.def target(@llm.platform.projection.singleton_gemv.wave32) @llm.projection.singleton_qkv_k1536(%nq: index, %nk: index, %nv: index, %tokens: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.projection.singleton_qkv_k1536(%nq: index, %nk: index, %nv: index, %tokens: index) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 64 : index
   %rpq = index.constant 1 : index

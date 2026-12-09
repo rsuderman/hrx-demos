@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 
-target.decl @llm.platform.projection.split_q8.wave32
+target.decl @llm.platform.target.wave32
 
 config.decl @ggml.quantize_q8_1_x4.group_capacity : index
 
@@ -66,7 +66,7 @@ func.def inline @llm.platform.projection.split_q8_pair_active(%row: index, %C: i
   func.return %active : i1
 }
 
-kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.pack_split_q8_pair(%C: index, %K: index, %policy: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.projection.pack_split_q8_pair(%C: index, %K: index, %policy: index) {
   %one = index.constant 1 : index
   %lanes = index.constant 64 : index
   %size = index.constant 2048 : index
@@ -97,7 +97,7 @@ kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projec
 
 // The R1 donor schedule assigns one token and output column to each
 // 64-thread workgroup. Both projections consume the same activation group.
-kernel.def target(@llm.platform.projection.split_q8.wave32) @llm.platform.projection.split_q8_gate_up(%C: index, %K: index, %N: index, %gt: index, %ut: index, %policy: index, %geglu: i1, %clear: i1) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.projection.split_q8_gate_up(%C: index, %K: index, %N: index, %gt: index, %ut: index, %policy: index, %geglu: i1, %clear: i1) {
   %one = index.constant 1 : index
   %workers = index.constant 64 : index
   kernel.launch.config workgroups(%C, %N, %one) workgroup_size(%workers, %one, %one) : index
@@ -249,9 +249,9 @@ func.def inline @llm.platform.projection.split_q8_t4_reduce(%a: f32, %b: f32, %c
   func.return %sum : f32
 }
 
-amdgpu.target<gfx1151> @llm.platform.projection.split_q8_t4.wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.tuned_wave32
 
-kernel.def target(@llm.platform.projection.split_q8_t4.wave32) @llm.platform.projection.split_q8_swiglu_t4_k1024(%N: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.platform.projection.split_q8_swiglu_t4_k1024(%N: index) {
   %one = index.constant 1 : index
   %wave = index.constant 32 : index
   kernel.launch.config workgroups(%one, %N, %one) workgroup_size(%wave, %one, %one) : index
@@ -340,9 +340,7 @@ func.def inline @llm.platform.projection.split_q8_t8_reduce(%r0: f32, %r1: f32, 
   func.return %sum : f32
 }
 
-amdgpu.target<gfx1151> @llm.platform.projection.split_q8_t8.wave32 {subgroup_size = 32}
-
-kernel.def target(@llm.platform.projection.split_q8_t8.wave32) @llm.platform.projection.split_q8_swiglu_t8_k1024(%N: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.platform.projection.split_q8_swiglu_t8_k1024(%N: index) {
   %one = index.constant 1 : index
   %wave = index.constant 32 : index
   kernel.launch.config workgroups(%one, %N, %one) workgroup_size(%wave, %one, %one) : index

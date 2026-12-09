@@ -144,13 +144,13 @@ template.def<@llm.platform.matrix.f16.load_weight> device @llm_f16_load_paired_w
   template.return %value : vector<16xf16>
 }
 
-target.decl @llm.platform.projection.scaled_f16.wave32
+target.decl @llm.platform.target.wave32
 
 template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
 template.decl @llm.platform.projection.scaled_f16.panel_epilogue_product_store_bound(%codec_binding: index, %reject_invalid: index, %epilogue: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %up: buffer, %y: buffer, %output_scales: buffer)
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.paired_projection(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.paired_projection(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -174,7 +174,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.pair
 
 // Prepared paired product with explicitly authorized unit-scale F16 output.
 // The caller owns policy selection and provides disjoint half/factor buffers.
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.paired_projection.unit_f16(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.paired_projection.unit_f16(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -198,7 +198,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.pair
 
 // Parameterized local tiles retain the ordinary codec-provider binding. The
 // shared panel owns admission, staging, barriers and scaled SwiGLU publication.
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.paired_projection_tile(%gt: index, %ut: index, %M: index, %TN: index, %C: index, %P: index, %K: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.paired_projection_tile(%gt: index, %ut: index, %M: index, %TN: index, %C: index, %P: index, %K: index, %N: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   %rt = index.div %P, %M : index
@@ -241,7 +241,7 @@ func.def pure inline @llm.platform.paired_local_m128(%gt: index, %ut: index, %C:
 
 // Fixed tile constants keep the shared paired panel's shape facts available
 // during configured-product materialization.
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.paired_projection.full_m128(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.paired_projection.full_m128(%gt: index, %ut: index, %C: index, %P: index, %K: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -389,7 +389,7 @@ template.def<@llm.platform.paired_projection_store> priority(20) @llm_platform_p
 
 // Literal selected-region binding keeps early materialization independent of
 // unresolved experimental tile parameters, with the same scored launch ABI.
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.paired_projection.local_m128(%gt: index, %ut: index, %M: index, %TN: index, %C: index, %P: index, %K: index, %N: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.paired_projection.local_m128(%gt: index, %ut: index, %M: index, %TN: index, %C: index, %P: index, %K: index, %N: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   %rt = index.div %P, %M : index
@@ -423,7 +423,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) @llm.platform.pair
 // The preparation and consumption already use the donor's scaled F16 inputs
 // and activated F32 outputs. This specialization keeps the donor's staging,
 // two weight streams, WMMA loop and SwiGLU epilogue together.
-amdgpu.target<gfx1151> @llm.platform.projection.swiglu_m256.wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.tuned_wave32
 
 func.decl readonly @llm.platform.projection.q4_m256_prefetch(%weight: buffer, %row: offset, %column: index) -> (vector<4xi32>, vector<4xi32>)
 
@@ -737,7 +737,7 @@ template.def<@llm.platform.projection.m256_body> device @llm_platform_projection
   template.return
 }
 
-kernel.def target(@llm.platform.projection.swiglu_m256.wave32) @llm.platform.paired_projection.donor_m256(%rows: index, %n: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.platform.paired_projection.donor_m256(%rows: index, %n: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   %cnt = index.constant 256 : index
@@ -751,7 +751,7 @@ kernel.def target(@llm.platform.projection.swiglu_m256.wave32) @llm.platform.pai
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.swiglu_m256.wave32) @llm.platform.paired_projection.donor_m256_geglu_f16(%rows: index, %n: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.platform.paired_projection.donor_m256_geglu_f16(%rows: index, %n: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   %cnt = index.constant 256 : index
@@ -766,7 +766,7 @@ kernel.def target(@llm.platform.projection.swiglu_m256.wave32) @llm.platform.pai
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.swiglu_m256.wave32) @llm.platform.paired_projection.donor_m256_swiglu_f16(%rows: index, %n: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.platform.paired_projection.donor_m256_swiglu_f16(%rows: index, %n: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   %cnt = index.constant 256 : index

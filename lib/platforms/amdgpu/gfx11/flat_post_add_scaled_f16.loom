@@ -3,13 +3,13 @@
 
 config.decl @qwen.model.hidden_divisor : f32
 
-amdgpu.target<gfx1151> @llm.platform.normalization.flat_post_add.wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.tuned_wave32
 
 func.decl @llm.projection.prepare_scaled_f16_row(%capacity: index, %padded: index, %width: index, %source_rows: index, %source_row: index, %count_origin: offset, %count: buffer, %input: buffer, %scales: buffer, %output: buffer)
 
 // Publish contiguous vectors, then redistribute once to preserve RMS lane order.
 // Flat, fully defined rows with independent backing buffers.
-kernel.def target(@llm.platform.normalization.flat_post_add.wave32) @llm.platform.normalization.flat_post_add_scaled_f16_1024() {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.platform.normalization.flat_post_add_scaled_f16_1024() {
   %rows = index.constant 128 : index
   %one = index.constant 1 : index
   %lanes = index.constant 256 : index

@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Test-only observers/comparisons. Numerical expectations live in fixtures.py.
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl @llm.experts.q5_codes(%weight: buffer, %origin: offset, %group: index) -> (vector<32xi8>, f32, f32)
 
@@ -37,7 +37,7 @@ func.def inline @routed.format_codes_body(%tag: index, %weight: buffer, %codes: 
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @routed.format_codes_q5() {
+kernel.def target(@llm.platform.target.wave32) @routed.format_codes_q5() {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -47,7 +47,7 @@ kernel.def target(@llm.platform.experts.wave32) @routed.format_codes_q5() {
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @routed.format_codes_q8() {
+kernel.def target(@llm.platform.target.wave32) @routed.format_codes_q8() {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -57,7 +57,7 @@ kernel.def target(@llm.platform.experts.wave32) @routed.format_codes_q8() {
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @routed.format_codes_q5_0() {
+kernel.def target(@llm.platform.target.wave32) @routed.format_codes_q5_0() {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -67,7 +67,7 @@ kernel.def target(@llm.platform.experts.wave32) @routed.format_codes_q5_0() {
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @routed.swiglu_rows(%rows: index, %columns: index) {
+kernel.def target(@llm.platform.target.wave32) @routed.swiglu_rows(%rows: index, %columns: index) {
   %one = index.constant 1 : index
   %threads = index.constant 64 : index
   kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -90,7 +90,7 @@ kernel.def target(@llm.platform.experts.wave32) @routed.swiglu_rows(%rows: index
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @routed.compare_rows(%rows: index, %columns: index) {
+kernel.def target(@llm.platform.target.wave32) @routed.compare_rows(%rows: index, %columns: index) {
   %one = index.constant 1 : index
   %threads = index.constant 64 : index
   kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index

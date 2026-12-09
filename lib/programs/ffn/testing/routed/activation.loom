@@ -5,9 +5,9 @@ func.decl @llm.experts.swiglu(%gate: f32, %up: f32) -> (f32)
 
 func.decl @llm.routing.normalize_selected(%probability: f32, %total: f32) -> (f32)
 
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
-kernel.def target(@llm.platform.experts.wave32) @routed.activation() {
+kernel.def target(@llm.platform.target.wave32) @routed.activation() {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -33,7 +33,7 @@ func.decl @llm.experts.q4_codes(%w: buffer, %origin: offset, %group: index) -> (
 
 func.decl @llm.experts.q6_codes(%w: buffer, %origin: offset, %group: index) -> (vector<32xi8>, f32, f32)
 
-kernel.def target(@llm.platform.experts.wave32) @routed.raw_codes(%tag: index) {
+kernel.def target(@llm.platform.target.wave32) @routed.raw_codes(%tag: index) {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -63,7 +63,7 @@ kernel.def target(@llm.platform.experts.wave32) @routed.raw_codes(%tag: index) {
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @routed.route_sums(%C: index, %X: index) {
+kernel.def target(@llm.platform.target.wave32) @routed.route_sums(%C: index, %X: index) {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%C, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -112,7 +112,7 @@ kernel.def target(@llm.platform.experts.wave32) @routed.route_sums(%C: index, %X
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @routed.denominator() {
+kernel.def target(@llm.platform.target.wave32) @routed.denominator() {
   %one = index.constant 1 : index
   %three = index.constant 3 : index
   %threads = index.constant 32 : index

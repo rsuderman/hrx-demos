@@ -6,7 +6,7 @@
 // Config/launch geometry agrees; divisible QH/KH<=128, KH*H<=32768, S1..64.
 // Caller admits aligned disjoint origins/extents, even stride>=2*KH*H and map64.
 // Only live P is launched; no gate/sink or production selector is supplied here.
-target.decl @llm.platform.attention.decode.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl readonly @llm.attention.decode_interval(%capacity: index, %window: index, %slots: index, %co: offset, %control: buffer) -> (i1, index, index, index)
 
@@ -263,7 +263,7 @@ func.def inline @llm.platform.attention.decode_wide_body(%H0: index, %QH0: index
   func.return
 }
 
-kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.decode_wide_h256_state(%QH0: index, %KH0: index, %grid_parts0: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.decode_wide_h256_state(%QH0: index, %KH0: index, %grid_parts0: index) {
   %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
   %KH = index.assume %KH0 [range(%KH0, 1, 128), le(%KH0, %QH)] : index
   %parts = index.assume %grid_parts0 [range(%grid_parts0, 0, 64)] : index
@@ -284,7 +284,7 @@ kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention
   kernel.return
 }
 
-kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.decode_wide_h512_state(%QH0: index, %KH0: index, %grid_parts0: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.decode_wide_h512_state(%QH0: index, %KH0: index, %grid_parts0: index) {
   %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
   %KH = index.assume %KH0 [range(%KH0, 1, 128), le(%KH0, %QH)] : index
   %parts = index.assume %grid_parts0 [range(%grid_parts0, 0, 64)] : index
@@ -305,7 +305,7 @@ kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention
   kernel.return
 }
 
-kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.combine_decode_wide_state(%heads0: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.combine_decode_wide_state(%heads0: index) {
   %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
   %one = index.constant 1 : index
   %threads = index.constant 32 : index

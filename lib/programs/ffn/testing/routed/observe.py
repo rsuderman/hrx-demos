@@ -69,8 +69,8 @@ indexed = replace_once(
 )
 indexed = replace_once(
     indexed,
-    "%w2: buffer, %y: buffer) {",
-    "%w2: buffer, %y: buffer, %gate_out: buffer, %up_out: buffer) {",
+    "%w2: buffer, %y: buffer, %rows_per: index) {",
+    "%w2: buffer, %y: buffer, %rows_per: index, %gate_out: buffer, %up_out: buffer) {",
 )
 needle = "    func.call @llm.experts.store_row(%y, %tokens, %n, %a, %out_row, %value, %c0_i32) : (buffer, index, index, index, index, f32, i32)"
 indexed = replace_once(
@@ -93,7 +93,7 @@ indexed = replace_once(
 # Both providers share declarations; each merged source module declares once.
 for declaration in (
     "func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)\n",
-    "target.decl @llm.platform.experts.wave32\n",
+    "target.decl @llm.platform.target.wave32\n",
 ):
     assert router.count(declaration) == 1
     assert indexed.count(declaration) == 1
@@ -109,7 +109,7 @@ for gate in blocks:
             )
             symbol += "_three_wave" if width != 2048 else ""
             indexed += f"""
-    kernel.def target(@llm.platform.experts.wave32) @{symbol}(%N: index, %R: index, %K: index, %X: index, %T: index) {{
+    kernel.def target(@llm.platform.target.wave32) @{symbol}(%N: index, %R: index, %K: index, %X: index, %T: index) {{
       %one = index.constant 1 : index
       %two = index.constant 2 : index
       %threads = index.constant {64 if width == 2048 else 96} : index
@@ -123,7 +123,8 @@ for gate in blocks:
       %GE = index.scale %N0, %GR : index, offset -> offset
       %UR = func.call pure @llm.experts.row_bytes(%UT,%W) : (index,index) -> (offset)
       %UE = index.scale %N0, %UR : index, offset -> offset
-      func.call @routed.observe_gate_up_body(%N0,%R0,%W,%X0,%T0,%GT,%UT,%GR,%GE,%UR,%UE,%count,%ids,%packed,%gate,%up,%hidden,%gate_out,%up_out) : (index,index,index,index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,buffer,buffer)
+      %rows_per = index.constant 2 : index
+      func.call @routed.observe_gate_up_body(%N0,%R0,%W,%X0,%T0,%GT,%UT,%GR,%GE,%UR,%UE,%count,%ids,%packed,%gate,%up,%hidden,%rows_per,%gate_out,%up_out) : (index,index,index,index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,index,buffer,buffer)
       kernel.return
     }}
     """

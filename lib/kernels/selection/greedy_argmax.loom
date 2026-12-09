@@ -7,7 +7,7 @@ template.decl @qwen38.greedy_argmax_f32.row(%row_count0: index, %row0: index, %o
 // reduction provides a one-workgroup oracle. Command programs use the
 // two-stage tiled reduction to expose vocabulary parallelism while keeping
 // logits and intermediate winners device-local.
-target.decl @llm.platform.selection.greedy.wave64
+target.decl @llm.platform.target.wave64
 
 config.decl @qwen38.greedy_argmax.output_capacity : %value: index where [range(%value, 256, 262208)]
 
@@ -51,7 +51,7 @@ template.def<@qwen38.greedy_argmax_f32.row> device @qwen38_greedy_argmax_f32_row
   template.return
 }
 
-kernel.def target(@llm.platform.selection.greedy.wave64) export("qwen38_greedy_argmax_f32") @qwen38_greedy_argmax_f32(%output_size: index) {
+kernel.def target(@llm.platform.target.wave64) export("qwen38_greedy_argmax_f32") @qwen38_greedy_argmax_f32(%output_size: index) {
   %c1 = index.constant 1 : index
   %workgroup_size = index.constant 256 : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%workgroup_size, %c1, %c1) : index
@@ -65,7 +65,7 @@ kernel.def target(@llm.platform.selection.greedy.wave64) export("qwen38_greedy_a
   kernel.return
 }
 
-kernel.def target(@llm.platform.selection.greedy.wave64) export("qwen38_greedy_argmax_rows_f32") @qwen38_greedy_argmax_rows_f32(%token_count0: index, %output_size: index) {
+kernel.def target(@llm.platform.target.wave64) export("qwen38_greedy_argmax_rows_f32") @qwen38_greedy_argmax_rows_f32(%token_count0: index, %output_size: index) {
   %token_count = index.assume %token_count0 [range(%token_count0, 1, 512)] : index
   %c1 = index.constant 1 : index
   %workgroup_size = index.constant 256 : index
@@ -84,7 +84,7 @@ kernel.def target(@llm.platform.selection.greedy.wave64) export("qwen38_greedy_a
 // First stage of the parallel vocabulary reduction. Each workgroup owns one
 // contiguous 4096-logit tile and publishes its greatest logit and lowest tied
 // token ID. Rows remain independent in the workgroup Y dimension.
-kernel.def target(@llm.platform.selection.greedy.wave64) export("qwen38_greedy_argmax_partial_rows_f32") @qwen38_greedy_argmax_partial_rows_f32(%token_count0: index, %output_size: index) {
+kernel.def target(@llm.platform.target.wave64) export("qwen38_greedy_argmax_partial_rows_f32") @qwen38_greedy_argmax_partial_rows_f32(%token_count0: index, %output_size: index) {
   %token_count = index.assume %token_count0 [range(%token_count0, 1, 512)] : index
   %c1 = index.constant 1 : index
   %c4095 = index.constant 4095 : index
@@ -155,7 +155,7 @@ kernel.def target(@llm.platform.selection.greedy.wave64) export("qwen38_greedy_a
 }
 
 // Reduces the tile winners produced by qwen38_greedy_argmax_partial_rows_f32.
-kernel.def target(@llm.platform.selection.greedy.wave64) export("qwen38_greedy_argmax_reduce_rows_f32") @qwen38_greedy_argmax_reduce_rows_f32(%token_count0: index, %output_size: index) {
+kernel.def target(@llm.platform.target.wave64) export("qwen38_greedy_argmax_reduce_rows_f32") @qwen38_greedy_argmax_reduce_rows_f32(%token_count0: index, %output_size: index) {
   %token_count = index.assume %token_count0 [range(%token_count0, 1, 512)] : index
   %c1 = index.constant 1 : index
   %workgroup_size = index.constant 256 : index

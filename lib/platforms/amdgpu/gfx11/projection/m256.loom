@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 
-amdgpu.target<gfx1151> @llm.platform.projection.m256.wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.tuned_wave32
 
 template.decl @llm.platform.projection.m256_prefetch(%tag: index, %weight: buffer, %row: offset, %column: index) -> (vector<4xi32>, vector<4xi32>, i8, f16)
 

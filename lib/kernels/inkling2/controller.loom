@@ -4,7 +4,7 @@ func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %co
 
 template.decl @llm.rmsnorm.unweighted_row(%width: index, %elements: f32, %rows: index, %row: index, %output_origin: offset, %half: i1, %epsilon: f32, %input: buffer, %output: buffer)
 
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 kernel.def @llm.inkling2.controller_prepare(%tokens: index) {
   %one = index.constant 1 : index
@@ -50,7 +50,7 @@ kernel.def @llm.inkling2.controller_prepare(%tokens: index) {
 
 // Four output rows per wave; eight lanes cooperate on each F32 dot. The two
 // exact controller shapes use coalesced vector4 weight/input reads.
-kernel.def target(@llm.platform.experts.wave32) @llm.inkling2.controller_project(%tokens: index, %width: index, %columns: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.inkling2.controller_project(%tokens: index, %width: index, %columns: index) {
   %one = index.constant 1 : index
   %sixteen = index.constant 16 : index
   %threads = index.constant 128 : index

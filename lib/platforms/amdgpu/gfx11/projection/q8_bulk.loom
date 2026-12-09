@@ -50,9 +50,9 @@ template.def<@llm.platform.projection.q8_bulk_rows> device @llm_q8_bulk_rows(%co
   template.return
 }
 
-target.decl @llm.platform.projection.q4k.compatible.wave32
+target.decl @llm.platform.target.wave32
 
-kernel.def target(@llm.platform.projection.q4k.compatible.wave32) @llm.projection.q8_bulk_p0_q12(%rows: index, %width: index, %columns: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.projection.q8_bulk_p0_q12(%rows: index, %width: index, %columns: index) {
   %one = index.constant 1 : index
   %three = index.constant 3 : index
   %four = index.constant 4 : index
@@ -73,9 +73,7 @@ kernel.def target(@llm.platform.projection.q4k.compatible.wave32) @llm.projectio
   kernel.return
 }
 
-target.decl @llm.platform.projection.q6k.compatible.wave32
-
-kernel.def target(@llm.platform.projection.q6k.compatible.wave32) @llm.projection.q8_bulk_p0_q14(%rows: index, %width: index, %columns: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.projection.q8_bulk_p0_q14(%rows: index, %width: index, %columns: index) {
   %one = index.constant 1 : index
   %three = index.constant 3 : index
   %four = index.constant 4 : index
@@ -96,9 +94,7 @@ kernel.def target(@llm.platform.projection.q6k.compatible.wave32) @llm.projectio
   kernel.return
 }
 
-target.decl @llm.platform.projection.q4k.canonical.wave32
-
-kernel.def target(@llm.platform.projection.q4k.canonical.wave32) @llm.projection.q8_bulk_p1_q12(%rows: index, %width: index, %columns: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.projection.q8_bulk_p1_q12(%rows: index, %width: index, %columns: index) {
   %one = index.constant 1 : index
   %three = index.constant 3 : index
   %four = index.constant 4 : index
@@ -119,9 +115,7 @@ kernel.def target(@llm.platform.projection.q4k.canonical.wave32) @llm.projection
   kernel.return
 }
 
-target.decl @llm.platform.projection.q6k.canonical.wave32
-
-kernel.def target(@llm.platform.projection.q6k.canonical.wave32) @llm.projection.q8_bulk_p1_q14(%rows: index, %width: index, %columns: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.projection.q8_bulk_p1_q14(%rows: index, %width: index, %columns: index) {
   %one = index.constant 1 : index
   %three = index.constant 3 : index
   %four = index.constant 4 : index

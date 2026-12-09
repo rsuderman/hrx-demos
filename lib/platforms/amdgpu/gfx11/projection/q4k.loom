@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: MIT
 // Curated base64 schedule from the Qwen3-0.6B reference; no model config.
 // Target/fragment layout and tile ownership are platform implementation policy.
-target.decl @llm.platform.projection.scaled_f16.wave32
+target.decl @llm.platform.target.wave32
 
 template.decl @llm.platform.projection.scaled_f16.product_store(%reject_invalid: index, %tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows: index, %tile_columns: index, %logical_capacity: index, %rows: index, %width: index, %columns: index, %row_bytes: offset, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
 
 template.decl @ggml.qk.row_bytes(%tag: index, %width: index) -> (offset)
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.q4k_scaled_f16_store") @llm.platform.q4k_scaled_f16_store(%rows: index, %input_width: index, %n: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.q4k_scaled_f16_store") @llm.platform.q4k_scaled_f16_store(%rows: index, %input_width: index, %n: index) {
   %c1 = index.constant 1 : index
   %c64 = index.constant 64 : index
   %c256 = index.constant 256 : index
@@ -28,7 +28,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
 }
 
 // Explicit large-tile provider; normal model routing retains the64tile.
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.q4k_scaled_f16_store_m128") @llm.platform.q4k_scaled_f16_store_m128(%rows: index, %input_width: index, %n: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.q4k_scaled_f16_store_m128") @llm.platform.q4k_scaled_f16_store_m128(%rows: index, %input_width: index, %n: index) {
   %one = index.constant 1 : index
   %M = index.constant 128 : index
   %N = index.constant 128 : index
@@ -53,7 +53,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
 // Same base64 schedule and dot body; only the completed-result store differs.
 template.decl @llm.platform.projection.scaled_f16.epilogue_body(%epilogue: index, %tag: index, %depth: index, %factor: index, %logical_capacity: index, %rows_arg: index, %k_arg: index, %n_arg: index, %count: buffer, %x: buffer, %scales: buffer, %w: buffer, %y: buffer)
 
-kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platform.q4k_scaled_f16_add_residual") @llm.platform.q4k_scaled_f16_add_residual(%rows: index, %input_width: index, %n: index) {
+kernel.def target(@llm.platform.target.wave32) export("llm.platform.q4k_scaled_f16_add_residual") @llm.platform.q4k_scaled_f16_add_residual(%rows: index, %input_width: index, %n: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
   %threads = index.constant 256 : index
@@ -71,7 +71,7 @@ kernel.def target(@llm.platform.projection.scaled_f16.wave32) export("llm.platfo
 
 // Loom-fun Llama-3.1-8B, revision 3700c5a5b528f61475d123e09176db2db6755ee8,
 // program/llm.loom. Keep the M256x128 schedule with the in-place F32 residual.
-target.decl @llm.platform.projection.m256.wave32
+target.decl @llm.platform.target.tuned_wave32
 
 func.decl @llm.experts.metadata(%header: vector<4xi32>, %group: index) -> (f32, f32)
 
@@ -150,7 +150,7 @@ template.def<@llm.platform.projection.m256_decode> device @llm_platform_projecti
 
 template.decl @llm.platform.projection.m256_single_tile(%tag: index, %block_bytes: offset, %compute_zero: i1, %rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, %w: buffer, %y: buffer, %accumulate: i1, %map: buffer, %map_origin: offset, %plane: offset, %cache: buffer, %fresh: i1)
 
-kernel.def target(@llm.platform.projection.m256.wave32) @llm.platform.q4k_donor_m256_value_cache(%rows: index, %n: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.platform.q4k_donor_m256_value_cache(%rows: index, %n: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   %cnt = index.constant 256 : index
@@ -171,7 +171,7 @@ kernel.def target(@llm.platform.projection.m256.wave32) @llm.platform.q4k_donor_
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.m256.wave32) @llm.platform.q4k_donor_m256(%rows: index, %n: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.platform.q4k_donor_m256(%rows: index, %n: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   %cnt = index.constant 256 : index
@@ -190,7 +190,7 @@ kernel.def target(@llm.platform.projection.m256.wave32) @llm.platform.q4k_donor_
   kernel.return
 }
 
-kernel.def target(@llm.platform.projection.m256.wave32) @llm.platform.q4k_donor_m256_residual(%rows: index, %n: index) {
+kernel.def target(@llm.platform.target.tuned_wave32) @llm.platform.q4k_donor_m256_residual(%rows: index, %n: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   %cnt = index.constant 256 : index

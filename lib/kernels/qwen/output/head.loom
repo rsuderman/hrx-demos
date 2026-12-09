@@ -29,7 +29,7 @@ config.decl @ggml.linear_q6k_q8_1_x4.output_capacity : index
 
 template.decl @qwen38.rmsnorm_f32.row(%input_row_count: index, %input_row: index, %output_origin: offset, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
 
-target.decl @llm.platform.normalization.output_spans.wave32
+target.decl @llm.platform.target.wave32
 
 template.decl @qwen38.output.normalize_span(%ordinal_value: index, %epoch: buffer, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
 
@@ -66,7 +66,7 @@ template.def<@qwen38.output.normalize_span> device @qwen38_output_normalize_span
   template.return
 }
 
-kernel.def target(@llm.platform.normalization.output_spans.wave32) export("qwen38_output_normalize_spans") @qwen38_output_normalize_spans(%output_capacity: index) {
+kernel.def target(@llm.platform.target.wave32) export("qwen38_output_normalize_spans") @qwen38_output_normalize_spans(%output_capacity: index) {
   %outputs = index.assume %output_capacity [range(%output_capacity, 1, 64)] : index
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
@@ -87,7 +87,7 @@ kernel.decl @qwen08_publish_selected_ids(%output_capacity: index) launch(%epoch:
 
 template.decl @ggml.quantize_q8_1_x4.local_row(%width: index, %input: buffer, %output: buffer)
 
-kernel.def target(@llm.platform.normalization.output_spans.wave32) export("qwen38_output_normalize_q8") @qwen38_output_normalize_q8() {
+kernel.def target(@llm.platform.target.wave32) export("qwen38_output_normalize_q8") @qwen38_output_normalize_q8() {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   %width0 = config.get @loomify.model.hidden_size : index

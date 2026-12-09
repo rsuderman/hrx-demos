@@ -588,8 +588,8 @@ def commands(h, family, C, D, F, X, T, sizes, tag):
         "q8_0" if tag == 8 else "q5_0"
     )
     decl = f"kernel.decl @{gu}(%N:index,%A:index) launch(%N0:index,%A0:index,%count:buffer,%ids:buffer,%input:buffer,%gate:buffer,%up:buffer,%out:buffer)\nkernel.decl @{dn}(%N:index,%A:index) launch(%N0:index,%A0:index,%count:buffer,%ids:buffer,%input:buffer,%down:buffer,%out:buffer)\nkernel.decl @gemma4_moe_wscale(%C:index) launch(%C0:index,%count:buffer,%ids:buffer,%weights:buffer,%scales:buffer)\n"
-    decl += f"""target.decl @llm.platform.experts.wave32
-kernel.def target(@llm.platform.experts.wave32) @expert_subject.copy_weights_c{C}() {{
+    decl += f"""target.decl @llm.platform.target.wave32
+kernel.def target(@llm.platform.target.wave32) @expert_subject.copy_weights_c{C}() {{
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%one,%one,%one) workgroup_size(%threads,%one,%one) : index

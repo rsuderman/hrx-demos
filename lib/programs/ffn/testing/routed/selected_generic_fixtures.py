@@ -69,7 +69,12 @@ declarations = (
         for line in program.splitlines()
         if line.startswith("kernel.decl ")
         and "_large(" in line
-        or line.startswith("template.decl @llm.ffn.grouped_generic.launch_large(")
+        or line.startswith(
+            (
+                "template.decl @llm.ffn.grouped_generic.launch_large(",
+                "template.decl @llm.ffn.grouped_generic.compact_tiles(",
+            )
+        )
     )
     + "\n"
 )

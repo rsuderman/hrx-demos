@@ -1,64 +1,9 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// Concrete requirements for the maintained gfx11 recipe; numerical code only declares them.
-amdgpu.target<gfx11-generic> @llm.platform.attention.h256_prefill.wave64 {subgroup_size = 64}
 
-amdgpu.target<gfx11-generic> @llm.platform.attention.h256_spans.wave64 {subgroup_size = 64}
+amdgpu.target<gfx11-generic> @llm.platform.target.wave32 {subgroup_size = 32}
 
-amdgpu.target<gfx11-generic> @llm.platform.attention.llama_prepare.wave32 {subgroup_size = 32}
+amdgpu.target<gfx11-generic> @llm.platform.target.wave64 {subgroup_size = 64}
 
-amdgpu.target<gfx11-generic> @llm.platform.attention.llama_rows.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.normalization.decode.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.normalization.output_spans.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.q4k.canonical.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.split_q8.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.q6k.canonical.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.q4k.compatible.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.q5_0.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.q5_1.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.q4_0.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.q4_1.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.iq4_xs.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.q5k.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.q6k.compatible.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.q8_0.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.selection.greedy.wave64 {subgroup_size = 64}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.scaled_f16.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.iq4_nl.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.iq3_s.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.iq2_s.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.q3k.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.experts.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.projection.q1_0.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.attention.h512_prefill.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.attention.h256_prefill.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.attention.h128_gqa2.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.attention.decode.wave32 {subgroup_size = 32}
-
-amdgpu.target<gfx11-generic> @llm.platform.attention.flash_prefill.wave32 {subgroup_size = 32}
+// Exact-target schedules retain their processor requirement.
+amdgpu.target<gfx1151> @llm.platform.target.tuned_wave32 {subgroup_size = 32}

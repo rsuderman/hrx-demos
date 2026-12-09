@@ -15,9 +15,9 @@ func.decl @qwen4exp_qsa_cache_origin(%rows: buffer, %row: index, %plane_origin: 
 
 func.decl pure @llm.attention.merge_partial_v8_fma_f32(%old_maximum: f32, %old_denominator: f32, %old_accumulated: vector<8xf32>, %part_maximum: f32, %part_denominator: f32, %part_accumulated: vector<8xf32>) -> (f32, f32, vector<8xf32>)
 
-amdgpu.target<gfx11-generic> @qwen4exp_qsa_split_wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.wave32
 
-kernel.def target(@qwen4exp_qsa_split_wave32) @qwen4exp_qsa_attention_partial(%query_count: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_partial(%query_count: index) {
   %heads = index.constant 24 : index
   %waves = index.constant 8 : index
   %wave_size = index.constant 32 : index
@@ -222,7 +222,7 @@ kernel.def target(@qwen4exp_qsa_split_wave32) @qwen4exp_qsa_attention_partial(%q
   kernel.return
 }
 
-kernel.def target(@qwen4exp_qsa_split_wave32) @qwen4exp_qsa_attention_merge(%query_count: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_attention_merge(%query_count: index) {
   %heads = index.constant 24 : index
   %threads = index.constant 32 : index
   %c1 = index.constant 1 : index

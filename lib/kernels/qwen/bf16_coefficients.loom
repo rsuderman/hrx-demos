@@ -3,11 +3,11 @@
 // Ordinary full-F32 coefficient policy; no matrix/predictor conversion.
 config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]
 
-amdgpu.target<gfx11-generic> @qwen4exp_coefficient_wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.wave32
 
 func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
 
-kernel.def target(@qwen4exp_coefficient_wave32) @qwen4exp_gdn_coefficients(%active_rows: index) {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_gdn_coefficients(%active_rows: index) {
   %rows = index.constant 12 : index
   %c1 = index.constant 1 : index
   %threads = index.constant 128 : index

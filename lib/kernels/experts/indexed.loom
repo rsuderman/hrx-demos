@@ -7,7 +7,7 @@
 
 // Shared indexed schedules. Launch workloads supply the codec facts used
 // to specialize each materialized device kernel.
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl @llm.experts.swiglu(%gate: f32, %up: f32) -> (f32)
 
@@ -296,7 +296,7 @@ func.def public inline @llm.experts.indexed_down_binding(%tag: index, %n_arg: in
   func.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_swiglu_w2_small(%gate_tag: index, %up_tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_swiglu_w2_small(%gate_tag: index, %up_tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 64 : index
   %rows_per = index.constant 2 : index
@@ -314,7 +314,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_swiglu_w2_s
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_swiglu_w3_small(%gate_tag: index, %up_tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_swiglu_w3_small(%gate_tag: index, %up_tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 2 : index
@@ -332,7 +332,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_swiglu_w3_s
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_gate_w2_small(%tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_gate_w2_small(%tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 64 : index
   %rows_per = index.constant 2 : index
@@ -349,7 +349,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_gate_w2_sma
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_gate_w3_small(%tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_gate_w3_small(%tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 96 : index
   %rows_per = index.constant 2 : index
@@ -366,7 +366,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_gate_w3_sma
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_down_w1_small(%tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_down_w1_small(%tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 32 : index
   %rows_per = index.constant 2 : index
@@ -384,7 +384,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_down_w1_sma
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.indexed_down_w2_small(%tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_down_w2_small(%tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 64 : index
   %rows_per = index.constant 2 : index

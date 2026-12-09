@@ -8,7 +8,7 @@
 // All origins plus accessed extents fit signed offsets and admitted buffers.
 // Nongated singleton adapters consume the common descriptor.
 // Gated, windowed and sink consumer bindings remain separate.
-target.decl @llm.platform.attention.decode.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl readonly @llm.attention.decode_interval(%capacity: index, %window: index, %slots: index, %co: offset, %control: buffer) -> (i1, index, index, index)
 
@@ -81,7 +81,7 @@ func.def inline @llm.platform.attention.decode_update(%columns: index, %state_va
   func.return %result : vector<[%state_values]xf32>
 }
 
-kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.decode_state(%H0: index, %QH0: index, %KH0: index, %parts0: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.decode_state(%H0: index, %QH0: index, %KH0: index, %parts0: index) {
   %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
   %KH = index.assume %KH0 [range(%KH0, 1, 128), le(%KH0, %QH)] : index
   // Zero config grid admits a model-owned native fallback; body P stays positive.
@@ -278,7 +278,7 @@ kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention
   kernel.return
 }
 
-kernel.def target(@llm.platform.attention.decode.wave32) @llm.platform.attention.combine_decode_state(%heads0: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.combine_decode_state(%heads0: index) {
   %one = index.constant 1 : index
   %thirtytwo = index.constant 32 : index
   %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index

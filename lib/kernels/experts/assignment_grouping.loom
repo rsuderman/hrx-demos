@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Stable grouping shared by finite group16 and group64 profiles. Old entry
 // points omit invalid IDs; new expert profiles clamp them before both passes.
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.def public pure inline @llm.experts.group_capacity_for(%M: index, %X: index, %T: index, %B: index) -> (index) {
   %one = index.constant 1 : index
@@ -249,7 +249,7 @@ template.def<@llm.experts.group_pack.body> device @llm_group_pack_body(%X: index
   template.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_counts(%tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group_counts(%tokens: index) {
   %one = index.constant 1 : index
   %experts = index.constant 128 : index
   %threads = index.constant 32 : index
@@ -277,7 +277,7 @@ kernel.def @llm.experts.group_offsets(%tokens: index, %rows: index) {
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_pack(%tokens: index, %rows: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group_pack(%tokens: index, %rows: index) {
   %one = index.constant 1 : index
   %experts = index.constant 128 : index
   %threads = index.constant 32 : index
@@ -291,7 +291,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_pack(%tokens:
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_counts_g64_x32_t4(%tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group_counts_g64_x32_t4(%tokens: index) {
   %one = index.constant 1 : index
   %experts = index.constant 32 : index
   %threads = index.constant 32 : index
@@ -319,7 +319,7 @@ kernel.def @llm.experts.group_offsets_g64_x32_t4(%tokens: index, %rows: index) {
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_pack_g64_x32_t4(%tokens: index, %rows: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group_pack_g64_x32_t4(%tokens: index, %rows: index) {
   %one = index.constant 1 : index
   %experts = index.constant 32 : index
   %threads = index.constant 32 : index
@@ -333,7 +333,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_pack_g64_x32_
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_counts_g64_x128_t8(%tokens: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group_counts_g64_x128_t8(%tokens: index) {
   %one = index.constant 1 : index
   %experts = index.constant 128 : index
   %threads = index.constant 32 : index
@@ -361,7 +361,7 @@ kernel.def @llm.experts.group_offsets_g64_x128_t8(%tokens: index, %rows: index) 
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_pack_g64_x128_t8(%tokens: index, %rows: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group_pack_g64_x128_t8(%tokens: index, %rows: index) {
   %one = index.constant 1 : index
   %experts = index.constant 128 : index
   %threads = index.constant 32 : index
@@ -437,7 +437,7 @@ kernel.def @llm.experts.group64_scatter(%M: index, %G: index, %N: index, %T: ind
 
 func.decl pure @llm.experts.selected_launch_count(%groups: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index)
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_counts_g64_x32_t4_large(%tokens: index, %minimum: index, %selection_count: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group_counts_g64_x32_t4_large(%tokens: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %experts = index.constant 32 : index
   %threads = index.constant 32 : index
@@ -473,7 +473,7 @@ kernel.def @llm.experts.group_offsets_g64_x32_t4_large(%tokens: index, %rows: in
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_pack_g64_x32_t4_large(%tokens: index, %rows: index, %minimum: index, %selection_count: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group_pack_g64_x32_t4_large(%tokens: index, %rows: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %experts = index.constant 32 : index
   %threads = index.constant 32 : index
@@ -491,7 +491,7 @@ kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_pack_g64_x32_
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_counts_g64_x128_t8_large(%tokens: index, %minimum: index, %selection_count: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group_counts_g64_x128_t8_large(%tokens: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %experts = index.constant 128 : index
   %threads = index.constant 32 : index
@@ -527,7 +527,7 @@ kernel.def @llm.experts.group_offsets_g64_x128_t8_large(%tokens: index, %rows: i
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group_pack_g64_x128_t8_large(%tokens: index, %rows: index, %minimum: index, %selection_count: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group_pack_g64_x128_t8_large(%tokens: index, %rows: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %experts = index.constant 128 : index
   %threads = index.constant 32 : index
@@ -565,7 +565,7 @@ kernel.def @llm.experts.group64_scatter_large(%M: index, %G: index, %N: index, %
 
 // General group64 entry points. The typed program validates the finite X/T
 // domain; device geometry is explicit, never captured from workload SSA.
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group64_counts(%M: index, %X: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group64_counts(%M: index, %X: index) {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   %experts = index.assume %X [range(%X, 32, 256), multiple_of(%X, 32)] : index
@@ -589,7 +589,7 @@ kernel.def @llm.experts.group64_offsets(%M: index, %G: index) {
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group64_pack(%M: index, %G: index, %X: index) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group64_pack(%M: index, %G: index, %X: index) {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   %experts = index.assume %X [range(%X, 32, 256), multiple_of(%X, 32)] : index

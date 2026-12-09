@@ -5,7 +5,7 @@ config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)
 
 config.decl @loomify.model.vocabulary_size : %v: index where [range(%v, 256, 248320)]
 
-amdgpu.target<gfx11-generic> @qwen4exp_io_wave32 {subgroup_size = 32}
+target.decl @llm.platform.target.wave32
 
 func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
 
@@ -110,7 +110,7 @@ kernel.def @qwen4exp_select_head_row() {
   kernel.return
 }
 
-kernel.def target(@qwen4exp_io_wave32) @qwen4exp_vocabulary() {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_vocabulary() {
   %V = config.get @loomify.model.vocabulary_size : index
   %four = index.constant 4 : index
   %tail = index.constant 3 : index
@@ -153,7 +153,7 @@ kernel.def target(@qwen4exp_io_wave32) @qwen4exp_vocabulary() {
   kernel.return
 }
 
-kernel.def target(@qwen4exp_io_wave32) @qwen4exp_greedy() {
+kernel.def target(@llm.platform.target.wave32) @qwen4exp_greedy() {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index

@@ -2,16 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Shared ordinary-decoder F32 prefill. Query preparation and cache publication
 // remain with the caller; singleton routing remains with decode adapters.
-config.decl @llm.platform.attention.direct_flash2 : index
-
 template.decl @llm.platform.attention.direct_flash2_enabled() -> (i1)
-
-template.def<@llm.platform.attention.direct_flash2_enabled> @llm_platform_attention_direct_flash2_enabled() -> (i1) {
-  %setting = config.get @llm.platform.attention.direct_flash2 : index
-  %zero = index.constant 0 : index
-  %enabled = index.cmp ne, %setting, %zero : index
-  template.return %enabled : i1
-}
 
 func.decl pure @llm.attention.kv_plane_origins(%layer: index, %plane_bytes: offset, %base: offset) -> (offset, offset)
 

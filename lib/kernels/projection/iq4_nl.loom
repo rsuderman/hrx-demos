@@ -34,9 +34,9 @@ config.decl @ggml.linear_iq4_nl_q8_1_x4.token_capacity : %value: index where [ra
 
 config.decl @ggml.linear_iq4_nl_q8_1_x4.output_capacity : %value: index where [range(%value, 1, 262144)]
 
-target.decl @llm.platform.projection.iq4_nl.wave32
+target.decl @llm.platform.target.wave32
 
-kernel.def target(@llm.platform.projection.iq4_nl.wave32) export("ggml_linear_iq4_nl_q8_1_x4") @ggml_linear_iq4_nl_q8_1_x4(%token_count: index, %input_size: index, %output_size: index) {
+kernel.def target(@llm.platform.target.wave32) export("ggml_linear_iq4_nl_q8_1_x4") @ggml_linear_iq4_nl_q8_1_x4(%token_count: index, %input_size: index, %output_size: index) {
   %tokens = index.assume %token_count [range(%token_count, 1, 2048)] : index
   %columns = index.assume %output_size [range(%output_size, 1, 262144)] : index
   %one = index.constant 1 : index

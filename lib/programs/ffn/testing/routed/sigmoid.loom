@@ -7,9 +7,9 @@ func.decl @llm.routing.sigmoid_select(%tokens: index, %token: index, %experts: i
 
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
 
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
-kernel.def target(@llm.platform.experts.wave32) @routed.fixed_sigmoid(%C: index, %X: index, %T: index, %bias_flag: index) {
+kernel.def target(@llm.platform.target.wave32) @routed.fixed_sigmoid(%C: index, %X: index, %T: index, %bias_flag: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%C, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -70,7 +70,7 @@ kernel.def target(@llm.platform.experts.wave32) @routed.fixed_sigmoid(%C: index,
 // Observe the genuine projection and score seams without replacing routing.
 func.decl @llm.routing.project_f32(%C: index, %row: index, %X: index, %width: index, %input: buffer, %router: buffer, %logits: buffer)
 
-kernel.def target(@llm.platform.experts.wave32) @routed.projected_scores(%C: index, %X: index, %bias_flag: index) {
+kernel.def target(@llm.platform.target.wave32) @routed.projected_scores(%C: index, %X: index, %bias_flag: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%C, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -123,7 +123,7 @@ kernel.def target(@llm.platform.experts.wave32) @routed.projected_scores(%C: ind
 }
 
 // Independent scalar references author per-element lo/hi before execution.
-kernel.def target(@llm.platform.experts.wave32) @routed.within_intervals(%N: index) {
+kernel.def target(@llm.platform.target.wave32) @routed.within_intervals(%N: index) {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%N, %one, %one) workgroup_size(%threads, %one, %one) : index
@@ -154,7 +154,7 @@ kernel.def target(@llm.platform.experts.wave32) @routed.within_intervals(%N: ind
 
 func.decl @llm.routing.normalize_selected(%probability: f32, %total: f32) -> (f32)
 
-kernel.def target(@llm.platform.experts.wave32) @routed.selected_clamp() {
+kernel.def target(@llm.platform.target.wave32) @routed.selected_clamp() {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index

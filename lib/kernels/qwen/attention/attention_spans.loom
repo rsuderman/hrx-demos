@@ -30,7 +30,7 @@ config.decl @loomify.attention.cache_capacity : %value: index where [range(%valu
 
 config.decl @loomify.attention.pool_capacity : %value: index where [range(%value, 0, 4194304)]
 
-target.decl @llm.platform.attention.h256_spans.wave64
+target.decl @llm.platform.target.wave64
 
 // Dense projections use compact token rows; normalization and RoPE use the
 // span's absolute position without changing that compact output placement.
@@ -98,7 +98,7 @@ config.decl @llm.platform.attention.h256.query_tile_rows : %rows: index where [r
 
 config.decl @llm.platform.attention.h256.workgroup_size : %threads: index where [range(%threads, 1, 1024)]
 
-kernel.def target(@llm.platform.attention.h256_spans.wave64) export("qwen38_attention_spans_f16_wmma") @qwen38_attention_spans_f16_wmma(%token_capacity: index, %span_capacity: index) {
+kernel.def target(@llm.platform.target.wave64) export("qwen38_attention_spans_f16_wmma") @qwen38_attention_spans_f16_wmma(%token_capacity: index, %span_capacity: index) {
   %tokens = index.assume %token_capacity [range(%token_capacity, 1, 512)] : index
   %spans = index.assume %span_capacity [range(%span_capacity, 1, 64)] : index
   %one = index.constant 1 : index

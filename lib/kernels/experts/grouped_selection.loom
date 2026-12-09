@@ -1,7 +1,7 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Count-only large launch adapters; numerical bodies belong to the shared engine.
-target.decl @llm.platform.experts.wave32
+target.decl @llm.platform.target.wave32
 
 func.decl pure @llm.experts.selected_launch_count(%groups: index, %M: index, %minimum: index, %large: i1, %active: i32) -> (index)
 
@@ -15,7 +15,7 @@ template.decl @llm.experts.group64_scatter.body(%M_arg: index, %G_arg: index, %N
 
 template.decl @llm.experts.prepare_half.body(%M_arg: index, %R_arg: index, %K: index, %T: index, %grouped: i1, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer)
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group64_counts_large(%M: index, %X: index, %minimum: index, %selection_count: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group64_counts_large(%M: index, %X: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   %experts = index.assume %X [range(%X, 32, 256), multiple_of(%X, 32)] : index
@@ -47,7 +47,7 @@ kernel.def @llm.experts.group64_offsets_large(%M: index, %G: index, %minimum: in
   kernel.return
 }
 
-kernel.def target(@llm.platform.experts.wave32) @llm.experts.group64_pack_large(%M: index, %G: index, %X: index, %minimum: index, %selection_count: view<3xi32>) {
+kernel.def target(@llm.platform.target.wave32) @llm.experts.group64_pack_large(%M: index, %G: index, %X: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
   %experts = index.assume %X [range(%X, 32, 256), multiple_of(%X, 32)] : index
