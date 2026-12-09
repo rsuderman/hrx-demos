@@ -1,10 +1,10 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 // Adapted from the pinned ggml-hrx integer-WMMA projection donor. The public
-// kernel below fixes the raw Q8_0 format and takes Loomify's shape directly.
+// kernels below specialize raw Q8_0 and Q5_K formats at their call sites.
 template.decl @ggml.matmul.integer_k32.accumulate_f32(%signed_rhs: i1, %lhs0: vector<4xi32>, %lhs1: vector<4xi32>, %rhs0: vector<4xi32>, %rhs1: vector<4xi32>, %zero: vector<8xi32>, %activation_scale: vector<8xf32>, %weight_scale: vector<8xf32>, %activation_sum: vector<8xf32>, %weight_correction: vector<8xf32>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
 
-template.decl @ggml.mul_mat_q8_1_x4.entry(%token_count: index, %paired_weights: i1, %q8_input: buffer, %weight: buffer, %peer_weight: buffer, %output: buffer, %input_size: index, %output_size: index)
+template.decl @ggml.mul_mat_q8_1_x4.entry(%weight_format: index, %token_count: index, %paired_weights: i1, %q8_input: buffer, %weight: buffer, %peer_weight: buffer, %output: buffer, %input_size: index, %output_size: index)
 
 // Generic Q5_K projection consuming the Q8_1 plane published by the fused
 // gate/up path. Weights use the backend-resident symmetric-I5/K32 carrier;
@@ -37,8 +37,6 @@ config.decl @ggml.mul_mat_q8_1_x4.input_size : %value: index where [range(%value
 config.decl @ggml.mul_mat_q8_1_x4.output_size : %value: index where [range(%value, 64, 262144), multiple_of(%value, 64)]
 
 config.decl @ggml.mul_mat_q8_1_x4.token_capacity : %value: index where [range(%value, 256, 2048), multiple_of(%value, 256)]
-
-config.decl @ggml.mul_mat_q8_1_x4.weight_format : %value: index where [range(%value, 4, 80)]
 
 // Paired projections share a tile without persisting gate/up intermediates.
 // Select loaded words rather than opaque buffer identities in device code.
@@ -1077,7 +1075,7 @@ kernel.def target(@llm.platform.target.wave32) @ggml_mul_mat_q5_k_q8_plane_wmmai
 }
 
 // The JIT format and paired-projection constants remove inactive paths.
-template.def<@ggml.mul_mat_q8_1_x4.entry> device @ggml_mul_mat_q8_1_x4_entry(%token_count: index, %paired_weights: i1, %q8_input: buffer, %weight: buffer, %peer_weight: buffer, %output: buffer, %input_size0: index, %output_size0: index) {
+template.def<@ggml.mul_mat_q8_1_x4.entry> device @ggml_mul_mat_q8_1_x4_entry(%weight_format: index, %token_count: index, %paired_weights: i1, %q8_input: buffer, %weight: buffer, %peer_weight: buffer, %output: buffer, %input_size0: index, %output_size0: index) {
   %base = index.constant 0 : offset
   %lds_bytes_ordinary = index.constant 30720 : offset
   %lds_bytes_paired = index.constant 24576 : offset
@@ -1120,7 +1118,6 @@ template.def<@ggml.mul_mat_q8_1_x4.entry> device @ggml_mul_mat_q8_1_x4_entry(%to
   %k_wm = index.constant 8 : index
   %fzero = vector.splatf 0.0 : vector<8xf32>
   %izero = vector.splati 0 : vector<8xi32>
-  %weight_format = index.constant 80 : index
   %true = scalar.constant true : i1
   %token256 = scalar.xori %paired_weights, %true : i1
   %q8_plane = scalar.constant false : i1
@@ -1177,7 +1174,24 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.q8_integer_m256(%to
   %parts = index.constant 1 : index
   kernel.launch.config workgroups(%token_tiles, %row_tiles, %parts) workgroup_size(%workgroup_size, %unit, %unit) : index
 } launch(%token_count: index, %input_size: index, %output_size: index, %q8_input: buffer, %weight: buffer, %output: buffer) {
+  %weight_format = index.constant 80 : index
   %paired_weights = scalar.constant false : i1
-  template.apply<@ggml.mul_mat_q8_1_x4.entry>(%token_count, %paired_weights, %q8_input, %weight, %weight, %output, %input_size, %output_size) : (index, i1, buffer, buffer, buffer, buffer, index, index)
+  template.apply<@ggml.mul_mat_q8_1_x4.entry>(%weight_format, %token_count, %paired_weights, %q8_input, %weight, %weight, %output, %input_size, %output_size) : (index, index, i1, buffer, buffer, buffer, buffer, index, index)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.platform.q5_integer_m256(%token_count: index, %input_size: index, %output_size: index) {
+  %unit = index.constant 1 : index
+  %tile_rows = index.constant 64 : index
+  %tile_tokens = index.constant 256 : index
+  %workgroup_size = index.constant 256 : index
+  %row_tiles = index.div %output_size, %tile_rows : index
+  %token_tiles = index.div %token_count, %tile_tokens : index
+  %parts = index.constant 1 : index
+  kernel.launch.config workgroups(%token_tiles, %row_tiles, %parts) workgroup_size(%workgroup_size, %unit, %unit) : index
+} launch(%token_count: index, %input_size: index, %output_size: index, %q8_input: buffer, %weight: buffer, %output: buffer) {
+  %weight_format = index.constant 5 : index
+  %paired_weights = scalar.constant false : i1
+  template.apply<@ggml.mul_mat_q8_1_x4.entry>(%weight_format, %token_count, %paired_weights, %q8_input, %weight, %weight, %output, %input_size, %output_size) : (index, index, i1, buffer, buffer, buffer, buffer, index, index)
   kernel.return
 }

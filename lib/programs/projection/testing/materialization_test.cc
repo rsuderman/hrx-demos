@@ -657,23 +657,27 @@ std::vector<Input> Inputs() {
       dense_case(16, 64, 1, true);
     }
   }
-  // Raw Q8 integer-WMMA qualification and its measured fallback boundaries.
-  for (const auto &[name, rows, width, columns] :
-       std::vector<std::tuple<const char *, int, int, int>>{
-           {"dense_q8_integer_t256", 256, 1024, 1024},
-           {"dense_q8_integer_t512", 512, 2048, 1024},
-           {"dense_q8_integer_n64_control", 256, 2048, 1088},
-           {"dense_q8_integer_k_control", 512, 1024, 1024}}) {
-    Input v;
-    v.name = name;
-    v.tag = 8;
-    v.width = width;
-    v.rows = v.capacity = rows;
-    v.columns = columns;
-    v.bytes = columns * (width / 32) * 34;
-    v.matrix_route = true;
-    v.dense_arithmetic = 1;
-    cases.push_back(v);
+  // Raw Q8/Q5 integer-WMMA qualification and measured fallback boundaries.
+  for (int tag : {8, 13}) {
+    const std::string format = tag == 8 ? "q8" : "q5";
+    for (const auto &[suffix, rows, width, columns] :
+         std::vector<std::tuple<const char *, int, int, int>>{
+             {"integer_t256", 256, 1024, 1024},
+             {"integer_t512", 512, 2048, 1024},
+             {"integer_n64_control", 256, 2048, tag == 8 ? 1088 : 576},
+             {"integer_k_control", 512, 1024, 1024}}) {
+      Input v;
+      v.name = "dense_" + format + "_" + suffix;
+      v.tag = tag;
+      v.width = width;
+      v.rows = v.capacity = rows;
+      v.columns = columns;
+      v.bytes =
+          columns * (width / (tag == 8 ? 32 : 256)) * (tag == 8 ? 34 : 176);
+      v.matrix_route = true;
+      v.dense_arithmetic = 1;
+      cases.push_back(v);
+    }
   }
   // Arithmetic permission belongs to the shared operation, not a model name.
   for (int columns : {17408, 17472}) {
@@ -1132,14 +1136,14 @@ TEST_P(ProjectionMaterializationTest,
     const auto bytes = loomc_source_contents(printed.get());
     const std::string text(reinterpret_cast<const char *>(bytes.data),
                            bytes.data_length);
-    const bool integer_q8 = input.dense_arithmetic == 1 && input.tag == 8 &&
-                            input.rows >= 256 && input.rows % 256 == 0 &&
-                            input.width >= 1024 && input.width % 256 == 0 &&
-                            input.columns >= 512 && input.columns % 128 == 0 &&
-                            (input.rows == 256 || input.width >= 2048);
+    const bool integer_m256 =
+        input.dense_arithmetic == 1 && (input.tag == 8 || input.tag == 13) &&
+        input.rows >= 256 && input.rows % 256 == 0 && input.width >= 1024 &&
+        input.width % 256 == 0 && input.columns >= 512 &&
+        input.columns % 128 == 0 && (input.rows == 256 || input.width >= 2048);
     const bool half = input.dense_arithmetic == 1 && input.rows > 16 &&
                       input.width % 256 == 0 && input.columns >= 64 &&
-                      input.columns % 64 == 0 && !integer_q8;
+                      input.columns % 64 == 0 && !integer_m256;
     EXPECT_EQ(text.find("kernel.launch @llm.platform." +
                         std::string("regular_projection.codec") +
                         std::to_string(input.tag) + "[") != std::string::npos,
@@ -1147,7 +1151,11 @@ TEST_P(ProjectionMaterializationTest,
         << text;
     EXPECT_EQ(text.find("kernel.launch @llm.platform.q8_integer_m256[") !=
                   std::string::npos,
-              integer_q8)
+              integer_m256 && input.tag == 8)
+        << text;
+    EXPECT_EQ(text.find("kernel.launch @llm.platform.q5_integer_m256[") !=
+                  std::string::npos,
+              integer_m256 && input.tag == 13)
         << text;
   }
   if (succeeded && input.gated_dense_route && !input.regular_pair) {
