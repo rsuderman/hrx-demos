@@ -41,6 +41,7 @@ const std::array<PlatformProfile, 2> &RegisteredPlatforms() {
         {"llm.platform.projection.donor_q4_prefill_shapes", 512},
         {"llm.platform.projection.m256", 512},
         {"llm.platform.attention.paged16.enabled"},
+        {"llm.platform.attention.grouped_h128_decode"},
         {"llm.platform.projection.singleton_qkv"},
         // Gemma4 owns the PLE callers and checks their row, layout and codec
         // policy.

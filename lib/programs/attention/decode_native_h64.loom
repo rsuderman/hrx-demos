@@ -1,6 +1,13 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-// Complete nongated/global whole-head native partition composition.
+// Complete nongated/global native partition composition.
+// Enable the existing Wave32 producer for admitted four-query KV groups.
+config.def @llm.platform.attention.grouped_h128_decode = 0 : %enabled: index where [range(%enabled, 0, 1)]
+
+kernel.decl @llm.platform.attention.decode_state(%H$44: index, %QH$45: index, %KH$46: index, %parts: index) launch(%H$48: index, %QH$49: index, %KH$50: index, %capacity: index, %window: index, %pool: index, %slots: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %sinks: buffer, %out: buffer)
+
+func.decl readonly @llm.attention.descriptor_position(%row: index, %rows: index, %capacity: index, %co: offset, %control: buffer) -> (i1, index)
+
 func.decl pure @llm.attention.kv_plane_origins(%layer: index, %plane_bytes: offset, %base: offset) -> (offset, offset)
 
 func.decl pure @llm.attention.descriptor_cache_plane_bytes(%capacity: index, %pool: index, %stride: offset) -> (offset)
@@ -40,7 +47,34 @@ template.def<@llm.attention.decode_native> @llm_attention_decode_native(%H: inde
   scf.if %small {
     kernel.launch @llm.platform.attention.native_partition_h64[%QH, %parts](%KH, %capacity, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %zero_offset, %zero_offset, %zero_offset, %control, %map, %query, %cache, %state, %out) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   } else {
-    kernel.launch @llm.platform.attention.native_partition_h128[%QH, %parts](%KH, %capacity, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %zero_offset, %zero_offset, %zero_offset, %control, %map, %query, %cache, %state, %out) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+    %setting = config.get @llm.platform.attention.grouped_h128_decode : index
+    %enabled = index.cmp ne, %setting, %zero : index
+    %one = index.constant 1 : index
+    %four = index.constant 4 : index
+    %group_heads = index.mul %KH, %four : index
+    %fits = index.cmp eq, %QH, %group_heads : index
+    %minimum_visible = index.constant 512 : index
+    %capacity_fits = index.cmp uge, %capacity, %minimum_visible : index
+    %shape = scalar.andi %fits, %capacity_fits : i1
+    %route = scalar.andi %enabled, %shape : i1
+    // The grouped and whole-head producers publish the same partial format.
+    // Device-derived grids keep the unselected producer from writing it.
+    %native_parts = scf.if %route -> (index) {
+      %valid, %position = func.call readonly @llm.attention.descriptor_position(%zero, %one, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
+      %first_position = index.sub %minimum_visible, %one : index
+      %end_position = index.constant 32768 : index
+      %above = index.cmp uge, %position, %first_position : index
+      %below = index.cmp ult, %position, %end_position : index
+      %in_range = scalar.andi %above, %below : i1
+      %grouped = scalar.andi %valid, %in_range : i1
+      %grouped_parts = scf.select %grouped, %parts, %zero : index
+      kernel.launch @llm.platform.attention.decode_state[%H, %QH, %KH, %grouped_parts](%H, %QH, %KH, %capacity, %zero, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %zero_offset, %zero_offset, %zero_offset, %no, %zero_offset, %control, %map, %query, %cache, %state, %query, %out) : [index, index, index, index](index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+      %fallback_parts = scf.select %grouped, %zero, %parts : index
+      scf.yield %fallback_parts : index
+    } else {
+      scf.yield %parts : index
+    }
+    kernel.launch @llm.platform.attention.native_partition_h128[%QH, %native_parts](%KH, %capacity, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %zero_offset, %zero_offset, %zero_offset, %control, %map, %query, %cache, %state, %out) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @llm.platform.attention.combine_decode_state[%combine](%H, %QH, %capacity, %zero, %slots, %co, %zero_offset, %zero_offset, %no, %zero_offset, %control, %state, %query, %out) : [index](index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer)
   template.return
