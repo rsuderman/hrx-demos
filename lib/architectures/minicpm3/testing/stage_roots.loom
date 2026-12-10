@@ -16,7 +16,7 @@ config.decl @loomify.model.embedding_tag : index
 
 config.decl @loomify.model.embedding_weight_bytes : index
 
-kernel.decl @minicpm3.scale(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
+kernel.decl @llm.decoder.scale_rows(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
 
 template.decl @llm.embedding.ordinary_f32(%rows: index, %hidden: index, %vocab: index, %tag: index, %bytes: index, %origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
 
@@ -37,7 +37,7 @@ command.def public @validated.minicpm3.embedding() launch(%parameters: buffer, %
   %view = buffer.view %raw[%zero] : buffer -> view<[%rows]x[%hidden]xf32>
   template.apply<@llm.embedding.ordinary_f32>(%rows, %hidden, %vocab, %tag, %bytes, %origin, %epoch, %count, %ids, %weight, %view) : (index, index, index, index, index, offset, buffer, buffer, buffer, view<[%bytes]xi8>, view<[%rows]x[%hidden]xf32>)
   %scale = scalar.constant 12.0 : f32
-  kernel.launch @minicpm3.scale[%rows](%hidden, %rows, %scale, %count, %raw, %output) : [index](index, index, f32, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.scale_rows[%rows](%hidden, %rows, %scale, %count, %raw, %output) : [index](index, index, f32, buffer, buffer, buffer)
   command.return
 }
 

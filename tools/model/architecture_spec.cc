@@ -185,6 +185,13 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        FeedForward::kDense,
        {LayerRope::kGlobal, 4},
        true},
+      [] {
+        ArchitectureSpec s{
+            "granite",         "granite", {}, DecoderRotary::kAdjacent,
+            TextVision::kNone, 10000};
+        s.checkpoint_scales = true;
+        return s;
+      }(),
       PaddedDecoder(),
       Gemma3nDecoder(),
       {"gpt-oss",
@@ -753,9 +760,10 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
     l.Unsupported("attention.sliding_window");
   if (spec.rope_schedule.layers == LayerRope::kFixedPartial)
     l.Unsupported("rope.dimension_sections");
-  if (spec.ffn == FeedForward::kRouted)
+  if (spec.ffn == FeedForward::kRouted || spec.checkpoint_scales)
     ReadDecoderGeometry(l, m, taps != 0, gated || spec.auxiliary_tail,
-                        spec.feed_forward_key, false, causality);
+                        spec.feed_forward_key, false, causality,
+                        spec.checkpoint_scales);
   else
     ReadDecoderDimensions(
         l, m, taps != 0, gated || spec.auxiliary_tail, causality,
@@ -820,6 +828,28 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
       if (t.name.find("rope_freqs") != std::string::npos ||
           t.name.find("rope_factors") != std::string::npos)
         l.Fail("unsupported decoder rotary factor tensor: " + t.name);
+  }
+  if (spec.checkpoint_scales) {
+    if (l.Int("expert_count", 0, false) || l.Int("expert_used_count", 0, false))
+      l.Fail("unsupported expert metadata in dense Granite");
+    for (const auto &t : l.catalog.tensors)
+      if (t.name.find("rope_freqs.weight") != std::string::npos ||
+          t.name.find("rope_factors") != std::string::npos)
+        l.Fail("unsupported Granite rotary factors: " + t.name);
+    const auto nonzero_scale = [&](const char *key) {
+      const auto scale = l.Real(key, 0, false);
+      return scale == 0 ? 1.0 : scale;
+    };
+    m.decoder_scales = ModelDescriptor::DecoderScales{
+        nonzero_scale("embedding_scale"), nonzero_scale("residual_scale"),
+        nonzero_scale("attention.scale"), l.Real("logit_scale")};
+    if (!l.Field("attention.scale") || l.Real("attention.scale", 0, false) == 0)
+      m.decoder_scales->attention = 1 / std::sqrt(double(m.key_head_width));
+    if (const auto *f = l.Field("rope.scaling.finetuned");
+        f && std::get_if<bool>(&f->scalar) && !std::get<bool>(f->scalar))
+      l.Fail("disabled Granite rotary schedule is unsupported");
+    if (l.Field("deepstack_mapping"))
+      l.Unsupported("deepstack_mapping");
   }
   if (spec.output.cap &&
       (l.Real("logit_scale") != spec.output.scale ||

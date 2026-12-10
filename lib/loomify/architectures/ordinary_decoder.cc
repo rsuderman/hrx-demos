@@ -143,7 +143,8 @@ void EmitDecoderModelFacts(Producer &p, const model::ModelDescriptor &m,
                                          : yarn ? m.rope.yarn_amplitude
                                                 : 1);
   p.Real("loomify.model.attention_scale",
-         spec.attention.geometry == model::AttentionGeometry::kLowRank
+         m.decoder_scales ? float(m.decoder_scales->attention)
+         : spec.attention.geometry == model::AttentionGeometry::kLowRank
              ? 1.0f / std::sqrt(float(H))
              : float(1 / std::sqrt(double(H))));
 }
@@ -581,9 +582,9 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
       spec.rope_schedule.layers == model::LayerRope::kFixedPartial;
   const bool scout =
       spec.routing.dispatch == model::RoutingDispatch::kPreweightedTop1;
-  if (scout || backbone == "qwen2" || backbone == "qwen3" ||
-      backbone == "mistral3" || fixed_partial || backbone == "smollm3" ||
-      backbone == "qwen3moe") {
+  if (spec.checkpoint_scales || scout || backbone == "qwen2" ||
+      backbone == "qwen3" || backbone == "mistral3" || fixed_partial ||
+      backbone == "smollm3" || backbone == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
     const uint64_t mode = scout                      ? 5
                           : fixed_partial            ? 4
@@ -601,7 +602,7 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
     p.Index("loomify.model.qk_rope_head_dim", m.rope.width);
     p.Index("loomify.model.qk_nope_head_dim", H - m.rope.width);
     p.Index("loomify.model.value_head_size", m.value_head_width);
-    p.Real("minicpm3.model.residual_scale",
+    p.Real("llm.decoder.layer_residual_scale",
            1.4f / std::sqrt(float(m.layers.size())));
   }
   if (!layers.info.empty())
@@ -627,6 +628,12 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
     p.Index("loomify.model.expert_count", e.expert_count);
     p.Index("loomify.model.expert_width", e.feed_forward_width);
     p.Index("loomify.model.experts_per_token", e.experts_per_token);
+  }
+  if (m.decoder_scales) {
+    p.Real("llm.decoder.checkpoint_embedding_scale",
+           float(m.decoder_scales->embedding));
+    p.Real("llm.decoder.layer_residual_scale",
+           float(m.decoder_scales->residual));
   }
   if (spec.sqrt_embedding)
     p.Real("loomify.model.embedding_scale", float(std::sqrt(double(E))));
@@ -1062,7 +1069,8 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
     layers.windows.push_back({l.attention_window});
   if (independent)
     layers.windows.push_back({l.attention_window, enabled ? H / 2 : 0});
-  if (spec.rope_schedule.disabled_every || variable_rope)
+  if (spec.rope_schedule.disabled_every || variable_rope ||
+      spec.checkpoint_scales)
     layers.rotary.push_back(
         {l.attention_window, enabled ? rw : 0,
          enabled ? float(-2 * std::log(l.rope_base) / rw) : 0});
@@ -1105,6 +1113,13 @@ bool EmitDecoder(const model::ModelDescriptor &m, const std::string &asset,
     if (!ok)
       return false;
     return FinishDecoderFacts(p, out, error);
+  }
+  if (spec->checkpoint_scales) {
+    if (!m.decoder_scales || !PositiveF32(m.decoder_scales->embedding) ||
+        !PositiveF32(m.decoder_scales->residual) ||
+        !PositiveF32(m.decoder_scales->attention) ||
+        !PositiveF32(m.decoder_scales->logits_divisor))
+      return Fail(error, "invalid checkpoint decoder multipliers");
   }
   DecoderAttentionGeometry attention_geometry;
   if (!ValidateDecoderGeometryAndRope(m, s, *spec, decision, attention_geometry,

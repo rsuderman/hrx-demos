@@ -179,6 +179,10 @@ struct ModelDescriptor {
   uint64_t key_head_width = 0;
   uint64_t value_head_width = 0;
   double rms_epsilon = 0;
+  struct DecoderScales {
+    double embedding, residual, attention, logits_divisor;
+  };
+  std::optional<DecoderScales> decoder_scales;
   // Optional query-only, absolute-position attention temperature coefficient.
   double attention_temperature_scale = 0;
   double final_logit_softcap = 0;

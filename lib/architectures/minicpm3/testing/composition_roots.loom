@@ -15,7 +15,7 @@ config.decl @loomify.model.rope_log_step : f32
 
 config.decl @loomify.model.attention_scale : f32
 
-config.decl @minicpm3.model.residual_scale : f32
+config.decl @llm.decoder.layer_residual_scale : f32
 
 config.decl @loomify.attention.cache_capacity : index
 
@@ -39,7 +39,7 @@ kernel.decl @llm.decoder.attention_rows_h128(%rows: index, %heads: index, %key_h
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$68: index, %width$69: index) launch(%rows$70: index, %width$71: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
-kernel.decl @minicpm3.scale(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
+kernel.decl @llm.decoder.scale_rows(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
 
 kernel.decl @minicpm3.split_latent(%rows: index) launch(%count: buffer, %input: buffer, %latent: buffer, %positional: buffer)
 
@@ -79,7 +79,7 @@ command.def public @subject.minicpm3.lowrank() launch(%parameters: buffer, %resi
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   %step = config.get @loomify.model.rope_log_step : f32
   %scale = config.get @loomify.model.attention_scale : f32
-  %res_scale = config.get @minicpm3.model.residual_scale : f32
+  %res_scale = config.get @llm.decoder.layer_residual_scale : f32
   %capacity = config.get @loomify.attention.cache_capacity : index
   %pool = config.get @loomify.attention.pool_capacity : index
   %cache_base = config.get @loomify.attention.cache_base : offset

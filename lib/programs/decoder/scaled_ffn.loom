@@ -11,13 +11,13 @@ kernel.decl @llm.decoder.residual(%rows: index, %width$24: index) launch(%width$
 
 kernel.decl @llm.decoder.rmsnorm_active(%rows$29: index, %width$30: index) launch(%rows$31: index, %width$32: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
-kernel.decl @minicpm3.scale(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
+kernel.decl @llm.decoder.scale_rows(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
 
 config.decl @loomify.model.hidden_size : index
 
 config.decl @loomify.model.rms_epsilon : f32
 
-config.decl @minicpm3.model.residual_scale : f32
+config.decl @llm.decoder.layer_residual_scale : f32
 
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
@@ -44,8 +44,8 @@ command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) lau
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normalized) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
   template.apply<@llm.projection.gated_matrix>(%rows, %hidden, %ffn, %gt, %ut, %gb, %ub, %count, %normalized, %gate, %up, %gated) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
   template.apply<@llm.projection.matrix>(%rows, %ffn, %hidden, %dt, %db, %count, %gated, %down, %projected) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
-  %scale = config.get @minicpm3.model.residual_scale : f32
-  kernel.launch @minicpm3.scale[%rows](%hidden, %rows, %scale, %count, %projected, %projected) : [index](index, index, f32, buffer, buffer, buffer)
+  %scale = config.get @llm.decoder.layer_residual_scale : f32
+  kernel.launch @llm.decoder.scale_rows[%rows](%hidden, %rows, %scale, %count, %projected, %projected) : [index](index, index, f32, buffer, buffer, buffer)
   kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %projected, %residual) : [index, index](index, buffer, buffer, buffer)
   command.return
 }

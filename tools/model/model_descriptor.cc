@@ -27,13 +27,16 @@ void RejectHeadNorms(const Loader &l, std::string_view architecture) {
 void ReadDecoderGeometry(const Loader &l, ModelDescriptor &m,
                          bool allow_zero_kv, bool allow_auxiliary_tail,
                          const char *ffn_key, bool allow_unequal_head_widths,
-                         DecoderCausality causality) {
+                         DecoderCausality causality,
+                         bool allow_attention_scale) {
   const auto auxiliary = l.Int("nextn_predict_layers", 0, false);
   if (auxiliary && !allow_auxiliary_tail)
     l.Fail("unsupported MoE/MTP feature: " + l.prefix + "nextn_predict_layers");
-  for (const char *key : {"attention.logit_softcap", "attention.scale",
-                          "embedding_length_out", "pooling_type"})
+  for (const char *key :
+       {"attention.logit_softcap", "embedding_length_out", "pooling_type"})
     l.Unsupported(key);
+  if (!allow_attention_scale)
+    l.Unsupported("attention.scale");
   if (const auto *f = l.Field("attention.causal")) {
     const auto *v = std::get_if<bool>(&f->scalar);
     if (f->source_type != 7 || !v ||

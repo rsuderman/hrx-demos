@@ -148,6 +148,7 @@ struct ArchitectureSpec {
   const char *feed_forward_key = "feed_forward_length";
   bool raw_publication = false;
   bool auxiliary_tail = false;
+  bool checkpoint_scales = false;
 };
 const ArchitectureSpec *FindArchitectureSpec(std::string_view family);
 } // namespace hrx::model

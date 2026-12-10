@@ -1,0 +1,43 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @llm.decoder.checkpoint_embedding_scale : f32
+
+config.decl @llm.decoder.layer_residual_scale : f32
+
+config.decl @loomify.model.hidden_size : index
+
+func.decl pure @llm.projection.matrix_output_rows(%rows: index) -> (index)
+
+kernel.decl @llm.decoder.scale_rows(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %source: buffer, %residual: buffer)
+
+command.decl @loomify.decoder.attention_body(%layer: index, %phase: index, %rows: index, %origin: offset, %projection_only: i1) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+command.decl @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
+
+template.decl @llm.decoder.post_embedding(%rows: index, %width: index, %count: buffer, %residual: buffer)
+
+template.decl @llm.decoder.attention_ffn(%layer: index, %phase: index, %rows: index, %origin: offset, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+template.def<@llm.decoder.post_embedding> priority(10) @granite_scale_embedding(%rows: index, %width: index, %count: buffer, %residual: buffer) {
+  %scale = config.get @llm.decoder.checkpoint_embedding_scale : f32
+  kernel.launch @llm.decoder.scale_rows[%rows](%width, %rows, %scale, %count, %residual, %residual) : [index](index, index, f32, buffer, buffer, buffer)
+  template.return
+}
+
+template.def<@llm.decoder.attention_ffn> priority(10) @granite_attention_ffn(%layer: index, %phase: index, %rows: index, %origin: offset, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %hidden = config.get @loomify.model.hidden_size : index
+  %scale = config.get @llm.decoder.layer_residual_scale : f32
+  %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %word = index.constant 4 : offset
+  %elements = index.mul %physical, %hidden : index
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %delta = buffer.alloca<global> align(256) %bytes : buffer
+  %yes = scalar.constant true : i1
+  command.launch @loomify.decoder.attention_body[%layer, %phase, %rows, %origin, %yes](%parameters, %normalized, %delta, %count, %epoch, %map, %cache) : [index, index, index, offset, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.scale_rows[%rows](%hidden, %rows, %scale, %count, %delta, %delta) : [index](index, index, f32, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %delta, %residual) : [index, index](index, buffer, buffer, buffer)
+  command.launch @loomify.decoder.ffn[%layer, %phase, %rows](%parameters, %residual, %count) : [index, index, index](buffer, buffer, buffer)
+  template.return
+}

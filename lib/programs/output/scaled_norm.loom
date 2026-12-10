@@ -4,7 +4,7 @@ config.decl @loomify.model.rms_epsilon : f32
 
 kernel.decl @llm.decoder.output_norm_last(%capacity$1: index, %width$2: index) launch(%capacity$3: index, %width$4: index, %begin: index, %origin: offset, %epsilon: f32, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
-kernel.decl @minicpm3.scale(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
+kernel.decl @llm.decoder.scale_rows(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
 
 template.decl @llm.output.norm_last(%capacity: index, %begin: index, %origin: offset, %hidden: index, %control: buffer, %input: buffer, %gamma: view<[%hidden]xf32>, %output: buffer)
 
@@ -13,6 +13,6 @@ template.def<@llm.output.norm_last> @loomify_scaled_output_norm_last(%capacity: 
   kernel.launch @llm.decoder.output_norm_last[%capacity, %hidden](%capacity, %hidden, %begin, %origin, %epsilon, %control, %input, %gamma, %output) : [index, index](index, index, index, offset, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
   %one = index.constant 1 : index
   %scale = scalar.constant 0.10000000149011612 : f32
-  kernel.launch @minicpm3.scale[%one](%hidden, %capacity, %scale, %control, %output, %output) : [index](index, index, f32, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.scale_rows[%one](%hidden, %capacity, %scale, %control, %output, %output) : [index](index, index, f32, buffer, buffer, buffer)
   template.return
 }

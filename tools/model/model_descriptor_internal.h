@@ -167,7 +167,8 @@ void ReadDecoderGeometry(const Loader &, ModelDescriptor &,
                          bool allow_auxiliary_tail = false,
                          const char *ffn_key = "feed_forward_length",
                          bool allow_unequal_head_widths = false,
-                         DecoderCausality = DecoderCausality::kCausal);
+                         DecoderCausality = DecoderCausality::kCausal,
+                         bool allow_attention_scale = false);
 void ReadRope(const Loader &, ModelDescriptor &, double base);
 void ReadModelDimensions(const Loader &, ModelDescriptor &);
 void ReadDecoderShape(const Loader &, ModelDescriptor &,

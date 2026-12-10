@@ -141,37 +141,6 @@ kernel.def @minicpm3.compact_value(%rows0: index) {
   kernel.return
 }
 
-kernel.def @minicpm3.scale(%rows0: index) {
-  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %one = index.constant 1 : index
-  %threads = index.constant 256 : index
-  kernel.launch.config workgroups(%one, %rows, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%width0: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer) {
-  %rows0 = kernel.workgroup.count<y> : index
-  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %row0 = kernel.workgroup.id<y> : index
-  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
-  %lane = kernel.workitem.id<x> : index
-  %step = index.constant 256 : index
-  %origin = index.constant 0 : offset
-  %zero = scalar.constant 0.0 : f32
-  %width = index.assume %width0 [range(%width0, 1, 32768)] : index
-  %active = func.call @llm.decoder.active_row(%row, %count_capacity, %count) : (index, index, buffer) -> (i1)
-  %in = buffer.view %input[%origin] : buffer -> view<[%rows]x[%width]xf32>
-  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
-  scf.for %i = [%lane to %width step %step] {
-    %value = scf.if %active -> (f32) {
-      %v = view.load %in[%row, %i] : view<[%rows]x[%width]xf32> -> f32
-      %scaled = scalar.mulf %v, %factor : f32
-      scf.yield %scaled : f32
-    } else {
-      scf.yield %zero : f32
-    }
-    view.store %value, %out[%row, %i] : f32, view<[%rows]x[%width]xf32>
-  }
-  kernel.return
-}
-
 // Q carries positional channels in each projected head. K shares one positional row across heads.
 template.decl @minicpm3.prepare_qk(%stride: index, %inline_positional: i1, %capacity: index, %step: f32, %control_origin: offset, %epoch: buffer, %input: buffer, %positional: buffer, %factors: buffer, %output: buffer)
 
