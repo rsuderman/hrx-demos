@@ -268,3 +268,11 @@ filegroup(
         "//lib/kernels/projection:q5k_codec.loom",
     ],
 )
+
+filegroup(
+    name = "wide_raw_routing_sources",
+    srcs = [
+        "wide_raw_routing.loom",
+        "//lib/kernels/routing:softmax_top10.loom",
+    ],
+)

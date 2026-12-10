@@ -89,7 +89,7 @@ template.decl @llm.experts.prepare_half.body(%M_arg: index, %R_arg: index, %K: i
 
 template.def<@llm.experts.prepare_half.body> device @llm_prepare_half_body(%M_arg: index, %R_arg: index, %K: index, %T: index, %grouped: i1, %count: buffer, %map: buffer, %input: buffer, %scales: buffer, %output: buffer) {
   %M = index.assume %M_arg [range(%M_arg, 1, 512)] : index
-  %R = index.assume %R_arg [range(%R_arg, 1, 20224)] : index
+  %R = index.assume %R_arg [range(%R_arg, 1, 37376)] : index
   %row0 = kernel.workgroup.id<x> : index
   %row = index.assume %row0 [lt(%row0, %R)] : index
   %tid0 = kernel.workitem.id<x> : index

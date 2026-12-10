@@ -33,6 +33,10 @@ template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x256(
   template.return
 }
 
+template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x512(%X: index) where [eq(%X, 512)] {
+  template.return
+}
+
 template.decl @llm.ffn.grouped_generic.fanout_domain(%T: index)
 
 template.def<@llm.ffn.grouped_generic.fanout_domain> @llm_grouped_generic_t1(%T: index) where [eq(%T, 1)] {
@@ -48,6 +52,10 @@ template.def<@llm.ffn.grouped_generic.fanout_domain> @llm_grouped_generic_t6(%T:
 }
 
 template.def<@llm.ffn.grouped_generic.fanout_domain> @llm_grouped_generic_t8(%T: index) where [eq(%T, 8)] {
+  template.return
+}
+
+template.def<@llm.ffn.grouped_generic.fanout_domain> @llm_grouped_generic_t10(%T: index) where [eq(%T, 10)] {
   template.return
 }
 

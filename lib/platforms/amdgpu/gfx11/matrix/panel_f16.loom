@@ -69,7 +69,7 @@ template.def<@llm.platform.matrix.f16.panel_contract> device @llm_scaled_f16_pan
 template.def<@llm.platform.matrix.f16.panel_contract_bound> device @llm_scaled_f16_panel_contract_bound(%codec_binding: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %rrep: index, %crep: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %x: buffer, %w: buffer, %up: buffer, %x_stage: buffer, %w_stage: buffer, %up_stage: buffer, %gathered: index, %source_rows: index, %source_row: index, %source_live: i1, %weight_base: offset, %up_base: offset, %compute_wave: i1) -> (vector<[%products]x[%rrep]x[%crep]x2x8xf32>) where [range(%depth, 1, 4), range(%factor, 1, 4)] {
   %M = index.assume %tile_rows_arg [range(%tile_rows_arg, 64, 256), multiple_of(%tile_rows_arg, 64)] : index
   %N = index.assume %tile_cols_arg [range(%tile_cols_arg, 64, 128), multiple_of(%tile_cols_arg, 64)] : index
-  %rows = index.assume %rows_arg [range(%rows_arg, 64, 20224), multiple_of(%rows_arg, %M)] : index
+  %rows = index.assume %rows_arg [range(%rows_arg, 64, 37376), multiple_of(%rows_arg, %M)] : index
   %k = index.assume %k_arg [range(%k_arg, 64, 65536), multiple_of(%k_arg, 64)] : index
   %n = index.assume %n_arg [range(%n_arg, 64, 262144), multiple_of(%n_arg, %N)] : index
   template.apply<@llm.platform.matrix.f16.panel_tile_contract>(%products, %M, %N, %rows, %n) : (index, index, index, index, index)

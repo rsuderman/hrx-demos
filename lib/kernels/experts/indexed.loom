@@ -62,11 +62,11 @@ func.def public inline @llm.experts.indexed_swiglu_body(%n_arg: index, %tokens_a
   %rounded_groups = index.add %groups, %shape31 : index
   %waves = index.div %rounded_groups, %shape32 : index
   %n = index.assume %n_arg [range(%n_arg, 512, 1536), multiple_of(%n_arg, 128)] : index
-  %tokens = index.assume %tokens_arg [range(%tokens_arg, 4, 4096), multiple_of(%tokens_arg, 2)] : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 4, 5120), multiple_of(%tokens_arg, 2)] : index
   %group_id = kernel.workgroup.id<y> : index
   %a_id = kernel.workgroup.id<x> : index
   %a = index.assume %a_id [lt(%a_id, %tokens)] : index
-  %multiplier = index.assume %fanout_arg [range(%fanout_arg, 4, 8), multiple_of(%fanout_arg, 2)] : index
+  %multiplier = index.assume %fanout_arg [range(%fanout_arg, 4, 10), multiple_of(%fanout_arg, 2)] : index
   %active = func.call @llm.experts.active(%tokens, %multiplier, %a, %count) : (index, index, index, buffer) -> (i1)
   scf.if %active {
     %workitem_id = kernel.workitem.id<x> : index
@@ -78,19 +78,19 @@ func.def public inline @llm.experts.indexed_swiglu_body(%n_arg: index, %tokens_a
     %zero = index.constant 0 : offset
     %c0 = index.constant 0 : index
     %c1 = index.constant 1 : index
-    %cKU = index.assume %fanout_arg [range(%fanout_arg, 4, 8), multiple_of(%fanout_arg, 2)] : index
+    %cKU = index.assume %fanout_arg [range(%fanout_arg, 4, 10), multiple_of(%fanout_arg, 2)] : index
     %cW = index.assume %waves [range(%waves, 2, 4)] : index
     %zero_f = scalar.constant 0.0 : f32
     %zero32 = vector.splatf 0.0 : vector<32xf32>
     %c0_i32 = scalar.constant 0 : i32
-    %expert_count = index.assume %experts_arg [range(%experts_arg, 64, 256), multiple_of(%experts_arg, 64)] : index
+    %expert_count = index.assume %experts_arg [range(%experts_arg, 64, 512), multiple_of(%experts_arg, 64)] : index
     %expert_last = index.sub %expert_count, %c1 : index
     %cE1_i32 = index.cast %expert_last : index to i32
     %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]xi32>
     %eid = view.load %ids_view[%a] : view<[%tokens]xi32> -> i32
     %elo = scalar.maxsi %eid, %c0_i32 : i32
     %ehi = scalar.minsi %elo, %cE1_i32 : i32
-    %eb32 = scalar.assume %ehi [range(%ehi, 0, 255)] : i32
+    %eb32 = scalar.assume %ehi [range(%ehi, 0, 511)] : i32
     %e = index.cast %eb32 : i32 to index
     %gate_e_off = index.scale %e, %gate_expert_bytes : index, offset -> offset
     %up_e_off = index.scale %e, %up_expert_bytes : index, offset -> offset
@@ -180,11 +180,11 @@ func.def public inline @llm.experts.indexed_single_body(%n_arg: index, %tokens_a
   %wave_count = index.div %rounded_groups, %shape32 : index
   %cW = index.assume %wave_count [range(%wave_count, 1, 4)] : index
   %threads = index.mul %cW, %shape32 : index
-  %tokens = index.assume %tokens_arg [range(%tokens_arg, 4, 4096), multiple_of(%tokens_arg, 2)] : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 4, 5120), multiple_of(%tokens_arg, 2)] : index
   %group_id = kernel.workgroup.id<y> : index
   %a_id = kernel.workgroup.id<x> : index
   %a = index.assume %a_id [lt(%a_id, %tokens)] : index
-  %multiplier = index.assume %fanout_arg [range(%fanout_arg, 4, 8), multiple_of(%fanout_arg, 2)] : index
+  %multiplier = index.assume %fanout_arg [range(%fanout_arg, 4, 10), multiple_of(%fanout_arg, 2)] : index
   %active = func.call @llm.experts.active(%tokens, %multiplier, %a, %count) : (index, index, index, buffer) -> (i1)
   scf.if %active {
     %workitem_id = kernel.workitem.id<x> : index
@@ -199,14 +199,14 @@ func.def public inline @llm.experts.indexed_single_body(%n_arg: index, %tokens_a
     %zero_f = scalar.constant 0.0 : f32
     %zero32 = vector.splatf 0.0 : vector<32xf32>
     %c0_i32 = scalar.constant 0 : i32
-    %expert_count = index.assume %experts_arg [range(%experts_arg, 64, 256), multiple_of(%experts_arg, 64)] : index
+    %expert_count = index.assume %experts_arg [range(%experts_arg, 64, 512), multiple_of(%experts_arg, 64)] : index
     %expert_last = index.sub %expert_count, %c1 : index
     %cE1_i32 = index.cast %expert_last : index to i32
     %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]xi32>
     %eid = view.load %ids_view[%a] : view<[%tokens]xi32> -> i32
     %elo = scalar.maxsi %eid, %c0_i32 : i32
     %ehi = scalar.minsi %elo, %cE1_i32 : i32
-    %eb32 = scalar.assume %ehi [range(%ehi, 0, 255)] : i32
+    %eb32 = scalar.assume %ehi [range(%ehi, 0, 511)] : i32
     %e = index.cast %eb32 : i32 to index
     %e_off = index.scale %e, %expert_bytes : index, offset -> offset
     %cgroups = index.assume %group_count [range(%group_count, 16, 128), multiple_of(%group_count, 4)] : index
@@ -279,7 +279,7 @@ func.def public inline @llm.experts.indexed_swiglu_binding(%gate_tag: index, %up
 
 func.def inline @llm.experts.indexed_gate_binding(%tag: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %y: buffer) {
   %n = index.assume %n_arg [range(%n_arg, 512, 1536), multiple_of(%n_arg, 128)] : index
-  %repeat = index.assume %fanout_arg [range(%fanout_arg, 4, 8), multiple_of(%fanout_arg, 2)] : index
+  %repeat = index.assume %fanout_arg [range(%fanout_arg, 4, 10), multiple_of(%fanout_arg, 2)] : index
   %row_bytes = func.call pure @llm.experts.row_bytes(%tag, %width_arg) : (index, index) -> (offset)
   %expert_bytes = index.scale %n, %row_bytes : index, offset -> offset
   %rows_per = index.constant 2 : index

@@ -14,7 +14,7 @@ template.decl @llm.platform.experts.grouped_half.body(%G_arg: index, %M_arg: ind
 template.decl @llm.platform.experts.grouped_half.roles.body_bound(%codec_binding: index, %G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %up_tag: index, %kind: index, %row_bytes: offset, %up_row_bytes: offset, %expert_bytes: offset, %up_expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer, %clip: i1)
 
 template.def<@llm.platform.experts.grouped_half.roles.body_bound> device @llm_grouped_half_roles_body_bound(%codec_binding: index, %G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %up_tag: index, %kind: index, %row_bytes: offset, %up_row_bytes: offset, %expert_bytes: offset, %up_expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer, %clip: i1) {
-  %G = index.assume %G_arg [range(%G_arg, 64, 20224), multiple_of(%G_arg, 64)] : index
+  %G = index.assume %G_arg [range(%G_arg, 64, 37376), multiple_of(%G_arg, 64)] : index
   %M = index.assume %M_arg [range(%M_arg, 1, 512)] : index
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
