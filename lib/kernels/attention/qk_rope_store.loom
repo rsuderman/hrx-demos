@@ -16,6 +16,8 @@ template.decl @llm.attention.rope_neox_value(%h: index, %half: index, %rotary: i
 
 template.decl @llm.attention.rope_neox_yarn_value(%h: index, %half: index, %rotary: index, %step: f32, %position: i32, %lane: index, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %scratch: buffer) -> (f32)
 
+template.decl @llm.attention.prepare_proportional_pair_h256(%raw: f32, %epsilon: f32, %lane: index, %pairs: index, %step: f32, %position: i32, %gamma: buffer) -> (f32, f32)
+
 template.decl @llm.attention.rope_proportional_value(%h: index, %pairs: index, %step: f32, %position: i32, %lane: index, %scratch: buffer) -> (f32)
 
 template.decl @llm.attention.rope_temperature(%position: i32, %original: index, %scale: f32) -> (f32)
@@ -187,7 +189,7 @@ func.def inline @llm_attention_qk_store_value(%mode: index, %h: index, %lane: in
   func.return %result : f32
 }
 
-func.def inline @llm_attention_qk_rope_store(%h: index, %mode: index, %qh0: index, %kh0: index, %capacity0: index, %pool0: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_parameter: buffer, %k_parameter: buffer, %v_bias: buffer, %query: buffer, %cache: buffer) {
+func.def inline @llm_attention_qk_rope_store(%h: index, %mode: index, %qh0: index, %kh0: index, %capacity0: index, %pool0: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_parameter: buffer, %k_parameter: buffer, %v_bias: buffer, %query: buffer, %cache: buffer, %paired: i1) {
   %rows = kernel.workgroup.count<y> : index
   %row0 = kernel.workgroup.id<y> : index
   %role = kernel.workgroup.id<x> : index
@@ -201,24 +203,43 @@ func.def inline @llm_attention_qk_rope_store(%h: index, %mode: index, %qh0: inde
   %origin = index.constant 0 : offset
   %valid, %position0 = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
   %is_query = index.cmp ult, %role, %qh : index
+  %half_h256 = index.constant 128 : index
+  %pair_owner = index.cmp ult, %lane, %half_h256 : index
+  %all = scalar.constant true : i1
+  %publish = scf.select %paired, %pair_owner, %all : i1
+  %zero_pair = scalar.constant 0.0 : f32
   scf.if %is_query {
     %head = index.assume %role [range(%role, 0, 127), lt(%role, %qh)] : index
     %width = index.mul %qh, %h : index
     %head_base = index.mul %head, %h : index
     %e = index.add %head_base, %lane : index
     %element = index.assume %e [lt(%e, %width)] : index
-    %value = scf.if %valid -> (f32) {
+    %query_lo, %query_hi = scf.if %valid -> (f32, f32) {
       %position = index.assume %position0 [range(%position0, 0, 262143), lt(%position0, %capacity)] : index
       %qin = buffer.view %q[%origin] : buffer -> view<[%rows]x[%qh]x[%h]xf32>
       %raw = view.load %qin[%row, %head, %lane] : view<[%rows]x[%qh]x[%h]xf32> -> f32
-      %rotated = func.call @llm_attention_qk_store_value(%mode, %h, %lane, %position, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %is_query, %raw, %element, %width, %q_parameter) : (index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, i1, f32, index, index, buffer) -> (f32)
-      scf.yield %rotated : f32
+      %value, %query_partner = scf.if %paired -> (f32, f32) {
+        %p32 = index.cast %position : index to i32
+        %l, %r = template.apply<@llm.attention.prepare_proportional_pair_h256>(%raw, %epsilon, %lane, %pairs, %step, %p32, %q_parameter) : (f32, f32, index, index, f32, i32, buffer) -> (f32, f32)
+        scf.yield %l, %r : f32, f32
+      } else {
+        %rotated = func.call @llm_attention_qk_store_value(%mode, %h, %lane, %position, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %is_query, %raw, %element, %width, %q_parameter) : (index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, i1, f32, index, index, buffer) -> (f32)
+        scf.yield %rotated, %zero_pair : f32, f32
+      }
+      scf.yield %value, %query_partner : f32, f32
     } else {
       %zero = scalar.constant 0.0 : f32
-      scf.yield %zero : f32
+      scf.yield %zero, %zero : f32, f32
     }
     %out = buffer.view %query[%origin] : buffer -> view<[%rows]x[%qh]x[%h]xf32>
-    view.store %value, %out[%row, %head, %lane] : f32, view<[%rows]x[%qh]x[%h]xf32>
+    scf.if %publish {
+      view.store %query_lo, %out[%row, %head, %lane] : f32, view<[%rows]x[%qh]x[%h]xf32>
+      scf.if %paired {
+        %other0 = index.add %lane, %half_h256 : index
+        %other = index.assume %other0 [range(%other0, 128, 255), lt(%other0, %h)] : index
+        view.store %query_hi, %out[%row, %head, %other] : f32, view<[%rows]x[%qh]x[%h]xf32>
+      }
+    }
   } else {
     scf.if %valid {
       %key_head = index.sub %role, %qh : index
@@ -230,7 +251,14 @@ func.def inline @llm_attention_qk_rope_store(%h: index, %mode: index, %qh0: inde
       %position = index.assume %position0 [range(%position0, 0, 262143), lt(%position0, %capacity)] : index
       %kin = buffer.view %k[%origin] : buffer -> view<[%rows]x[%kh]x[%h]xf32>
       %key_raw = view.load %kin[%row, %head, %lane] : view<[%rows]x[%kh]x[%h]xf32> -> f32
-      %key = func.call @llm_attention_qk_store_value(%mode, %h, %lane, %position, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %is_query, %key_raw, %element, %width, %k_parameter) : (index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, i1, f32, index, index, buffer) -> (f32)
+      %key, %key_hi = scf.if %paired -> (f32, f32) {
+        %p32 = index.cast %position : index to i32
+        %l, %r = template.apply<@llm.attention.prepare_proportional_pair_h256>(%key_raw, %epsilon, %lane, %pairs, %step, %p32, %k_parameter) : (f32, f32, index, index, f32, i32, buffer) -> (f32, f32)
+        scf.yield %l, %r : f32, f32
+      } else {
+        %old_key = func.call @llm_attention_qk_store_value(%mode, %h, %lane, %position, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %is_query, %key_raw, %element, %width, %k_parameter) : (index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, i1, f32, index, index, buffer) -> (f32)
+        scf.yield %old_key, %zero_pair : f32, f32
+      }
       %vin = buffer.view %v[%origin] : buffer -> view<[%rows]x[%kh]x[%h]xf32>
       %raw = view.load %vin[%row, %head, %lane] : view<[%rows]x[%kh]x[%h]xf32> -> f32
       %zero = index.constant 0 : index
@@ -274,7 +302,15 @@ func.def inline @llm_attention_qk_rope_store(%h: index, %mode: index, %qh0: inde
       %value_row = buffer.view %cache[%vo] : buffer -> view<[%kh]x[%h]xf16>
       %key16 = scalar.fptrunc %key : f32 to f16
       %value16 = scalar.fptrunc %value : f32 to f16
-      view.store %key16, %key_row[%head, %lane] : f16, view<[%kh]x[%h]xf16>
+      scf.if %publish {
+        view.store %key16, %key_row[%head, %lane] : f16, view<[%kh]x[%h]xf16>
+        scf.if %paired {
+          %other0 = index.add %lane, %half_h256 : index
+          %other = index.assume %other0 [range(%other0, 128, 255), lt(%other0, %h)] : index
+          %other16 = scalar.fptrunc %key_hi : f32 to f16
+          view.store %other16, %key_row[%head, %other] : f16, view<[%kh]x[%h]xf16>
+        }
+      }
       view.store %value16, %value_row[%head, %lane] : f16, view<[%kh]x[%h]xf16>
     }
   }
@@ -291,7 +327,8 @@ kernel.def @llm.attention.qk_rope_store_h64(%rows0: index, %qh0: index, %kh0: in
   kernel.launch.config workgroups(%roles, %rows, %one) workgroup_size(%h, %one, %one) : index
 } launch(%mode: index, %qh0: index, %kh0: index, %capacity0: index, %pool0: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_parameter: buffer, %k_parameter: buffer, %v_bias: buffer, %query: buffer, %cache: buffer) {
   %h = index.constant 64 : index
-  func.call @llm_attention_qk_rope_store(%h, %mode, %qh0, %kh0, %capacity0, %pool0, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %q_parameter, %k_parameter, %v_bias, %query, %cache) : (index, index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %paired = scalar.constant false : i1
+  func.call @llm_attention_qk_rope_store(%h, %mode, %qh0, %kh0, %capacity0, %pool0, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %q_parameter, %k_parameter, %v_bias, %query, %cache, %paired) : (index, index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
   kernel.return
 }
 
@@ -306,7 +343,8 @@ kernel.def @llm.attention.qk_rope_store_h128(%rows0: index, %qh0: index, %kh0: i
   kernel.launch.config workgroups(%roles, %rows, %one) workgroup_size(%h, %one, %one) : index
 } launch(%mode: index, %qh0: index, %kh0: index, %capacity0: index, %pool0: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_parameter: buffer, %k_parameter: buffer, %v_bias: buffer, %query: buffer, %cache: buffer) {
   %h = index.constant 128 : index
-  func.call @llm_attention_qk_rope_store(%h, %mode, %qh0, %kh0, %capacity0, %pool0, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %q_parameter, %k_parameter, %v_bias, %query, %cache) : (index, index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %paired = scalar.constant false : i1
+  func.call @llm_attention_qk_rope_store(%h, %mode, %qh0, %kh0, %capacity0, %pool0, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %q_parameter, %k_parameter, %v_bias, %query, %cache, %paired) : (index, index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
   kernel.return
 }
 
@@ -320,7 +358,24 @@ kernel.def @llm.attention.qk_rope_store_h256(%rows0: index, %qh0: index, %kh0: i
   kernel.launch.config workgroups(%roles, %rows, %one) workgroup_size(%h, %one, %one) : index
 } launch(%mode: index, %qh0: index, %kh0: index, %capacity0: index, %pool0: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_parameter: buffer, %k_parameter: buffer, %v_bias: buffer, %query: buffer, %cache: buffer) {
   %h = index.constant 256 : index
-  func.call @llm_attention_qk_rope_store(%h, %mode, %qh0, %kh0, %capacity0, %pool0, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %q_parameter, %k_parameter, %v_bias, %query, %cache) : (index, index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %paired = scalar.constant false : i1
+  func.call @llm_attention_qk_rope_store(%h, %mode, %qh0, %kh0, %capacity0, %pool0, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %q_parameter, %k_parameter, %v_bias, %query, %cache, %paired) : (index, index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
+  kernel.return
+}
+
+kernel.def @llm.attention.qk_rope_store_h256_prefill(%rows0: index, %qh0: index, %kh0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %qh = index.assume %qh0 [range(%qh0, 1, 128)] : index
+  %kh = index.assume %kh0 [range(%kh0, 1, 128)] : index
+  %roles = index.add %qh, %kh : index
+  %one = index.constant 1 : index
+  %h = index.constant 256 : index
+  kernel.launch.config workgroups(%roles, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%qh0: index, %kh0: index, %capacity0: index, %pool0: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_parameter: buffer, %k_parameter: buffer, %v_bias: buffer, %query: buffer, %cache: buffer) {
+  %h = index.constant 256 : index
+  %mode = index.constant 4 : index
+  %paired = scalar.constant true : i1
+  func.call @llm_attention_qk_rope_store(%h, %mode, %qh0, %kh0, %capacity0, %pool0, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %q_parameter, %k_parameter, %v_bias, %query, %cache, %paired) : (index, index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
   kernel.return
 }
 
@@ -334,7 +389,8 @@ kernel.def @llm.attention.qk_rope_store_h512(%rows0: index, %qh0: index, %kh0: i
   kernel.launch.config workgroups(%roles, %rows, %one) workgroup_size(%h, %one, %one) : index
 } launch(%mode: index, %qh0: index, %kh0: index, %capacity0: index, %pool0: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_parameter: buffer, %k_parameter: buffer, %v_bias: buffer, %query: buffer, %cache: buffer) {
   %h = index.constant 512 : index
-  func.call @llm_attention_qk_rope_store(%h, %mode, %qh0, %kh0, %capacity0, %pool0, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %q_parameter, %k_parameter, %v_bias, %query, %cache) : (index, index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %paired = scalar.constant false : i1
+  func.call @llm_attention_qk_rope_store(%h, %mode, %qh0, %kh0, %capacity0, %pool0, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %q_parameter, %k_parameter, %v_bias, %query, %cache, %paired) : (index, index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
   kernel.return
 }
 

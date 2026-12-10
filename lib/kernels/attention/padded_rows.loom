@@ -7,13 +7,15 @@ func.decl @qwen38_kv_position(%logical: index, %map: buffer, %origin: offset, %p
 
 template.decl @llm.attention.head_rms_value(%raw: f32, %divisor: f32, %epsilon: f32, %lane: index, %head_size: index, %weight: buffer) -> (f32)
 
+template.decl @llm.attention.prepare_proportional_pair_h256(%raw: f32, %epsilon: f32, %lane: index, %pairs: index, %step: f32, %position: i32, %gamma: buffer) -> (f32, f32)
+
 template.decl @llm.attention.rope_proportional_value(%H: index, %pairs: index, %step: f32, %position: i32, %lane: index, %input: buffer) -> (f32)
 
 template.decl @llm.attention.row_padded_window_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %row_stride: offset, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer)
 
 func.decl @llm.attention.unweighted_head_rms(%raw: f32, %divisor: f32, %epsilon: f32) -> (f32)
 
-func.def public inline @llm.attention.prepare_qk_padded_body(%C: index, %heads: index, %H: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %control_origin: offset, %input_origin: offset, %output_origin: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer) {
+func.def inline @llm_attention_prepare_qk_padded(%C: index, %heads: index, %H: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %control_origin: offset, %input_origin: offset, %output_origin: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer, %paired: i1) {
   %r = kernel.workgroup.id<y> : index
   %g = kernel.workgroup.id<x> : index
   %l = kernel.workitem.id<x> : index
@@ -29,23 +31,42 @@ func.def public inline @llm.attention.prepare_qk_padded_body(%C: index, %heads: 
   scf.if %valid {
     %in = buffer.view %input[%input_origin] : buffer -> view<[%C]x[%width]xf32>
     %raw = view.load %in[%row, %element] : view<[%C]x[%width]xf32> -> f32
-    %h32 = index.cast %H : index to i32
-    %divisor = scalar.uitofp %h32 : i32 to f32
-    %normal = template.apply<@llm.attention.head_rms_value>(%raw, %divisor, %epsilon, %lane, %H, %gamma) : (f32, f32, f32, index, index, buffer) -> (f32)
-    %word = index.constant 4 : offset
-    %bytes = index.scale %H, %word : index, offset -> offset
-    %scratch = buffer.alloca<workgroup> align(16) %bytes : buffer
-    %origin = index.constant 0 : offset
-    %values = buffer.view %scratch[%origin] : buffer -> view<[%H]xf32>
-    view.store %normal, %values[%lane] : f32, view<[%H]xf32>
-    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-    %p32 = index.cast %position : index to i32
-    %value = template.apply<@llm.attention.rope_proportional_value>(%H, %pairs, %step, %p32, %lane, %scratch) : (index, index, f32, i32, index, buffer) -> (f32)
-    view.store %value, %out[%row, %element] : f32, view<[%C]x[%width]xf32>
+    scf.if %paired {
+      %p32 = index.cast %position : index to i32
+      %lo, %hi = template.apply<@llm.attention.prepare_proportional_pair_h256>(%raw, %epsilon, %lane, %pairs, %step, %p32, %gamma) : (f32, f32, index, index, f32, i32, buffer) -> (f32, f32)
+      %half = index.constant 128 : index
+      %owner = index.cmp ult, %lane, %half : index
+      scf.if %owner {
+        %upper0 = index.add %element, %half : index
+        %upper = index.assume %upper0 [lt(%upper0, %width)] : index
+        view.store %lo, %out[%row, %element] : f32, view<[%C]x[%width]xf32>
+        view.store %hi, %out[%row, %upper] : f32, view<[%C]x[%width]xf32>
+      }
+    } else {
+      %h32 = index.cast %H : index to i32
+      %divisor = scalar.uitofp %h32 : i32 to f32
+      %normal = template.apply<@llm.attention.head_rms_value>(%raw, %divisor, %epsilon, %lane, %H, %gamma) : (f32, f32, f32, index, index, buffer) -> (f32)
+      %word = index.constant 4 : offset
+      %bytes = index.scale %H, %word : index, offset -> offset
+      %scratch = buffer.alloca<workgroup> align(16) %bytes : buffer
+      %origin = index.constant 0 : offset
+      %values = buffer.view %scratch[%origin] : buffer -> view<[%H]xf32>
+      view.store %normal, %values[%lane] : f32, view<[%H]xf32>
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      %p32 = index.cast %position : index to i32
+      %value = template.apply<@llm.attention.rope_proportional_value>(%H, %pairs, %step, %p32, %lane, %scratch) : (index, index, f32, i32, index, buffer) -> (f32)
+      view.store %value, %out[%row, %element] : f32, view<[%C]x[%width]xf32>
+    }
   } else {
     %zero = scalar.constant 0.0 : f32
     view.store %zero, %out[%row, %element] : f32, view<[%C]x[%width]xf32>
   }
+  func.return
+}
+
+func.def public inline @llm.attention.prepare_qk_padded_body(%C: index, %heads: index, %H: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %control_origin: offset, %input_origin: offset, %output_origin: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer) {
+  %paired = scalar.constant false : i1
+  func.call @llm_attention_prepare_qk_padded(%C, %heads, %H, %capacity, %pairs, %step, %epsilon, %control_origin, %input_origin, %output_origin, %control, %input, %gamma, %output, %paired) : (index, index, index, index, index, f32, f32, offset, offset, offset, buffer, buffer, buffer, buffer, i1)
   func.return
 }
 
@@ -57,7 +78,21 @@ kernel.def @llm.attention.prepare_qk_padded_h256(%C: index, %heads: index) {
   kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%C: index, %heads: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %control_origin: offset, %input_origin: offset, %output_origin: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer) {
   %H = index.constant 256 : index
-  func.call @llm.attention.prepare_qk_padded_body(%C, %heads, %H, %capacity, %pairs, %step, %epsilon, %control_origin, %input_origin, %output_origin, %control, %input, %gamma, %output) : (index, index, index, index, index, f32, f32, offset, offset, offset, buffer, buffer, buffer, buffer)
+  %paired = scalar.constant false : i1
+  func.call @llm_attention_prepare_qk_padded(%C, %heads, %H, %capacity, %pairs, %step, %epsilon, %control_origin, %input_origin, %output_origin, %control, %input, %gamma, %output, %paired) : (index, index, index, index, index, f32, f32, offset, offset, offset, buffer, buffer, buffer, buffer, i1)
+  kernel.return
+}
+
+kernel.def @llm.attention.prepare_qk_padded_h256_prefill(%C: index, %heads: index) {
+  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %groups = index.assume %heads [range(%heads, 1, 128)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %heads: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %control_origin: offset, %input_origin: offset, %output_origin: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer) {
+  %H = index.constant 256 : index
+  %paired = scalar.constant true : i1
+  func.call @llm_attention_prepare_qk_padded(%C, %heads, %H, %capacity, %pairs, %step, %epsilon, %control_origin, %input_origin, %output_origin, %control, %input, %gamma, %output, %paired) : (index, index, index, index, index, f32, f32, offset, offset, offset, buffer, buffer, buffer, buffer, i1)
   kernel.return
 }
 
@@ -69,7 +104,8 @@ kernel.def @llm.attention.prepare_qk_padded_h512(%C: index, %heads: index) {
   kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%C: index, %heads: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %control_origin: offset, %input_origin: offset, %output_origin: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer) {
   %H = index.constant 512 : index
-  func.call @llm.attention.prepare_qk_padded_body(%C, %heads, %H, %capacity, %pairs, %step, %epsilon, %control_origin, %input_origin, %output_origin, %control, %input, %gamma, %output) : (index, index, index, index, index, f32, f32, offset, offset, offset, buffer, buffer, buffer, buffer)
+  %paired = scalar.constant false : i1
+  func.call @llm_attention_prepare_qk_padded(%C, %heads, %H, %capacity, %pairs, %step, %epsilon, %control_origin, %input_origin, %output_origin, %control, %input, %gamma, %output, %paired) : (index, index, index, index, index, f32, f32, offset, offset, offset, buffer, buffer, buffer, buffer, i1)
   kernel.return
 }
 
