@@ -1,0 +1,98 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @loomify.serving.token_capacity : index
+
+config.decl @loomify.model.hidden_size : index
+
+config.decl @loomify.model.vocabulary_size : index
+
+config.decl @loomify.model.embedding_tag : index
+
+config.decl @loomify.model.embedding_weight_bytes : index
+
+config.decl @loomify.model.embedding_scale : f32
+
+config.decl @loomify.model.layer_count : index
+
+config.decl @loomify.attention.cache_capacity : index
+
+kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
+
+kernel.decl @loomify.gemma4.validate_chunk(%C: index, %capacity: index) launch(%C0: index, %capacity0: index, %origin: offset, %count: buffer, %control: buffer, %checked_count: buffer, %checked_control: buffer)
+
+kernel.decl @gemma4_scale_embedding(%C: index, %E: index) launch(%C0: index, %E0: index, %count: buffer, %factor: f32, %residual: buffer)
+
+template.decl @llm.embedding.ordinary_static_f32(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
+
+template.decl @llm.altup.project_streams(%C: index, %E: index, %merge: i1, %weight_bytes: index, %count: buffer, %input: buffer, %weights: view<[%weight_bytes]xi8>, %output: buffer)
+
+command.decl @loomify.gemma3n.layer(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %streams: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer, %ple: buffer)
+
+config.decl @gemma4.model.layer_input_width : index
+
+command.decl @loomify.gemma4.ple_prepare(%C: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %count: buffer, %ids: buffer, %ple: buffer)
+
+command.decl @loomify.gemma4.head(%C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %selected: buffer)
+
+command.def @loomify.model.execute(%C: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected: buffer) {
+  %E = config.get @loomify.model.hidden_size : index
+  %V = config.get @loomify.model.vocabulary_size : index
+  %tag = config.get @loomify.model.embedding_tag : index
+  %bytes = config.get @loomify.model.embedding_weight_bytes : index
+  %scale = config.get @loomify.model.embedding_scale : f32
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %layers = config.get @loomify.model.layer_count : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 12 : offset
+  %base = index.constant 0 : offset
+  %packet = index.constant 32 : offset
+  %count_bytes = index.constant 12 : offset
+  %count = buffer.alloca<global> align(256) %count_bytes : buffer
+  %cc = buffer.alloca<global> align(256) %count_bytes : buffer
+  %ce = buffer.alloca<global> align(256) %packet : buffer
+  kernel.launch @llm.epoch.snapshot_count(%zero, %origin, %epoch, %count) : (index, offset, buffer, buffer)
+  kernel.launch @loomify.gemma4.validate_chunk[%C, %capacity](%C, %capacity, %origin, %count, %epoch, %cc, %ce) : [index, index](index, index, offset, buffer, buffer, buffer, buffer)
+  %weight = command.parameter %parameters, "token_embd.weight" : view<[%bytes]xi8>
+  %view = buffer.view %residual[%base] : buffer -> view<[%C]x[%E]xf32>
+  template.apply<@llm.embedding.ordinary_static_f32>(%C, %E, %V, %tag, %bytes, %origin, %ce, %cc, %input_ids, %weight, %view) : (index, index, index, index, index, offset, buffer, buffer, buffer, view<[%bytes]xi8>, view<[%C]x[%E]xf32>)
+  kernel.launch @gemma4_scale_embedding[%C, %E](%C, %E, %cc, %scale, %residual) : [index, index](index, index, buffer, f32, buffer)
+  %P = config.get @gemma4.model.layer_input_width : index
+  %four = index.constant 4 : index
+  %six = index.constant 6 : index
+  %word = index.constant 4 : offset
+  %D = index.mul %layers, %P : index
+  %ple_elements = index.mul %C, %D : index
+  %ple_bytes = index.scale %ple_elements, %word : index, offset -> offset
+  %ple = buffer.alloca<global> align(256) %ple_bytes : buffer
+  command.launch @loomify.gemma4.ple_prepare[%C, %origin](%parameters, %residual, %ce, %cc, %input_ids, %ple) : [index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  %rows = index.mul %four, %C : index
+  %stream_elements = index.mul %rows, %E : index
+  %stream_bytes = index.scale %stream_elements, %word : index, offset -> offset
+  %streams = buffer.alloca<global> align(256) %stream_bytes : buffer
+  %square = index.mul %E, %E : index
+  %projection_bytes = index.mul %six, %square : index
+  %project_in = command.parameter %parameters, "altup_proj.weight" : view<[%projection_bytes]xi8>
+  %project_out = command.parameter %parameters, "altup_unembd_proj.weight" : view<[%projection_bytes]xi8>
+  %stack = scalar.constant false : i1
+  %merge = scalar.constant true : i1
+  template.apply<@llm.altup.project_streams>(%C, %E, %stack, %projection_bytes, %cc, %residual, %project_in, %streams) : (index, index, i1, index, buffer, buffer, view<[%projection_bytes]xi8>, buffer)
+  scf.for %layer = [%zero to %layers step %one] unroll {
+    command.launch @loomify.gemma3n.layer[%layer, %C, %origin](%parameters, %streams, %ce, %map, %cache, %cc, %ple) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  template.apply<@llm.altup.project_streams>(%C, %E, %merge, %projection_bytes, %cc, %streams, %project_out, %residual) : (index, index, i1, index, buffer, buffer, view<[%projection_bytes]xi8>, buffer)
+  command.launch @loomify.gemma4.head[%C](%parameters, %residual, %cc, %selected) : [index](buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @loomify.model.model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected: buffer) {
+  %C = config.get @loomify.serving.token_capacity : index
+  command.launch @loomify.model.execute[%C](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @loomify.model.decode_model() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %input_ids: buffer, %selected: buffer) {
+  %C = index.constant 1 : index
+  command.launch @loomify.model.execute[%C](%parameters, %residual, %epoch, %map, %cache, %input_ids, %selected) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

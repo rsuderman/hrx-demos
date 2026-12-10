@@ -1,0 +1,132 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+config.decl @loomify.model.hidden_size : index
+
+config.decl @loomify.model.rms_epsilon : f32
+
+config.decl @gemma3n.model.laurel_rank : index
+
+func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
+
+func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
+
+template.decl @llm.projection.matrix(%rows: index, %input_width: index, %output_width: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.matrix_pair(%C: index, %K: index, %LN: index, %RN: index, %lt: index, %rt: index, %LB: index, %RB: index, %count: buffer, %input: buffer, %lw: view<[%LB]xi8>, %rw: view<[%RB]xi8>, %left: buffer, %right: buffer)
+
+template.decl @llm.altup.laurel(%rows: index, %width: index, %rank: index, %matrix_bytes: index, %epsilon: f32, %count: buffer, %input: buffer, %left: view<[%matrix_bytes]xi8>, %right: view<[%matrix_bytes]xi8>, %gamma: view<[%width]xf32>, %output: buffer)
+
+kernel.decl @llm.decoder.rmsnorm_active(%C: index, %E: index) launch(%C0: index, %E0: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%C: index, %E: index) launch(%E0: index, %count: buffer, %source: buffer, %residual: buffer)
+
+kernel.decl @gemma4_geglu(%C: index, %F: index) launch(%C0: index, %F0: index, %count: buffer, %gate: buffer, %up: buffer, %output: buffer)
+
+kernel.decl @llm.activation.gaussian_threshold(%C: index) launch(%rows: index, %width: index, %count: buffer, %source: buffer, %output: buffer)
+
+kernel.decl @llm.altup.modalities(%C: index) launch(%rows: index, %width: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %router: buffer, %modalities: buffer)
+
+kernel.decl @llm.altup.predict(%C: index) launch(%rows: index, %width: index, %source: buffer, %modalities: buffer, %parameters: buffer, %output: buffer)
+
+kernel.decl @llm.altup.correct(%C: index) launch(%rows: index, %width: index, %predicted: buffer, %activated: buffer, %modalities: buffer, %parameters: buffer, %output: buffer)
+
+kernel.decl @llm.altup.attention_laurel(%C: index) launch(%rows: index, %width: index, %count: buffer, %attention: buffer, %prediction: buffer, %laurel: buffer, %output: buffer)
+
+kernel.decl @llm.altup.scale_active(%C: index) launch(%rows: index, %width: index, %count: buffer, %source: buffer, %weights: buffer, %output: buffer)
+
+kernel.decl @llm.altup.inject_ple(%C: index) launch(%rows: index, %width: index, %count: buffer, %ple: buffer, %streams: buffer)
+
+command.decl @loomify.gemma4.attention(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %normal: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %output: buffer)
+
+command.decl @loomify.gemma4.ffn(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
+
+command.decl @loomify.gemma4.ple_project_layer(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer, %ple: buffer, %projected: buffer)
+
+command.def @loomify.gemma3n.sparse_ffn(%layer: index, %C: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%C, 1, 512)] {
+  %E = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %F, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
+  %physical = func.call pure @llm.projection.matrix_output_rows(%C) : (index) -> (index)
+  %word = index.constant 4 : offset
+  %hidden_values = index.mul %physical, %E : index
+  %hidden_bytes = index.scale %hidden_values, %word : index, offset -> offset
+  %ffn_values = index.mul %physical, %F : index
+  %ffn_bytes = index.scale %ffn_values, %word : index, offset -> offset
+  %normal = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %gate = buffer.alloca<global> align(256) %ffn_bytes : buffer
+  %up = buffer.alloca<global> align(256) %ffn_bytes : buffer
+  %threshold = buffer.alloca<global> align(256) %ffn_bytes : buffer
+  %active = buffer.alloca<global> align(256) %ffn_bytes : buffer
+  %down = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %post = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%E]xf32>
+  %post_gamma = command.parameter %parameters, "blk.{}.post_ffw_norm.weight"[%layer] : view<[%E]xf32>
+  %gw = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
+  %uw = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
+  %dw = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
+  kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
+  template.apply<@llm.projection.matrix_pair>(%C, %E, %F, %F, %gt, %ut, %gb, %ub, %count, %normal, %gw, %uw, %gate, %up) : (index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer, buffer)
+  kernel.launch @llm.activation.gaussian_threshold[%C](%C, %F, %count, %gate, %threshold) : [index](index, index, buffer, buffer, buffer)
+  kernel.launch @gemma4_geglu[%C, %F](%C, %F, %count, %threshold, %up, %active) : [index, index](index, index, buffer, buffer, buffer, buffer)
+  template.apply<@llm.projection.matrix>(%C, %F, %E, %dt, %db, %count, %active, %dw, %down) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
+  kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %down, %post_gamma, %post) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
+  kernel.launch @llm.decoder.residual[%C, %E](%E, %count, %post, %residual) : [index, index](index, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @loomify.gemma3n.layer(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %streams: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer, %ple: buffer) where [range(%C, 1, 512)] {
+  %E = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %rank = config.get @gemma3n.model.laurel_rank : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %word = index.constant 4 : offset
+  %first_dense_layer = index.constant 10 : index
+  %physical = func.call pure @llm.projection.matrix_output_rows(%C) : (index) -> (index)
+  %row_values = index.mul %physical, %E : index
+  %row_bytes = index.scale %row_values, %word : index, offset -> offset
+  %logical = index.mul %C, %E : index
+  %values = index.mul %logical, %four : index
+  %prediction_bytes = index.scale %values, %word : index, offset -> offset
+  %modality_values = index.mul %C, %four : index
+  %modality_bytes = index.scale %modality_values, %word : index, offset -> offset
+  %low_elements = index.mul %E, %rank : index
+  %low_bytes = index.mul %low_elements, %two : index
+  %modalities = buffer.alloca<global> align(256) %modality_bytes : buffer
+  %predicted = buffer.alloca<global> align(256) %prediction_bytes : buffer
+  %normal = buffer.alloca<global> align(256) %row_bytes : buffer
+  %attended = buffer.alloca<global> align(256) %row_bytes : buffer
+  %laurel = buffer.alloca<global> align(256) %row_bytes : buffer
+  %activated = buffer.alloca<global> align(256) %row_bytes : buffer
+  %router = command.parameter %parameters, "blk.{}.altup_router.weight"[%layer] : view<4x[%E]xf16>
+  %router_gamma = command.parameter %parameters, "blk.{}.altup_router_norm.weight"[%layer] : view<[%E]xf32>
+  %predict = command.parameter %parameters, "blk.{}.altup_predict_coef.weight"[%layer] : view<16x4xf32>
+  %correct = command.parameter %parameters, "blk.{}.altup_correct_coef.weight"[%layer] : view<4x4xf32>
+  %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%E]xf32>
+  %attn_post = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%E]xf32>
+  %laurel_gamma = command.parameter %parameters, "blk.{}.laurel_post_norm.weight"[%layer] : view<[%E]xf32>
+  %left = command.parameter %parameters, "blk.{}.laurel_l.weight"[%layer] : view<[%low_bytes]xi8>
+  %right = command.parameter %parameters, "blk.{}.laurel_r.weight"[%layer] : view<[%low_bytes]xi8>
+  kernel.launch @llm.altup.modalities[%C](%C, %E, %epsilon, %count, %streams, %router_gamma, %router, %modalities) : [index](index, index, f32, buffer, buffer, view<[%E]xf32>, view<4x[%E]xf16>, buffer)
+  kernel.launch @llm.altup.predict[%C](%C, %E, %streams, %modalities, %predict, %predicted) : [index](index, index, buffer, buffer, view<16x4xf32>, buffer)
+  kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %predicted, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
+  template.apply<@llm.altup.laurel>(%C, %E, %rank, %low_bytes, %epsilon, %count, %normal, %left, %right, %laurel_gamma, %laurel) : (index, index, index, index, f32, buffer, buffer, view<[%low_bytes]xi8>, view<[%low_bytes]xi8>, view<[%E]xf32>, buffer)
+  command.launch @loomify.gemma4.attention[%layer, %C, %origin](%parameters, %normal, %count, %epoch, %map, %cache, %attended) : [index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %attended, %attn_post, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
+  kernel.launch @llm.altup.attention_laurel[%C](%C, %E, %count, %normal, %predicted, %laurel, %activated) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+  %sparse = index.cmp ult, %layer, %first_dense_layer : index
+  scf.if %sparse {
+    command.launch @loomify.gemma3n.sparse_ffn[%layer, %C](%parameters, %activated, %count) : [index, index](buffer, buffer, buffer)
+  } else {
+    command.launch @loomify.gemma4.ffn[%layer, %C](%parameters, %activated, %count) : [index, index](buffer, buffer, buffer)
+  }
+  kernel.launch @llm.altup.modalities[%C](%C, %E, %epsilon, %count, %activated, %router_gamma, %router, %modalities) : [index](index, index, f32, buffer, buffer, view<[%E]xf32>, view<4x[%E]xf16>, buffer)
+  kernel.launch @llm.altup.correct[%C](%C, %E, %predicted, %activated, %modalities, %correct, %streams) : [index](index, index, buffer, buffer, buffer, view<4x4xf32>, buffer)
+  %scale = command.parameter %parameters, "blk.{}.altup_correct_scale.weight"[%layer] : view<[%E]xf32>
+  %ple_post = command.parameter %parameters, "blk.{}.post_norm.weight"[%layer] : view<[%E]xf32>
+  kernel.launch @llm.altup.scale_active[%C](%C, %E, %count, %streams, %scale, %normal) : [index](index, index, buffer, buffer, view<[%E]xf32>, buffer)
+  command.launch @loomify.gemma4.ple_project_layer[%layer, %C](%parameters, %normal, %count, %ple, %attended) : [index, index](buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.rmsnorm_active[%C, %E](%C, %E, %epsilon, %count, %attended, %ple_post, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%E]xf32>, buffer)
+  kernel.launch @llm.altup.inject_ple[%C](%C, %E, %count, %normal, %streams) : [index](index, index, buffer, buffer, buffer)
+  command.return
+}

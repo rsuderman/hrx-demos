@@ -1,0 +1,326 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Stream-major storage keeps the active stream contiguous for decoder layers.
+target.decl @llm.platform.target.wave32
+
+func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+func.def inline @llm.altup.row_squared_norm(%row: index, %rows: index, %width: index, %input: buffer) -> (f32) {
+  %zero = index.constant 0 : offset
+  %threads = index.constant 256 : index
+  %thread = kernel.workitem.id<x> : index
+  %x = buffer.view %input[%zero] : buffer -> view<[%rows]x[%width]xf32>
+  %zero_f = scalar.constant 0.0 : f32
+  %partial = scf.for %d = [%thread to %width step %threads](%sum = %zero_f : f32) -> (f32) {
+    %value = view.load %x[%row, %d] : view<[%rows]x[%width]xf32> -> f32
+    %square = scalar.mulf %value, %value : f32
+    %next = scalar.addf %sum, %square : f32
+    scf.yield %next : f32
+  }
+  %norm = kernel.workgroup.reduce<addf> %partial : f32
+  func.return %norm : f32
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.altup.modalities(%rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %router: buffer, %modalities: buffer) {
+  %zero = index.constant 0 : offset
+  %first = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %threads = index.constant 256 : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %thread = kernel.workitem.id<x> : index
+  %leader = index.cmp eq, %thread, %first : index
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  %x = buffer.view %input[%zero] : buffer -> view<[%rows]x[%width]xf32>
+  %g = buffer.view %gamma[%zero] : buffer -> view<[%width]xf32>
+  %w = buffer.view %router[%zero] : buffer -> view<4x[%width]xf16>
+  %out = buffer.view %modalities[%zero] : buffer -> view<[%rows]x4xf32>
+  %zero_f = scalar.constant 0.0 : f32
+  scf.if %active {
+    %square_sum = func.call @llm.altup.row_squared_norm(%row, %rows, %width, %input) : (index, index, index, buffer) -> (f32)
+    %width32 = index.cast %width : index to i32
+    %width_f = scalar.uitofp %width32 : i32 to f32
+    %mean = scalar.divf %square_sum, %width_f : f32
+    %biased = scalar.addf %mean, %epsilon : f32
+    %inverse = scalar.rsqrtf %biased : f32
+    %gain = scalar.divf %inverse, %width_f : f32
+    scf.for %stream = [%first to %four step %one] unroll {
+      %dot_partial = scf.for %d = [%thread to %width step %threads](%sum = %zero_f : f32) -> (f32) {
+        %value = view.load %x[%row, %d] : view<[%rows]x[%width]xf32> -> f32
+        %scale = view.load %g[%d] : view<[%width]xf32> -> f32
+        %weight_half = view.load %w[%stream, %d] : view<4x[%width]xf16> -> f16
+        %weight = scalar.extf %weight_half : f16 to f32
+        %scaled = scalar.mulf %value, %scale : f32
+        %product = scalar.mulf %scaled, %weight : f32
+        %next = scalar.addf %sum, %product : f32
+        scf.yield %next : f32
+      }
+      %dot = kernel.workgroup.reduce<addf> %dot_partial : f32
+      scf.if %leader {
+        %scaled = scalar.mulf %dot, %gain : f32
+        %modality = scalar.tanhf<afn> %scaled : f32
+        view.store %modality, %out[%row, %stream] : f32, view<[%rows]x4xf32>
+      }
+    }
+  } else {
+    scf.if %leader {
+      scf.for %stream = [%first to %four step %one] unroll {
+        view.store %zero_f, %out[%row, %stream] : f32, view<[%rows]x4xf32>
+      }
+    }
+  }
+  kernel.return
+}
+
+// A coefficient row contains four weights over the modalities.
+func.def inline @llm.altup.coefficient(%row: index, %rows: index, %entry: index, %entries: index, %modalities: buffer, %parameters: buffer) -> (f32) {
+  %zero = index.constant 0 : offset
+  %first = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %m = buffer.view %modalities[%zero] : buffer -> view<[%rows]x4xf32>
+  %w = buffer.view %parameters[%zero] : buffer -> view<[%entries]x4xf32>
+  %result = scf.for %k = [%first to %four step %one](%sum = %zero_f : f32) -> (f32) unroll {
+    %modality = view.load %m[%row, %k] : view<[%rows]x4xf32> -> f32
+    %weight = view.load %w[%entry, %k] : view<[%entries]x4xf32> -> f32
+    %product = scalar.mulf %modality, %weight : f32
+    %next = scalar.addf %sum, %product : f32
+    scf.yield %next : f32
+  }
+  func.return %result : f32
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.altup.predict(%rows: index) {
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %four, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %source: buffer, %modalities: buffer, %parameters: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %first = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %sixteen = index.constant 16 : index
+  %threads = index.constant 256 : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %stream0 = kernel.workgroup.id<y> : index
+  %stream = index.assume %stream0 [range(%stream0, 0, 3)] : index
+  %tid = kernel.workitem.id<x> : index
+  %x = buffer.view %source[%zero] : buffer -> view<4x[%rows]x[%width]xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<4x[%rows]x[%width]xf32>
+  %base = index.mul %stream, %four : index
+  %zero_f = scalar.constant 0.0 : f32
+  scf.for %d = [%tid to %width step %threads] {
+    %mix = scf.for %other = [%first to %four step %one](%sum = %zero_f : f32) -> (f32) unroll {
+      %entry = index.add %base, %other : index
+      %coef = func.call @llm.altup.coefficient(%row, %rows, %entry, %sixteen, %modalities, %parameters) : (index, index, index, index, buffer, buffer) -> (f32)
+      %value = view.load %x[%other, %row, %d] : view<4x[%rows]x[%width]xf32> -> f32
+      %product = scalar.mulf %value, %coef : f32
+      %next = scalar.addf %sum, %product : f32
+      scf.yield %next : f32
+    }
+    %original = view.load %x[%stream, %row, %d] : view<4x[%rows]x[%width]xf32> -> f32
+    %result = scalar.addf %original, %mix : f32
+    view.store %result, %out[%stream, %row, %d] : f32, view<4x[%rows]x[%width]xf32>
+  }
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.altup.correct(%rows: index) {
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %four, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %predicted: buffer, %activated: buffer, %modalities: buffer, %parameters: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %active = index.constant 0 : index
+  %four = index.constant 4 : index
+  %threads = index.constant 256 : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %stream0 = kernel.workgroup.id<y> : index
+  %stream = index.assume %stream0 [range(%stream0, 0, 3)] : index
+  %tid = kernel.workitem.id<x> : index
+  %p = buffer.view %predicted[%zero] : buffer -> view<4x[%rows]x[%width]xf32>
+  %z = buffer.view %activated[%zero] : buffer -> view<[%rows]x[%width]xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<4x[%rows]x[%width]xf32>
+  %coef = func.call @llm.altup.coefficient(%row, %rows, %stream, %four, %modalities, %parameters) : (index, index, index, index, buffer, buffer) -> (f32)
+  %one_f = scalar.constant 1.0 : f32
+  %gain = scalar.addf %one_f, %coef : f32
+  scf.for %d = [%tid to %width step %threads] {
+    %value = view.load %z[%row, %d] : view<[%rows]x[%width]xf32> -> f32
+    %first = view.load %p[%active, %row, %d] : view<4x[%rows]x[%width]xf32> -> f32
+    %original = view.load %p[%stream, %row, %d] : view<4x[%rows]x[%width]xf32> -> f32
+    %innovation = scalar.subf %value, %first : f32
+    %delta = scalar.mulf %gain, %innovation : f32
+    %result = scalar.addf %original, %delta : f32
+    view.store %result, %out[%stream, %row, %d] : f32, view<4x[%rows]x[%width]xf32>
+  }
+  kernel.return
+}
+
+// The PLE contribution fans out only to the three inactive streams.
+kernel.def target(@llm.platform.target.wave32) @llm.altup.inject_ple(%rows: index) {
+  %one = index.constant 1 : index
+  %three = index.constant 3 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %three, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %count: buffer, %ple: buffer, %streams: buffer) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %inactive0 = kernel.workgroup.id<y> : index
+  %inactive = index.assume %inactive0 [range(%inactive0, 0, 2)] : index
+  %stream = index.add %inactive, %one : index
+  %tid = kernel.workitem.id<x> : index
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  scf.if %active {
+    %input = buffer.view %ple[%zero] : buffer -> view<[%rows]x[%width]xf32>
+    %out = buffer.view %streams[%zero] : buffer -> view<4x[%rows]x[%width]xf32>
+    scf.for %d = [%tid to %width step %threads] {
+      %value = view.load %input[%row, %d] : view<[%rows]x[%width]xf32> -> f32
+      %original = view.load %out[%stream, %row, %d] : view<4x[%rows]x[%width]xf32> -> f32
+      %result = scalar.addf %original, %value : f32
+      view.store %result, %out[%stream, %row, %d] : f32, view<4x[%rows]x[%width]xf32>
+    }
+  }
+  kernel.return
+}
+
+// Finish the low-rank branch after its two projections. The normalized
+// attention input contributes both to the projection and to this residual.
+kernel.def target(@llm.platform.target.wave32) @llm.altup.laurel_finish(%rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %epsilon: f32, %count: buffer, %base: buffer, %projected: buffer, %gamma: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %threads = index.constant 256 : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %tid = kernel.workitem.id<x> : index
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  scf.if %active {
+    %squares = func.call @llm.altup.row_squared_norm(%row, %rows, %width, %projected) : (index, index, index, buffer) -> (f32)
+    %width32 = index.cast %width : index to i32
+    %width_f = scalar.uitofp %width32 : i32 to f32
+    %mean = scalar.divf %squares, %width_f : f32
+    %biased = scalar.addf %mean, %epsilon : f32
+    %gain = scalar.rsqrtf %biased : f32
+    %x = buffer.view %base[%zero] : buffer -> view<[%rows]x[%width]xf32>
+    %branch = buffer.view %projected[%zero] : buffer -> view<[%rows]x[%width]xf32>
+    %g = buffer.view %gamma[%zero] : buffer -> view<[%width]xf32>
+    %out = buffer.view %output[%zero] : buffer -> view<[%rows]x[%width]xf32>
+    scf.for %d = [%tid to %width step %threads] {
+      %value = view.load %branch[%row, %d] : view<[%rows]x[%width]xf32> -> f32
+      %weight = view.load %g[%d] : view<[%width]xf32> -> f32
+      %normalized = scalar.mulf %value, %gain : f32
+      %scaled = scalar.mulf %normalized, %weight : f32
+      %residual = view.load %x[%row, %d] : view<[%rows]x[%width]xf32> -> f32
+      %combined = scalar.addf %residual, %scaled : f32
+      view.store %combined, %out[%row, %d] : f32, view<[%rows]x[%width]xf32>
+    }
+  }
+  kernel.return
+}
+
+// Transform and magnitude-match each inactive stream before joining it to the
+// active stream. The caller supplies the projected row in contiguous layout.
+kernel.def target(@llm.platform.target.wave32) @llm.altup.match_projection(%rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %stream: index, %count: buffer, %base: buffer, %projected: buffer, %streams: buffer) {
+  %origin = index.constant 0 : offset
+  %threads = index.constant 256 : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %tid = kernel.workitem.id<x> : index
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  %zero_f = scalar.constant 0.0 : f32
+  %gain = scf.if %active -> (f32) {
+    %base_norm = func.call @llm.altup.row_squared_norm(%row, %rows, %width, %base) : (index, index, index, buffer) -> (f32)
+    %projected_norm = func.call @llm.altup.row_squared_norm(%row, %rows, %width, %projected) : (index, index, index, buffer) -> (f32)
+    %defined = scalar.cmpf ogt, %projected_norm, %zero_f : f32
+    %scaled = scf.if %defined -> (f32) {
+      %ratio = scalar.divf %base_norm, %projected_norm : f32
+      %factor = scalar.sqrtf<afn> %ratio : f32
+      scf.yield %factor : f32
+    } else {
+      scf.yield %zero_f : f32
+    }
+    scf.yield %scaled : f32
+  } else {
+    scf.yield %zero_f : f32
+  }
+  %x = buffer.view %projected[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %out = buffer.view %streams[%origin] : buffer -> view<4x[%rows]x[%width]xf32>
+  scf.for %d = [%tid to %width step %threads] {
+    %value = scf.if %active -> (f32) {
+      %raw = view.load %x[%row, %d] : view<[%rows]x[%width]xf32> -> f32
+      %adjusted = scalar.mulf %raw, %gain : f32
+      scf.yield %adjusted : f32
+    } else {
+      scf.yield %zero_f : f32
+    }
+    view.store %value, %out[%stream, %row, %d] : f32, view<4x[%rows]x[%width]xf32>
+  }
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.altup.copy_stream(%rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %stream: index, %streams: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %threads = index.constant 256 : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %tid = kernel.workitem.id<x> : index
+  %x = buffer.view %streams[%origin] : buffer -> view<4x[%rows]x[%width]xf32>
+  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  scf.for %d = [%tid to %width step %threads] {
+    %value = view.load %x[%stream, %row, %d] : view<4x[%rows]x[%width]xf32> -> f32
+    view.store %value, %out[%row, %d] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.altup.average(%rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %streams: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %first = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %threads = index.constant 256 : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %tid = kernel.workitem.id<x> : index
+  %x = buffer.view %streams[%origin] : buffer -> view<4x[%rows]x[%width]xf32>
+  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %zero_f = scalar.constant 0.0 : f32
+  %quarter = scalar.constant 0.25 : f32
+  scf.for %d = [%tid to %width step %threads] {
+    %sum = scf.for %stream = [%first to %four step %one](%sum = %zero_f : f32) -> (f32) unroll {
+      %value = view.load %x[%stream, %row, %d] : view<4x[%rows]x[%width]xf32> -> f32
+      %next = scalar.addf %sum, %value : f32
+      scf.yield %next : f32
+    }
+    %mean = scalar.mulf %sum, %quarter : f32
+    view.store %mean, %out[%row, %d] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}

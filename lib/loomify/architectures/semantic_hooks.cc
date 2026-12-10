@@ -32,20 +32,34 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
   auto *error = p.error;
   const auto E = m.embedding_width, V = m.vocabulary_size;
   const bool routed = m.routed_experts.has_value();
+  const bool altup = m.family == "gemma3n";
+  const uint64_t global_head = altup ? 256 : 512;
   const auto P = m.layer_input_width;
   const auto L = m.layers.size();
+  const auto global_pairs = altup ? global_head / 2 : m.rope.proportional_pairs;
   if (!V || V > 262208 || !L || L > 256 || m.shared_kv_layers >= L ||
-      m.key_head_width != 512 || m.value_head_width != 512 ||
-      m.rope.width != 512 || !m.rope.proportional_pairs ||
-      m.rope.proportional_pairs > 256 || !PositiveF32(m.final_logit_softcap) ||
-      !m.output_tied_to_embedding || m.ssm || m.short_convolution ||
+      m.key_head_width != global_head || m.value_head_width != global_head ||
+      m.rope.width != global_head || !global_pairs ||
+      global_pairs > global_head / 2 || !PositiveF32(m.final_logit_softcap) ||
+      (!altup && !m.output_tied_to_embedding) || m.ssm || m.short_convolution ||
       m.vision_language || !PositiveF32(m.rms_epsilon) ||
       !PositiveF32(m.rope.base) || m.rope.base < 1 ||
       m.rope.scaling_factor != 1 ||
       (m.rope.scaling_kind != "none" && m.rope.scaling_kind != "linear"))
     return Fail(error, "unsupported Gemma4 profile or missing source facts");
-  if (!p.Tensor(m.globals, "rope_frequencies", 256, 1, {0}))
+  uint64_t laurel_rank = 0;
+  if (altup) {
+    if (routed || !m.gemma3n || m.gemma3n->streams != 4 ||
+        m.gemma3n->active_stream != 0 || m.gemma3n->laurel_rank != 64 ||
+        m.gemma3n->kv_producer.size() != L || P != 256)
+      return Fail(error, "invalid Gemma 3n stream and KV geometry");
+    laurel_rank = m.gemma3n->laurel_rank;
+    if (!p.TensorShape(m.globals, "altup_input", {E, E, 3}, {1}) ||
+        !p.TensorShape(m.globals, "altup_output", {E, E, 3}, {1}))
+      return false;
+  } else if (!p.Tensor(m.globals, "rope_frequencies", 256, 1, {0})) {
     return false;
+  }
   if (routed) {
     const auto &e = *m.routed_experts;
     if (E != 2816 || L != 30 || V != 262144 || m.final_logit_softcap != 30 ||
@@ -63,7 +77,7 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
   for (size_t i = 0; i < m.layers.size(); ++i) {
     const auto &l = m.layers[i];
     const bool local = l.attention_window != 0;
-    const uint64_t H = local ? 256 : 512;
+    const uint64_t H = local ? 256 : global_head;
     const uint64_t F = l.feed_forward_width;
     if (l.index != i || l.kind != model::LayerKind::kAttention ||
         l.attention_ordinal != i || l.recurrent_ordinal ||
@@ -101,7 +115,17 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
   std::vector<size_t> owners;
   for (size_t i = 0; i < m.layers.size(); ++i) {
     size_t owner = i;
-    if (i >= producers) {
+    if (altup) {
+      const bool local = m.layers[i].attention_window != 0;
+      if (local != (i % 5 != 4) ||
+          (local && m.layers[i].attention_window != 512) ||
+          m.shared_kv_layers != (L > 20 ? L - 20 : 0))
+        return Fail(error, "invalid Gemma 3n layer schedule");
+      owner = m.gemma3n->kv_producer[i];
+      const auto expected = i < producers ? i : (local ? 18u : 19u);
+      if (owner != expected || m.layers[i].kv_heads != m.layers[owner].kv_heads)
+        return Fail(error, "invalid Gemma 3n KV producer");
+    } else if (i >= producers) {
       owner = producers;
       for (size_t j = 0; j < producers; ++j)
         if (m.layers[j].attention_window == m.layers[i].attention_window &&
@@ -130,9 +154,22 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
          {"input_norm", "attention_post_norm", "ffn_norm", "ffn_post_norm"})
       if (!p.Tensor(l.tensors, role, E, 1, {0}, l.index))
         return false;
-    if (!p.Tensor(l.tensors, "layer_output_scale", 1, 1, {0}, l.index) ||
+    if ((!altup &&
+         !p.Tensor(l.tensors, "layer_output_scale", 1, 1, {0}, l.index)) ||
         !p.Tensor(l.tensors, "query_norm", H, 1, {0}, l.index) ||
-        !p.Tensor(l.tensors, "key_norm", H, 1, {0}, l.index))
+        ((!altup || owners[i] == i) &&
+         !p.Tensor(l.tensors, "key_norm", H, 1, {0}, l.index)))
+      return false;
+    if (altup &&
+        (!p.Tensor(l.tensors, "altup_router", E, 4, {1}, l.index, 2) ||
+         !p.Tensor(l.tensors, "altup_router_norm", E, 1, {0}, l.index) ||
+         !p.Tensor(l.tensors, "altup_predict", 4, 16, {0}, l.index, 2) ||
+         !p.Tensor(l.tensors, "altup_correct", 4, 4, {0}, l.index, 2) ||
+         !p.Tensor(l.tensors, "altup_correct_scale", E, 1, {0}, l.index) ||
+         !p.Tensor(l.tensors, "laurel_left", E, laurel_rank, {1}, l.index, 2) ||
+         !p.Tensor(l.tensors, "laurel_right", laurel_rank, E, {1}, l.index,
+                   2) ||
+         !p.Tensor(l.tensors, "laurel_norm", E, 1, {0}, l.index)))
       return false;
     CanonicalProjectionFacts q{}, k{}, v{}, o{}, g{}, u{}, d{};
     if (!p.CanonicalProjection(l.tensors, "query", E, Q, l.index, &q) ||
@@ -193,7 +230,7 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
     cache_roles.push_back(
         {owners[i], publish ? 1u : 0u, explicit_value ? 1u : 0u});
     geometry.push_back({H, l.query_heads, l.kv_heads, Q, KV, l.attention_window,
-                        local ? H / 2 : m.rope.proportional_pairs,
+                        local ? H / 2 : global_pairs,
                         cache.planes[owners[i]][0],
                         cache.planes[owners[i]][1]});
     attention.push_back({q.storage_tag, k.storage_tag,
@@ -225,6 +262,8 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
            {"map_count", (s.context_capacity + 63) / 64}})
     p.Index(std::string("gemma4.model.") + fact.first, fact.second);
   p.Index("gemma4.model.ffn_kind", routed ? 1 : 0);
+  if (altup)
+    p.Index("gemma3n.model.laurel_rank", laurel_rank);
   p.Index("gemma4.model.layer_input_width", P);
   p.Index("gemma4.model.layer_input_projection_tag",
           P ? ple_projection.storage_tag : 0);
@@ -242,7 +281,7 @@ bool EmitPaddedDecoderFacts(Producer &p, const model::ModelDescriptor &m,
   p.Real("gemma4.model.local_rope_step",
          float(-2 * std::log(local_base) / 256));
   p.Real("gemma4.model.global_rope_step",
-         float(-2 * std::log(m.rope.base) / 512));
+         float(-2 * std::log(m.rope.base) / global_head));
   p.Real("gemma4.model.final_logit_softcap", float(m.final_logit_softcap));
   p.Lookup("loomify.config.layer_geometry", geometry);
   p.Lookup("loomify.config.layer_attention", attention);

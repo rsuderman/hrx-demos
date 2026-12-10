@@ -110,6 +110,13 @@ struct DecisionDescriptor {
   double score_temperature = 0;
 };
 
+struct Gemma3nDescriptor {
+  uint32_t streams = 0;
+  uint32_t active_stream = 0;
+  uint64_t laurel_rank = 0;
+  std::vector<uint32_t> kv_producer;
+};
+
 // Additional source facts for the four-stream qwen4exp decoder. Sizes and hash
 // constants describe the checkpoint, not an allocation or serving state ABI.
 struct Qwen4ExpDescriptor {
@@ -185,6 +192,7 @@ struct ModelDescriptor {
   std::optional<ShortConvolutionDescriptor> short_convolution;
   std::optional<RoutedExpertsDescriptor> routed_experts;
   std::optional<DecisionDescriptor> decision;
+  std::optional<Gemma3nDescriptor> gemma3n;
   std::optional<Qwen4ExpDescriptor> qwen4exp;
   std::optional<Inkling2Descriptor> inkling2;
   bool output_tied_to_embedding = false;

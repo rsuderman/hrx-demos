@@ -8,6 +8,8 @@ config.decl @loomify.model.vocabulary_size : index
 
 config.decl @loomify.model.output_tag : index
 
+config.decl @loomify.model.tie_word_embeddings : index
+
 config.decl @loomify.model.output_weight_bytes : index
 
 func.decl pure @llm.projection.policy(%profile: index, %tag: index) -> (index)
@@ -19,7 +21,16 @@ command.def @loomify.gemma4.head(%C: index) launch(%parameters: buffer, %residua
   %tag = config.get @loomify.model.output_tag : index
   %bytes = config.get @loomify.model.output_weight_bytes : index
   %gamma = command.parameter %parameters, "output_norm.weight" : view<[%E]xf32>
-  %weight = command.parameter %parameters, "token_embd.weight" : view<[%bytes]xi8>
+  %tie = config.get @loomify.model.tie_word_embeddings : index
+  %yes = index.constant 1 : index
+  %tied = index.cmp eq, %tie, %yes : index
+  %weight = scf.if %tied -> (view<[%bytes]xi8>) {
+    %w = command.parameter %parameters, "token_embd.weight" : view<[%bytes]xi8>
+    scf.yield %w : view<[%bytes]xi8>
+  } else {
+    %w = command.parameter %parameters, "output.weight" : view<[%bytes]xi8>
+    scf.yield %w : view<[%bytes]xi8>
+  }
   %profile = index.constant 1 : index
   %policy = func.call pure @llm.projection.policy(%profile, %tag) : (index, index) -> (index)
   %zero = index.constant 0 : index

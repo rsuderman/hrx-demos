@@ -137,6 +137,7 @@ iree_cc_library(
         "//lib/architectures/d1:__pkg__",
         "//lib/architectures/lfm2:__pkg__",
         "//lib/architectures/lfm2moe:__pkg__",
+        "//lib/architectures/gemma3n:__pkg__",
         "//lib/architectures/gemma4:__pkg__",
         "//lib/architectures/gemma3:__pkg__",
         "//lib/architectures/lfm3:__pkg__",

@@ -9,12 +9,9 @@ template.decl @llm.embedding.bounded_extent(%value: index, %limit: index)
 
 template.decl @llm.embedding.table_contract(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index)
 
-kernel.def @llm.embedding.ordinary_f32_kernel(%rows0: index) {
-  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %one = index.constant 1 : index
-  %threads = index.constant 256 : index
-  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%hidden0: index, %vocabulary0: index, %tag: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: buffer, %output: buffer) {
+template.decl @llm.embedding.gather_packet_row(%hidden0: index, %vocabulary0: index, %tag: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: buffer, %output: buffer)
+
+template.def<@llm.embedding.gather_packet_row> device @llm_embedding_gather_packet_row(%hidden0: index, %vocabulary0: index, %tag: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: buffer, %output: buffer) {
   %hidden = index.assume %hidden0 [range(%hidden0, 32, 32768), multiple_of(%hidden0, 32)] : index
   %vocabulary = index.assume %vocabulary0 [range(%vocabulary0, 1, 262208)] : index
   %rows = kernel.workgroup.count<x> : index
@@ -50,6 +47,38 @@ kernel.def @llm.embedding.ordinary_f32_kernel(%rows0: index) {
       view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%hidden]xf32>
     }
   }
+  template.return
+}
+
+kernel.def @llm.embedding.ordinary_f32_kernel(%rows0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%hidden0: index, %vocabulary0: index, %tag: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: buffer, %output: buffer) {
+  template.apply<@llm.embedding.gather_packet_row>(%hidden0, %vocabulary0, %tag, %control_origin, %epoch, %count, %ids, %weight, %output) : (index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.embedding.ordinary_q4k_kernel(%rows0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%hidden0: index, %vocabulary0: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: buffer, %output: buffer) {
+  %tag = index.constant 12 : index
+  template.apply<@llm.embedding.gather_packet_row>(%hidden0, %vocabulary0, %tag, %control_origin, %epoch, %count, %ids, %weight, %output) : (index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.embedding.ordinary_q5_1_kernel(%rows0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%hidden0: index, %vocabulary0: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: buffer, %output: buffer) {
+  %tag = index.constant 7 : index
+  template.apply<@llm.embedding.gather_packet_row>(%hidden0, %vocabulary0, %tag, %control_origin, %epoch, %count, %ids, %weight, %output) : (index, index, index, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -65,5 +94,20 @@ template.def<@llm.embedding.ordinary_f32> @llm_embedding_ordinary_f32(%rows: ind
   }
   template.apply<@llm.embedding.table_contract>(%rows, %hidden, %vocabulary, %tag, %weight_bytes) : (index, index, index, index, index)
   kernel.launch @llm.embedding.ordinary_f32_kernel[%rows](%hidden, %vocabulary, %tag, %control_origin, %epoch, %count, %ids, %weight, %output) : [index](index, index, index, offset, buffer, buffer, buffer, view<[%weight_bytes]xi8>, view<[%rows]x[%hidden]xf32>)
+  template.return
+}
+
+// Static-codec gathers keep unrelated codec control flow out of the target kernel.
+template.decl @llm.embedding.ordinary_static_f32(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)
+
+template.def<@llm.embedding.ordinary_static_f32> @llm_embedding_ordinary_static_q4k(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>) where [eq(%tag, 12), range(%rows, 1, 512), range(%vocabulary, 1, 262144)] {
+  template.apply<@llm.embedding.table_contract>(%rows, %hidden, %vocabulary, %tag, %weight_bytes) : (index, index, index, index, index)
+  kernel.launch @llm.embedding.ordinary_q4k_kernel[%rows](%hidden, %vocabulary, %control_origin, %epoch, %count, %ids, %weight, %output) : [index](index, index, offset, buffer, buffer, buffer, view<[%weight_bytes]xi8>, view<[%rows]x[%hidden]xf32>)
+  template.return
+}
+
+template.def<@llm.embedding.ordinary_static_f32> @llm_embedding_ordinary_static_q5_1(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %control_origin: offset, %epoch: buffer, %count: buffer, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>) where [eq(%tag, 7), range(%rows, 1, 512), range(%vocabulary, 1, 262144)] {
+  template.apply<@llm.embedding.table_contract>(%rows, %hidden, %vocabulary, %tag, %weight_bytes) : (index, index, index, index, index)
+  kernel.launch @llm.embedding.ordinary_q5_1_kernel[%rows](%hidden, %vocabulary, %control_origin, %epoch, %count, %ids, %weight, %output) : [index](index, index, offset, buffer, buffer, buffer, view<[%weight_bytes]xi8>, view<[%rows]x[%hidden]xf32>)
   template.return
 }

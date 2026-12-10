@@ -122,6 +122,13 @@ constexpr ArchitectureSpec PaddedDecoder() {
   s.output.arithmetic = ArithmeticMode::kCanonicalQ8;
   return s;
 }
+constexpr ArchitectureSpec Gemma3nDecoder() {
+  auto s = PaddedDecoder();
+  s.family = "gemma3n";
+  s.backbone = "gemma3n";
+  s.ffn = FeedForward::kDense;
+  return s;
+}
 constexpr ArchitectureSpec GatedDeltaDecoder(const char *family, bool routed) {
   ArchitectureSpec s{family,
                      family,
@@ -179,6 +186,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        {LayerRope::kGlobal, 4},
        true},
       PaddedDecoder(),
+      Gemma3nDecoder(),
       {"gpt-oss",
        "gpt-oss",
        kBiasedAttention,

@@ -1,0 +1,56 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+func.decl pure @llm.projection.matrix_output_rows(%rows: index) -> (index)
+
+template.decl @llm.projection.matrix(%rows: index, %K: index, %N: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+kernel.decl @llm.altup.match_projection(%rows: index) launch(%rows_arg: index, %width: index, %stream: index, %count: buffer, %base: buffer, %projected: buffer, %streams: buffer)
+
+kernel.decl @llm.altup.copy_stream(%rows: index) launch(%rows_arg: index, %width: index, %stream: index, %streams: buffer, %output: buffer)
+
+kernel.decl @llm.altup.average(%rows: index) launch(%rows_arg: index, %width: index, %streams: buffer, %output: buffer)
+
+template.decl @llm.altup.project_streams(%rows: index, %width: index, %merge: i1, %weight_bytes: index, %count: buffer, %input: buffer, %weights: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.def<@llm.altup.project_streams> @llm_altup_project_streams(%rows: index, %width: index, %merge: i1, %weight_bytes: index, %count: buffer, %input: buffer, %weights: view<[%weight_bytes]xi8>, %output: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %word = index.constant 4 : offset
+  %f16 = index.constant 1 : index
+  %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %values = index.mul %physical, %width : index
+  %temporary_bytes = index.scale %values, %word : index, offset -> offset
+  %logical_values = index.mul %rows, %width : index
+  %stream_values = index.mul %logical_values, %four : index
+  %stream_bytes = index.scale %stream_values, %word : index, offset -> offset
+  %projected = buffer.alloca<global> align(256) %temporary_bytes : buffer
+  %source_row = buffer.alloca<global> align(256) %temporary_bytes : buffer
+  %matched = scf.if %merge -> (buffer) {
+    %stream_storage = buffer.alloca<global> align(256) %stream_bytes : buffer
+    scf.yield %stream_storage : buffer
+  } else {
+    scf.yield %output : buffer
+  }
+  kernel.launch @llm.altup.match_projection[%rows](%rows, %width, %zero, %count, %input, %input, %matched) : [index](index, index, index, buffer, buffer, buffer, buffer)
+  %matrix_values = index.mul %width, %width : index
+  %matrix_bytes = index.mul %matrix_values, %two : index
+  scf.for %stream = [%one to %four step %one] unroll {
+    %slot = index.sub %stream, %one : index
+    %origin = index.mul %slot, %matrix_bytes : index
+    %weight = view.subview %weights[%origin] : view<[%weight_bytes]xi8> -> view<[%matrix_bytes]xi8>
+    %x = scf.if %merge -> (buffer) {
+      kernel.launch @llm.altup.copy_stream[%rows](%rows, %width, %stream, %input, %source_row) : [index](index, index, index, buffer, buffer)
+      scf.yield %source_row : buffer
+    } else {
+      scf.yield %input : buffer
+    }
+    template.apply<@llm.projection.matrix>(%rows, %width, %width, %f16, %matrix_bytes, %count, %x, %weight, %projected) : (index, index, index, index, index, buffer, buffer, view<[%matrix_bytes]xi8>, buffer)
+    kernel.launch @llm.altup.match_projection[%rows](%rows, %width, %stream, %count, %input, %projected, %matched) : [index](index, index, index, buffer, buffer, buffer, buffer)
+  }
+  scf.if %merge {
+    kernel.launch @llm.altup.average[%rows](%rows, %width, %matched, %output) : [index](index, index, buffer, buffer)
+  }
+  template.return
+}

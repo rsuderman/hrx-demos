@@ -281,6 +281,12 @@ bool FormatArchitecture(const model::GgufCatalog &c,
   Row(out, "Vocabulary", std::to_string(m.vocabulary_size) + " tokens");
   Row(out, "Training context", std::to_string(m.training_context) + " tokens");
   Row(out, "RMS epsilon", HumanNumber(m.rms_epsilon));
+  if (m.gemma3n) {
+    Row(out, "AltUp streams", std::to_string(m.gemma3n->streams));
+    Row(out, "Active AltUp stream", std::to_string(m.gemma3n->active_stream));
+    Row(out, "Laurel rank", std::to_string(m.gemma3n->laurel_rank));
+    Row(out, "Shared KV layers", std::to_string(m.shared_kv_layers));
+  }
   const auto output =
       std::find_if(m.globals.begin(), m.globals.end(), [](const auto &binding) {
         return binding.role == "output";
@@ -425,6 +431,9 @@ bool FormatArchitecture(const model::GgufCatalog &c,
           ordinal ? std::to_string(*ordinal) + " (logical)" : "not provided");
       Row(out, "Feed-forward width", std::to_string(d.feed_forward_width));
       if (d.kind == LayerKind::kAttention) {
+        if (m.gemma3n && d.index < m.gemma3n->kv_producer.size())
+          Row(out, "KV producer",
+              std::to_string(m.gemma3n->kv_producer[d.index]));
         Row(out, "Attention heads",
             std::to_string(d.query_heads) + " query / " +
                 std::to_string(d.kv_heads) + " KV");

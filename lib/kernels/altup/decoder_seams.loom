@@ -1,0 +1,121 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+kernel.def @llm.activation.gaussian_threshold(%C: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%C, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %count: buffer, %source: buffer, %output: buffer) {
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  %lane = kernel.workitem.id<x> : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : offset
+  %zero_f = scalar.constant 0.0 : f32
+  %out = buffer.view %output[%zero] : buffer -> view<[%rows]x[%width]xf32>
+  scf.if %active {
+    %in = buffer.view %source[%zero] : buffer -> view<[%rows]x[%width]xf32>
+    %sum = scf.for %col = [%lane to %width step %threads](%partial = %zero_f : f32) -> (f32) {
+      %v = view.load %in[%row, %col] : view<[%rows]x[%width]xf32> -> f32
+      %next = scalar.addf %partial, %v : f32
+      scf.yield %next : f32
+    }
+    %total = kernel.workgroup.reduce<addf> %sum : f32
+    %n_i = index.cast %width : index to i32
+    %n = scalar.uitofp %n_i : i32 to f32
+    %mean = scalar.divf %total, %n : f32
+    %squares = scf.for %col = [%lane to %width step %threads](%partial = %zero_f : f32) -> (f32) {
+      %v = view.load %in[%row, %col] : view<[%rows]x[%width]xf32> -> f32
+      %delta = scalar.subf %v, %mean : f32
+      %square = scalar.mulf %delta, %delta : f32
+      %next = scalar.addf %partial, %square : f32
+      scf.yield %next : f32
+    }
+    %square_sum = kernel.workgroup.reduce<addf> %squares : f32
+    %sample_count = index.sub %width, %one : index
+    %sample_i = index.cast %sample_count : index to i32
+    %sample_f = scalar.uitofp %sample_i : i32 to f32
+    %variance = scalar.divf %square_sum, %sample_f : f32
+    %deviation = scalar.sqrtf<afn> %variance : f32
+    %p95 = scalar.constant 1.6448533535003662 : f32
+    %radius = scalar.mulf %p95, %deviation : f32
+    %cutoff = scalar.addf %mean, %radius : f32
+    scf.for %col = [%lane to %width step %threads] {
+      %v = view.load %in[%row, %col] : view<[%rows]x[%width]xf32> -> f32
+      %delta = scalar.subf %v, %cutoff : f32
+      %value = scalar.maxnumf %delta, %zero_f : f32
+      view.store %value, %out[%row, %col] : f32, view<[%rows]x[%width]xf32>
+    }
+  } else {
+    scf.for %col = [%lane to %width step %threads] {
+      view.store %zero_f, %out[%row, %col] : f32, view<[%rows]x[%width]xf32>
+    }
+  }
+  kernel.return
+}
+
+kernel.def @llm.altup.attention_laurel(%C: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%C, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %count: buffer, %attention: buffer, %prediction: buffer, %laurel: buffer, %output: buffer) {
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  %lane = kernel.workitem.id<x> : index
+  %threads = index.constant 256 : index
+  %zero = index.constant 0 : offset
+  %a = buffer.view %attention[%zero] : buffer -> view<[%rows]x[%width]xf32>
+  %p = buffer.view %prediction[%zero] : buffer -> view<[%rows]x[%width]xf32>
+  %l = buffer.view %laurel[%zero] : buffer -> view<[%rows]x[%width]xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<[%rows]x[%width]xf32>
+  %scale = scalar.constant 0.70710678118654757 : f32
+  %zero_f = scalar.constant 0.0 : f32
+  scf.for %col = [%lane to %width step %threads] {
+    %value = scf.if %active -> (f32) {
+      %av = view.load %a[%row, %col] : view<[%rows]x[%width]xf32> -> f32
+      %pv = view.load %p[%row, %col] : view<[%rows]x[%width]xf32> -> f32
+      %lv = view.load %l[%row, %col] : view<[%rows]x[%width]xf32> -> f32
+      %sum = scalar.addf %av, %pv : f32
+      %total = scalar.addf %sum, %lv : f32
+      %scaled = scalar.mulf %total, %scale : f32
+      scf.yield %scaled : f32
+    } else {
+      scf.yield %zero_f : f32
+    }
+    view.store %value, %out[%row, %col] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}
+
+kernel.def @llm.altup.scale_active(%C: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%C, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %count: buffer, %source: buffer, %weights: buffer, %output: buffer) {
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  %lane = kernel.workitem.id<x> : index
+  %threads = index.constant 256 : index
+  %zero = index.constant 0 : offset
+  %input = buffer.view %source[%zero] : buffer -> view<[%rows]x[%width]xf32>
+  %scale = buffer.view %weights[%zero] : buffer -> view<[%width]xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<[%rows]x[%width]xf32>
+  %zero_f = scalar.constant 0.0 : f32
+  scf.for %col = [%lane to %width step %threads] {
+    %value = scf.if %active -> (f32) {
+      %x = view.load %input[%row, %col] : view<[%rows]x[%width]xf32> -> f32
+      %w = view.load %scale[%col] : view<[%width]xf32> -> f32
+      %y = scalar.mulf %x, %w : f32
+      scf.yield %y : f32
+    } else {
+      scf.yield %zero_f : f32
+    }
+    view.store %value, %out[%row, %col] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}

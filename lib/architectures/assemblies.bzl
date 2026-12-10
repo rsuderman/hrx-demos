@@ -60,6 +60,20 @@ ASSEMBLIES = [
         implementation_srcs = _ORDINARY_COMMON_TAIL,
     ),
     ordinary_assembly(
+        family = "gemma3n",
+        publisher_symbol = "loomify_publish_valid_chunk_epoch_id",
+        resource_stem = "Gemma3n",
+        unsupported = "Gemma 3n requires the four-stream text decoder and matching capacities",
+        architecture_srcs = [
+            "//lib/architectures/gemma3n:model.loom",
+            "//lib/programs/output:guarded_publication_sources",
+            "//lib/programs/output:configured_norm.loom",
+            "//lib/programs/gemma4:implementation_sources",
+            "//lib/programs/altup:laurel_sources",
+        ],
+        implementation_srcs = _ORDINARY_COMMON_TAIL,
+    ),
+    ordinary_assembly(
         family = "gpt-oss",
         resource_stem = "GptOss",
         unsupported = "GPT-OSS requires ordinary greedy stages and the supported biased MXFP4 expert profile",

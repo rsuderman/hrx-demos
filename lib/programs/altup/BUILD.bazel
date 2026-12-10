@@ -1,0 +1,16 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "laurel_sources",
+    srcs = [
+        "laurel.loom",
+        "streams.loom",
+        "decoder_layer.loom",
+        "//lib/kernels/altup:decoder_seams.loom",
+        "//lib/kernels/altup:streams.loom",
+        "//lib/kernels/epoch:active_rows.loom",
+        "//lib/programs/projection:matrix_sources",
+    ],
+)

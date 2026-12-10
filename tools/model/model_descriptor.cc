@@ -110,6 +110,108 @@ void ReadDecoderDimensions(const Loader &l, ModelDescriptor &m,
                       "feed_forward_length", allow_unequal_head_widths,
                       causality);
 }
+void ReadGemma3nDescriptor(const Loader &l, ModelDescriptor &m) {
+  ReadDecoderDimensions(l, m);
+  ReadRope(l, m, l.Real("rope.freq_base"));
+  const auto E = m.embedding_width, V = m.vocabulary_size;
+  const auto L = m.layers.size();
+  const auto H = m.key_head_width;
+  const auto window = l.Int("attention.sliding_window");
+  m.layer_input_width = l.Int("embedding_length_per_layer_input");
+  const auto P = m.layer_input_width;
+  m.shared_kv_layers = l.Int("attention.shared_kv_layers", 0, false);
+  m.final_logit_softcap = l.Real("final_logit_softcapping", 30);
+  const auto *pattern = l.Field("attention.sliding_window_pattern");
+  if (H != 256 || m.rope.width != H || m.rope.scaling_factor != 1 ||
+      m.rope.scaling_kind == "yarn" || window != 512 || P != 256 || L > 35 ||
+      m.shared_kv_layers != (L > 20 ? L - 20 : 0) ||
+      l.Int("altup.active_idx", 0, false) != 0 ||
+      l.Int("altup.num_inputs") != 4 ||
+      (pattern && (pattern->source_type != 9 || pattern->element_type != 7 ||
+                   pattern->elements_omitted || pattern->elements.size() != L)))
+    l.Fail("unsupported Gemma 3n text geometry");
+  const auto local_base = l.Real("rope.freq_base_swa", 10000);
+  const auto *left = FindTensor(l.catalog, "blk.0.laurel_l.weight");
+  if (!left || left->normalized_extents[1] != 64)
+    l.Fail("unsupported Gemma 3n Laurel rank");
+  constexpr uint64_t rank = 64;
+  Gemma3nDescriptor facts{4, 0, rank, {}};
+  const auto producers = L - m.shared_kv_layers;
+  facts.kv_producer.reserve(L);
+
+  l.BindNamed(m.globals, "token_embedding", "token_embd.weight", {E, V}, {12});
+  m.output_tied_to_embedding = !FindTensor(l.catalog, "output.weight");
+  l.BindNamed(m.globals, "output",
+              m.output_tied_to_embedding ? "token_embd.weight"
+                                         : "output.weight",
+              {E, V}, {12, 14});
+  l.BindNamed(m.globals, "output_norm", "output_norm.weight", {E}, {0});
+  l.BindNamed(m.globals, "altup_input", "altup_proj.weight", {E, E, 3}, {1});
+  l.BindNamed(m.globals, "altup_output", "altup_unembd_proj.weight", {E, E, 3},
+              {1});
+  l.BindNamed(m.globals, "layer_input_embedding", "per_layer_token_embd.weight",
+              {Product(P, L), V}, {7});
+  l.BindNamed(m.globals, "layer_input_projection",
+              "per_layer_model_proj.weight", {E, Product(P, L)}, {1});
+  l.BindNamed(m.globals, "layer_input_norm", "per_layer_proj_norm.weight", {P},
+              {0});
+
+  for (auto &layer : m.layers) {
+    const auto i = layer.index;
+    const auto local = i % 5 != 4;
+    if (pattern) {
+      const auto *flag = std::get_if<bool>(&pattern->elements[i]);
+      if (!flag || *flag != local)
+        l.Fail("unsupported Gemma 3n attention schedule");
+    }
+    layer.attention_ordinal = i;
+    layer.key_head_width = layer.value_head_width = layer.rope_width = H;
+    layer.attention_window = local ? window : 0;
+    layer.rope_base = local ? local_base : m.rope.base;
+    const auto owner = i < producers ? i : (local ? 18 : 19);
+    if (layer.kv_heads != m.layers[owner].kv_heads)
+      l.Fail("incompatible Gemma 3n shared KV head count");
+    facts.kv_producer.push_back(owner);
+    const auto Q = Product(layer.query_heads, H);
+    const auto K = Product(layer.kv_heads, H);
+    const auto F = layer.feed_forward_width;
+    const auto prefix = "blk." + std::to_string(i) + ".";
+    const auto bind = [&](const char *role, const char *suffix,
+                          std::initializer_list<uint64_t> shape,
+                          std::initializer_list<uint32_t> tags) {
+      l.BindNamed(layer.tensors, role, prefix + suffix, shape, tags);
+    };
+    bind("input_norm", "attn_norm.weight", {E}, {0});
+    bind("query", "attn_q.weight", {E, Q}, {12});
+    bind("query_norm", "attn_q_norm.weight", {H}, {0});
+    if (owner == i || FindTensor(l.catalog, prefix + "attn_k.weight") ||
+        FindTensor(l.catalog, prefix + "attn_v.weight") ||
+        FindTensor(l.catalog, prefix + "attn_k_norm.weight")) {
+      bind("key", "attn_k.weight", {E, K}, {12});
+      bind("value", "attn_v.weight", {E, K}, {12, 14});
+      bind("key_norm", "attn_k_norm.weight", {H}, {0});
+    }
+    bind("attention_output", "attn_output.weight", {Q, E}, {12});
+    bind("attention_post_norm", "post_attention_norm.weight", {E}, {0});
+    bind("ffn_norm", "ffn_norm.weight", {E}, {0});
+    bind("ffn_gate", "ffn_gate.weight", {E, F}, {12});
+    bind("ffn_up", "ffn_up.weight", {E, F}, {12});
+    bind("ffn_down", "ffn_down.weight", {F, E}, {12, 14});
+    bind("ffn_post_norm", "post_ffw_norm.weight", {E}, {0});
+    bind("altup_router", "altup_router.weight", {E, 4}, {1});
+    bind("altup_router_norm", "altup_router_norm.weight", {E}, {0});
+    bind("altup_predict", "altup_predict_coef.weight", {4, 16}, {0});
+    bind("altup_correct", "altup_correct_coef.weight", {4, 4}, {0});
+    bind("altup_correct_scale", "altup_correct_scale.weight", {E}, {0});
+    bind("laurel_left", "laurel_l.weight", {E, rank}, {1});
+    bind("laurel_right", "laurel_r.weight", {rank, E}, {1});
+    bind("laurel_norm", "laurel_post_norm.weight", {E}, {0});
+    bind("layer_input_gate", "inp_gate.weight", {E, P}, {12});
+    bind("layer_input_output", "proj.weight", {P, E}, {12});
+    bind("layer_input_post_norm", "post_norm.weight", {E}, {0});
+  }
+  m.gemma3n = std::move(facts);
+}
 void ReadVisionLanguageTextFacts(const Loader &l, ModelDescriptor &m,
                                  bool interleaved) {
   const auto *field = l.Field("rope.dimension_sections");
@@ -331,6 +433,31 @@ bool ExpectedTensorName(const ModelDescriptor &m, std::string_view role,
     else if (role == "attention_output")
       suffix = "attn_output.weight";
   }
+  if (!suffix && m.family == "gemma3n") {
+    static constexpr std::pair<std::string_view, const char *> globals[] = {
+        {"altup_input", "altup_proj.weight"},
+        {"altup_output", "altup_unembd_proj.weight"},
+    };
+    static constexpr std::pair<std::string_view, const char *> local[] = {
+        {"altup_router", "altup_router.weight"},
+        {"altup_router_norm", "altup_router_norm.weight"},
+        {"altup_predict", "altup_predict_coef.weight"},
+        {"altup_correct", "altup_correct_coef.weight"},
+        {"altup_correct_scale", "altup_correct_scale.weight"},
+        {"laurel_left", "laurel_l.weight"},
+        {"laurel_right", "laurel_r.weight"},
+        {"laurel_norm", "laurel_post_norm.weight"},
+    };
+    if (layer) {
+      for (const auto &[key, value] : local)
+        if (key == role)
+          suffix = value;
+    } else {
+      for (const auto &[key, value] : globals)
+        if (key == role)
+          suffix = value;
+    }
+  }
   if (!suffix)
     suffix = internal::DecoderTensorSuffix(role, layer.has_value(),
                                            spec->attention, spec);
@@ -354,7 +481,9 @@ bool LoadModelDescriptor(const GgufCatalog &catalog, ModelDescriptor *output,
     ModelDescriptor m;
     m.family = catalog.architecture;
     m.name = catalog.name;
-    if (const auto *spec = FindArchitectureSpec(m.family))
+    if (m.family == "gemma3n")
+      internal::ReadGemma3nDescriptor(l, m);
+    else if (const auto *spec = FindArchitectureSpec(m.family))
       internal::ReadArchitecture(l, m, *spec);
     else
       l.Fail("unsupported architecture: " + m.family);

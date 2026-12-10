@@ -177,8 +177,8 @@ SelectArchitectureProducts(std::string_view family,
   for (const char *product : platform.products) {
     const std::string_view path = product ? product : "";
     if (MatchesProduct(path, capabilities.attention_paged16) &&
-        family != "gemma3" && family != "gemma4" && family != "flint" &&
-        family != "spark2_5")
+        family != "gemma3" && family != "gemma3n" && family != "gemma4" &&
+        family != "flint" && family != "spark2_5")
       continue;
     if (MatchesProduct(path, capabilities.inkling2) &&
         family != "inkling2_loop")
