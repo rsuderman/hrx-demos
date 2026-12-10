@@ -120,10 +120,19 @@ void EmitDecoderModelFacts(Producer &p, const model::ModelDescriptor &m,
   p.Real("loomify.model.rope_log_step",
          float(-2 * std::log(m.rope.base) / m.rope.width));
   const bool adjacent = spec.rotary == model::DecoderRotary::kAdjacent;
+  uint64_t stationary_pairs = 0;
+  if (m.family == "qwen3vlmoe" && m.vision_language) {
+    // llama.cpp expands text positions to [p, p, p, 0]. Interleaved
+    // channels outside their section use the stationary fourth coordinate.
+    const auto &sections = m.vision_language->rope_sections;
+    for (uint64_t pair = 0; pair < 64; ++pair)
+      if (pair >= 3 * sections[pair % 3])
+        stationary_pairs |= uint64_t{1} << pair;
+  }
   if (!adjacent && !spec.mixer.required_frequencies && H == 128 &&
       m.rope.width == H && m.rope.scaling_kind != "yarn")
     p.text << EmitOrdinaryRotaryFrequencies(
-        H, float(-2 * std::log(m.rope.base) / m.rope.width));
+        H, float(-2 * std::log(m.rope.base) / m.rope.width), stationary_pairs);
   const bool yarn = m.rope.scaling_kind == "yarn";
   p.Index("loomify.model.rope_yarn", yarn);
   p.Real("loomify.model.rope_factor", yarn ? float(m.rope.scaling_factor) : 1);
@@ -554,7 +563,7 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
   const bool temperature = spec.rotary == model::DecoderRotary::kTemperature;
   const std::string_view backbone = spec.backbone;
   if (backbone == "qwen2" || backbone == "qwen3" || backbone == "mistral3" ||
-      backbone == "smollm3" || m.family == "qwen3moe") {
+      backbone == "smollm3" || backbone == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
     const uint64_t mode = temperature                ? 3
                           : spec.attention.head_norm ? 2
@@ -764,6 +773,14 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
     return false;
   if (spec.vision == model::TextVision::kNone && m.vision_language)
     return Fail(error, "unexpected text-only vision facts");
+  if (m.family == "qwen3vlmoe") {
+    std::vector<uint32_t> frequency_bits;
+    if (!OrdinaryRotaryFrequencyBits(
+            H, float(-2 * std::log(m.rope.base) / m.rope.width),
+            &frequency_bits))
+      return Fail(error,
+                  "Qwen3VL-MoE requires a static rotary frequency table");
+  }
   const auto QH = m.layers.front().query_heads;
   uint64_t KH = 0;
   for (const auto &layer : m.layers)

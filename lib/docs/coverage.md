@@ -1177,17 +1177,19 @@ chat template or text-policy workaround is used.
 
 ### Text-only QwenVL decoder profiles
 
-[Qwen2VL](../loomify/architectures/qwen2vl.cc) and
-[Qwen3VL](../loomify/architectures/qwen3vl.cc) retain their actual GGUF families,
-M-RoPE sections, interleaving and deepstack metadata. Each assembly declares its
-Qwen2 biased-QKV or Qwen3 weighted-head-RMS execution backbone. The generated
+[Qwen2VL](../loomify/architectures/qwen2vl.cc), [Qwen3VL](../loomify/architectures/qwen3vl.cc),
+and [Qwen3VL-MoE](../architectures/qwen3vlmoe/BUILD.bazel) retain their actual
+GGUF families, M-RoPE sections, interleaving and deepstack metadata. The
+assemblies use the Qwen2 biased-QKV, Qwen3 weighted-head-RMS, or Qwen3MoE
+routed execution backbone. The generated
 epochs call the shared model and decode commands and publish the variant's
 effective stop IDs. Common binders and numerical mappers retain independent
 query, hidden and output weight geometry.
 
-For ordinary text, every M-RoPE coordinate equals the monotonically increasing
-text position, the media delta is zero and no deepstack feature is supplied.
-The existing ordinary rotary implementation therefore applies. Independent
+Ordinary text supplies no media delta or deepstack features. Qwen3VL-MoE 30B-A3B
+uses the first three interleaved coordinates for text positions and a zero
+fourth coordinate. The generated frequency table leaves rotary pairs assigned
+to that fourth coordinate stationary. Independent
 [four-axis preparation fixtures](../kernels/decoder/testing/text_mrope_fixtures.py)
 exercise contiguous and interleaved sections, including the fourth-axis fallback,
 and distinguish unequal coordinates. Media content parts remain rejected;

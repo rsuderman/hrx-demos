@@ -111,6 +111,32 @@ TEST(PlatformMaterialization, qwen3moe) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(
       testing::qwen3moe::Catalog());
 }
+TEST(PlatformMaterialization, qwen3vlmoeText) {
+  auto catalog = testing::qwen3moe::Catalog(4, false, 6144);
+  catalog.architecture = "qwen3vlmoe";
+  for (auto &entry : catalog.metadata)
+    if (entry.key.rfind("qwen3moe.", 0) == 0)
+      entry.key.replace(0, 8, catalog.architecture);
+  catalog.metadata.push_back({"qwen3vlmoe.n_deepstack_layers", 4, uint64_t{3}});
+  model::MetadataRecord sections;
+  sections.key = "qwen3vlmoe.rope.dimension_sections";
+  sections.source_type = 9;
+  sections.element_type = 5;
+  sections.element_count = 4;
+  for (int64_t n : {24, 20, 20, 0})
+    sections.elements.push_back(n);
+  catalog.metadata.push_back(sections);
+  model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
+      << error;
+  ASSERT_TRUE(descriptor.vision_language);
+  EXPECT_TRUE(descriptor.vision_language->interleaved_rope);
+  EXPECT_EQ(descriptor.vision_language->deepstack_layers, 3u);
+  ASSERT_TRUE(descriptor.routed_experts);
+  EXPECT_EQ(descriptor.routed_experts->experts_per_token, 8u);
+  testing::CheckPlatformMaterialization(catalog);
+}
 TEST(PlatformMaterialization, qwen3moeGroupedPrefillPreservesSmallDecode) {
   {
     std::string ir;

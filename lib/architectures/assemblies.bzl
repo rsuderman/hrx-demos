@@ -113,6 +113,12 @@ ASSEMBLIES = [
         execution_backbone = "qwen3",
     ),
     ordinary_assembly(
+        family = "qwen3vlmoe",
+        resource_stem = "Qwen3VlMoe",
+        unsupported = "Qwen3VlMoe supports ordinary text only with the admitted routed expert profile",
+        execution_backbone = "qwen3moe",
+    ),
+    ordinary_assembly(
         family = "muse-glimmer",
         resource_stem = "MuseGlimmer",
         unsupported = "MuseGlimmer requires ordinary greedy stages and the supported dense profile",

@@ -84,6 +84,11 @@ TEST(RotaryFrequencyTable, EmitsStaticDataAndKeepsUnsupportedInputsUnchanged) {
   EXPECT_NE(source.find("global.rodata.def @llm.rotary.frequency_data"),
             std::string::npos);
   EXPECT_NE(source.find("qk_coefficients_table"), std::string::npos);
+  const auto masked = EmitOrdinaryRotaryFrequencies(
+      128, 0.0f, (uint64_t{1} << 61) | (uint64_t{1} << 62));
+  const auto table = masked.find("bytes(\"") + 7;
+  EXPECT_EQ(masked.substr(table + 60 * 8, 4 * 8),
+            "0000803f00000000000000000000803f");
 }
 TEST(ConfigurationFactsTest,
      RetainsIndependentMemberAssetsAndLocalTensorFacts) {

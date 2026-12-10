@@ -348,6 +348,22 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        SourcePublication::kEos},
       {"qwen3vl", "qwen3", kHeadNormalizedAttention, DecoderRotary::kPlain,
        TextVision::kInterleavedSections, 10000},
+      {"qwen3vlmoe",
+       "qwen3moe",
+       kHeadNormalizedAttention,
+       DecoderRotary::kPlain,
+       TextVision::kInterleavedSections,
+       5000000,
+       SourcePublication::kTextAndTurn,
+       262144,
+       FeedForward::kRouted,
+       {},
+       false,
+       {},
+       {},
+       {128, 32, 128, 0, 262144},
+       {},
+       {RoutingScore::kSoftmax, RoutingDispatch::kRmsRouted}},
   };
   for (const auto &entry : entries)
     if (family == entry.family)

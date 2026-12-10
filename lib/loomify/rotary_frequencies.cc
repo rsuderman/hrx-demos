@@ -74,10 +74,14 @@ bool OrdinaryRotaryFrequencyBits(uint64_t width, float log_step,
   *bits = std::move(values);
   return true;
 }
-std::string EmitOrdinaryRotaryFrequencies(uint64_t width, float log_step) {
+std::string EmitOrdinaryRotaryFrequencies(uint64_t width, float log_step,
+                                          uint64_t stationary_pairs) {
   std::vector<uint32_t> bits;
   if (width != 128 || !OrdinaryRotaryFrequencyBits(width, log_step, &bits))
     return {};
+  for (size_t pair = 0; pair < bits.size(); ++pair)
+    if ((stationary_pairs >> pair) & 1)
+      bits[pair] = 0;
   constexpr char hex[] = "0123456789abcdef";
   std::ostringstream out;
   out << "global.rodata.def @llm.rotary.frequency_data = align(16) bytes(\"";

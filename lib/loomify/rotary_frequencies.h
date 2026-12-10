@@ -9,6 +9,7 @@ namespace hrx::loomify_gguf {
 // Exact ordinary NeoX recipe. Unsupported inputs retain device computation.
 bool OrdinaryRotaryFrequencyBits(uint64_t width, float log_step,
                                  std::vector<uint32_t> *bits);
-std::string EmitOrdinaryRotaryFrequencies(uint64_t width, float log_step);
+std::string EmitOrdinaryRotaryFrequencies(uint64_t width, float log_step,
+                                          uint64_t stationary_pairs = 0);
 } // namespace hrx::loomify_gguf
 #endif
