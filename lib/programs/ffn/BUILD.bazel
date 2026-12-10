@@ -37,7 +37,8 @@ loom_library(
     srcs = ["interface.loom"],
 )
 
-loom_library(
+# Providers are supplied by the architecture and platform at final link.
+loom_merge(
     name = "ffn",
     srcs = ["ffn.loom"],
 )

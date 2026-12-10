@@ -1,3 +1,6 @@
+<!-- Copyright 2026 AMD ROCm™ Software
+     SPDX-License-Identifier: MIT -->
+
 # Benchmark and optimize authored workloads
 
 For a kernel, numerical sequence, or model performance change, choose an explicit
@@ -593,7 +596,7 @@ the new public bridge. A current-versus-donor gap alone does not attribute a
 regression to that bridge; retain the donor result separately.
 
 Paired gate/up and full FFN cases live in
-[`benchmarks/projection/paired_cases.json`](../../benchmarks/projection/paired_cases.json).
+[`paired_cases.json`](../programs/projection/testing/regions/paired_cases.json).
 They bind cached Qwen3 Q4_0 and Qwen3.5 Q5_K_XL first-layer geometry and formats to
 independent deterministic encodings; a retained Q4/Q4 full-FFN case controls the
 previously fused path. Generated subjects call production `gated_matrix` or

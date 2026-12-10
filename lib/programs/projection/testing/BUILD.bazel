@@ -282,6 +282,7 @@ loom_provider_checks(
         ":fixture_config",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:prepared_rows_sources",

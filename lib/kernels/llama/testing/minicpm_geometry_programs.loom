@@ -101,6 +101,16 @@ func.def public pure inline @loomify.config.layer_attention(%layer: index) -> (i
   func.return %tag, %tag, %tag, %tag, %wide, %narrow, %narrow, %wide : index, index, index, index, index, index, index, index
 }
 
+// Exact layer-0 bindings for the production post-add alternative.
+func.def public pure inline @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index) {
+  %width = index.constant 4608 : index
+  %q4 = index.constant 12 : index
+  %q6 = index.constant 14 : index
+  %q4_bytes = index.constant 3981312 : index
+  %q6_bytes = index.constant 5806080 : index
+  func.return %width, %q4, %q4, %q6, %q4_bytes, %q4_bytes, %q6_bytes : index, index, index, index, index, index, index
+}
+
 command.decl @loomify.llama.attention(%layer: index, %phase: index, %rows: index, %origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer)
 
 // The fixture initializes borrowed parameters in-place, then calls the ACTUAL

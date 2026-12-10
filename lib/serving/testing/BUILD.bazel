@@ -35,12 +35,11 @@ iree_cc_library(
     ],
 )
 
-cc_test(
-    name = "assembly_contract_test",
+[cc_test(
+    name = name,
     srcs = ["assembly_contract_test.cc"],
     copts = ["-std=c++17"],
     data = [
-        "//loom-pipeline:qwen_control_contract_inputs",
         "//lib/architectures/gemma3:execution",
         "//lib/architectures/gemma3:prepare_library",
         "//lib/architectures/llama:execution",
@@ -68,8 +67,10 @@ cc_test(
         "//lib/serving:greedy",
         "//lib/text/testing/fixtures:chat_templates",
     ],
+    defines = ["LOOMIFY_GEMMA_REAL_ASSETS"] if real else [],
     linkstatic = True,
     shard_count = 4,
+    tags = ["manual"] if real else [],
     deps = [
         "//lib/loomify:gguf_model_builder",
         "//lib/loomify:chat_policy",
@@ -80,11 +81,13 @@ cc_test(
         "//lib/jinja/native:template_runner",
         "//lib/text/testing:selected_policy",
         "@hrx_system//loom/binding/c:loomc",
-        "@hrx_system//loom/binding/c/target/vm",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],
-)
+) for name, real in [
+    ("assembly_contract_test", False),
+    ("assembly_contract_real_assets_test", True),
+]]
 
 # Executed with the pinned SDK native input.require and recording runner.
 exports_files(

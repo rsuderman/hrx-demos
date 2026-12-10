@@ -7,7 +7,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files(glob(["**/*.loom"]))
 
-loom_library(
+loom_merge(
     name = "norm_interface",
     srcs = ["norm/norm_interface.loom"],
 )

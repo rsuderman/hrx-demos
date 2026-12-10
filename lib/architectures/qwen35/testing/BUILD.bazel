@@ -176,6 +176,7 @@ loom_merge(
         "//lib/platforms/amdgpu/gfx11:attention_h256_schedule",
         "//lib/platforms/amdgpu/gfx11:attention_decode_wide.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_rows.loom",
     ],
     output_format = "text",
 )
@@ -202,6 +203,7 @@ loom_merge(
         "//lib/platforms/amdgpu/gfx11:attention_h256_schedule",
         "//lib/platforms/amdgpu/gfx11:attention_decode_wide.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_rows.loom",
     ],
     output_format = "bc",
 )
@@ -238,6 +240,7 @@ genrule(
         "//lib/platforms/amdgpu/gfx11:attention_h256_schedule",
         "//lib/platforms/amdgpu/gfx11:attention_decode_wide.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_rows.loom",
     ],
     output_format = format,
 ) for format in [

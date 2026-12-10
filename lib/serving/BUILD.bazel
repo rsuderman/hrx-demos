@@ -15,6 +15,7 @@ exports_files([
     "greedy_defaults.loom",
     "request_check.loom",
     "control_interface.loom",
+    "fixed_epoch_abi.loom",
     "ordinary_control.loom",
     "ordinary_plan.loom",
     "ordinary_prepare.loom",

@@ -75,7 +75,7 @@ def configuration(prep):
         ("loomify.model.qk_nope_head_dim", 64, "index"),
         ("loomify.model.qk_rope_head_dim", 32, "index"),
         ("loomify.model.value_head_size", 64, "index"),
-        ("minicpm3.model.residual_scale", F(F(1.4) / F(math.sqrt(62))), "f32"),
+        ("llm.decoder.layer_residual_scale", F(F(1.4) / F(math.sqrt(62))), "f32"),
         ("loomify.attention.cache_capacity", CAP, "index"),
         ("loomify.attention.pool_capacity", CAP, "index"),
         ("loomify.attention.cache_base", BASE, "offset"),

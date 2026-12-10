@@ -44,12 +44,12 @@ std::vector<Case> Cases() {
     for (int u : {8, 12, 13})
       for (int d : {7, 8})
         result.push_back({1, g, u, d});
-  for (int c : {17, 512}) {
+  for (int c : {17, 512, 513, 2048}) {
     Case x;
     x.capacity = c;
     result.push_back(x);
   }
-  for (int c : {0, 513}) {
+  for (int c : {0, 2049}) {
     Case x;
     x.capacity = c;
     x.accepted = false;

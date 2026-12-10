@@ -80,11 +80,15 @@ filegroup(
     srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
     ],
-    visibility = ["//benchmarks/projection:__pkg__"],
+    visibility = [
+        "//benchmarks/projection:__pkg__",
+        "//lib/programs/projection/testing/regions:__pkg__",
+    ],
 )
 
 [loom_merge(
@@ -222,6 +226,7 @@ filegroup(
     srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/programs/ffn:gate_up_sources",
         "//lib/programs/ffn:matrix_gate_up_sources",
         "//lib/programs/projection:matrix_sources",
@@ -301,6 +306,7 @@ genrule(
     srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
@@ -344,6 +350,7 @@ genrule(
         ":shared_preparation_fixtures",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/programs/ffn:gate_up_sources",
         "//lib/programs/ffn:matrix_gate_up_sources",
         "//lib/programs/projection:matrix_sources",
@@ -385,6 +392,7 @@ genrule(
         ":canonical_fixtures",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
@@ -479,6 +487,7 @@ genrule(
         ":wide_q6_config",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
@@ -625,6 +634,7 @@ genrule(
         ":canonical_tail_fixtures",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
@@ -709,6 +719,7 @@ loom_provider_checks(
     provider_srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/programs/ffn:gate_up_sources",
         "//lib/programs/ffn:matrix_gate_up_sources",
         "//lib/programs/projection:matrix_sources",
@@ -771,6 +782,7 @@ loom_provider_checks(
     provider_srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/platforms/amdgpu/gfx11/projection:raw_f16_sources",
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:raw_f16_matrix_sources",
@@ -886,6 +898,7 @@ loom_provider_checks(
     provider_srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/programs/ffn:gate_up_sources",
         "//lib/programs/ffn:matrix_gate_up_sources",
         "//lib/programs/projection:matrix_sources",
@@ -1039,6 +1052,7 @@ loom_provider_checks(
     provider_name = "block32_down_provider",
     provider_srcs = [
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:prepared_rows_sources",
@@ -1061,18 +1075,18 @@ cc_test(
         ":paired_codec_tiles_bc_test_module",
         ":paired_local_tiles_text_test_module",
         ":paired_local_tiles_bc_test_module",
-        "//benchmarks/projection:paired_qwen3_q4_k_control_full_ffn_candidate_text",
-        "//benchmarks/projection:paired_qwen3_q4_k_control_full_ffn_candidate_bc",
-        "//benchmarks/projection:paired_qwen35_08b_q5_k_xl_full_ffn_candidate_text",
-        "//benchmarks/projection:paired_qwen35_08b_q5_k_xl_full_ffn_candidate_bc",
-        "//benchmarks/projection:local_tiles_llama_q6_down_r128_text",
-        "//benchmarks/projection:local_tiles_llama_q6_down_r128_bc",
-        "//benchmarks/projection:local_tiles_llama_q6_down_r256_text",
-        "//benchmarks/projection:local_tiles_llama_q6_down_r256_bc",
-        "//benchmarks/projection:local_tiles_qwen3_gate_up_r128_text",
-        "//benchmarks/projection:local_tiles_qwen3_gate_up_r128_bc",
-        "//benchmarks/projection:local_tiles_qwen3_gate_up_r256_text",
-        "//benchmarks/projection:local_tiles_qwen3_gate_up_r256_bc",
+        "//lib/programs/projection/testing/regions:paired_qwen3_q4_k_control_full_ffn_candidate_text",
+        "//lib/programs/projection/testing/regions:paired_qwen3_q4_k_control_full_ffn_candidate_bc",
+        "//lib/programs/projection/testing/regions:paired_qwen35_08b_q5_k_xl_full_ffn_candidate_text",
+        "//lib/programs/projection/testing/regions:paired_qwen35_08b_q5_k_xl_full_ffn_candidate_bc",
+        "//lib/programs/projection/testing/regions:local_tiles_llama_q6_down_r128_text",
+        "//lib/programs/projection/testing/regions:local_tiles_llama_q6_down_r128_bc",
+        "//lib/programs/projection/testing/regions:local_tiles_llama_q6_down_r256_text",
+        "//lib/programs/projection/testing/regions:local_tiles_llama_q6_down_r256_bc",
+        "//lib/programs/projection/testing/regions:local_tiles_qwen3_gate_up_r128_text",
+        "//lib/programs/projection/testing/regions:local_tiles_qwen3_gate_up_r128_bc",
+        "//lib/programs/projection/testing/regions:local_tiles_qwen3_gate_up_r256_text",
+        "//lib/programs/projection/testing/regions:local_tiles_qwen3_gate_up_r256_bc",
     ],
     linkstatic = True,
     deps = [
@@ -1102,6 +1116,7 @@ loom_provider_checks(
     provider_srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/programs/projection:packed_sources",
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/projection:prepared_rows_sources",
@@ -1133,6 +1148,7 @@ genrule(
         "//lib/kernels/projection:raw_f16_staging.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
     ],
     output_format = form,
 ) for form in [
@@ -1194,7 +1210,10 @@ filegroup(
         "iq4_xs_fixtures.py",
         "//lib/programs/projection/testing:fixture_config.py",
     ],
-    visibility = ["//benchmarks/projection:__pkg__"],
+    visibility = [
+        "//benchmarks/projection:__pkg__",
+        "//lib/programs/projection/testing/regions:__pkg__",
+    ],
 )
 
 genrule(
@@ -1219,6 +1238,7 @@ genrule(
         "//lib/kernels/projection:raw_f16_staging.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
     ],
     output_format = form,
 ) for form in [
@@ -1261,6 +1281,7 @@ genrule(
         "//lib/kernels/projection:raw_f16_staging.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
     ],
     output_format = form,
 ) for form in [
@@ -1303,6 +1324,7 @@ genrule(
         "//lib/kernels/projection:raw_f16_staging.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
     ],
     output_format = form,
 ) for form in [
@@ -1329,7 +1351,10 @@ filegroup(
         "canonical_fixtures.py",
         "preparation_subjects_fixtures.py",
     ],
-    visibility = ["//benchmarks/projection:__pkg__"],
+    visibility = [
+        "//benchmarks/projection:__pkg__",
+        "//lib/programs/projection/testing/regions:__pkg__",
+    ],
 )
 
 # Sub-K256 rows use exact codec-owned wire strides. K-block codecs remain
@@ -1385,7 +1410,10 @@ filegroup(
 
 exports_files(
     ["codec_tile_fixtures.py"],
-    visibility = ["//benchmarks/projection:__pkg__"],
+    visibility = [
+        "//benchmarks/projection:__pkg__",
+        "//lib/programs/projection/testing/regions:__pkg__",
+    ],
 )
 
 genrule(
@@ -1458,6 +1486,7 @@ _PUBLIC_PAIR_CASES = [
         "//lib/programs/ffn:gate_up_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
     ],
     output_format = form,
 ) for form in [

@@ -71,6 +71,7 @@ loom_merge(
 _LLAMA_FIXTURE = [
     "//lib/platforms/amdgpu/gfx11:targets.loom",
     "//lib/platforms/amdgpu/gfx11/projection:sources",
+    "//lib/kernels/experts:bf16_rows.loom",
     "llama_roots.loom",
     "real_llama_roots.loom",
     "reset_bytes.loom",
@@ -81,6 +82,7 @@ _QWEN_FIXTURE = [
     "//lib/platforms/amdgpu/gfx11:targets.loom",
     "qwen_roots.loom",
     "//lib/platforms/amdgpu/gfx11/projection:sources",
+    "//lib/kernels/experts:bf16_rows.loom",
     "real_qwen_roots.loom",
     "//lib/programs/qwen35:ffn_adapter.loom",
     "//lib/programs/ffn:interface.loom",
@@ -122,6 +124,7 @@ _FFN27_SOURCES = [
     "//lib/programs/projection:matrix_sources",
     "//lib/programs/ffn:matrix_gate_up_sources",
     "//lib/platforms/amdgpu/gfx11/projection:sources",
+    "//lib/kernels/experts:bf16_rows.loom",
     "ffn27_programs.loom",
     "//lib/programs/qwen35:ffn.loom",
     "//lib/kernels/qwen:configured_provider_sources",
@@ -169,7 +172,11 @@ _CAPABILITY_COMMON = [
 _CAPABILITY_COMPATIBLE = [
     "//lib/programs/projection:matrix_sources",
     "//lib/platforms/amdgpu/gfx11/projection:sources",
+    "//lib/kernels/experts:bf16_rows.loom",
     "//lib/kernels/llama:norm/norm.loom",
+    "//lib/kernels/llama:attention/attention_prepare.loom",
+    "//lib/kernels/llama:attention/rotary.loom",
+    "//lib/kernels/llama:attention/attention_native.loom",
     "//lib/programs/llama:ffn_adapter.loom",
     "//lib/programs/ffn:matrix_gate_up_sources",
     "//lib/programs/ffn:matrix_swiglu_sources",
@@ -314,11 +321,11 @@ genrule(
         "independent_fixtures.py",
         "//lib/programs/projection/testing:fixture_config.py",
         "//lib/kernels/qwen/testing/common:fixture_helpers.py",
-    ] + (["//benchmarks/projection:cases.json"] if mode in [
+    ] + (["//lib/programs/projection/testing/regions:cases.json"] if mode in [
         "projection_pilot",
     ] else []),
     outs = ["independent_" + mode + "_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location independent_fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) " + mode + " $@" + (" $(location //benchmarks/projection:cases.json)" if mode in [
+    cmd = "$(LOOMIFY_PYTHON) $(location independent_fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) " + mode + " $@" + (" $(location //lib/programs/projection/testing/regions:cases.json)" if mode in [
         "projection_pilot",
     ] else ""),
 ) for mode in [
@@ -345,6 +352,7 @@ genrule(
         "//lib/programs/ffn:matrix_gate_up_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_rows.loom",
     ] if mode in [
         "gated_tiny",
         "gated_matrix",
@@ -359,6 +367,7 @@ genrule(
         "//lib/programs/projection:matrix_sources",
         "//lib/programs/ffn:matrix_gate_up_sources",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_rows.loom",
     ])),
     declarations = "//lib/serving:model_config.loom",
     output_format = format,

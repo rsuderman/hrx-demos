@@ -112,33 +112,3 @@ cc_test(
     "text",
     "bc",
 ]]
-
-[loom_merge(
-    name = "qwen_projection_" + format,
-    testonly = True,
-    srcs = ["//loom-pipeline:qwen_projection_contract_inputs"],
-    output_format = format,
-) for format in [
-    "text",
-    "bc",
-]]
-
-cc_test(
-    name = "shipped_topology_test",
-    size = "small",
-    srcs = ["shipped_topology_test.cc"],
-    copts = ["-std=c++17"],
-    data = [
-        ":qwen_projection_text",
-        ":qwen_projection_bc",
-    ],
-    linkstatic = True,
-    deps = [
-        "//lib/loomify:native_linking",
-        "@hrx_system//loom/binding/c:loomc",
-        "@hrx_system//loom/binding/c/target/configured",
-        "@hrx_system//loom/binding/c/target/amdgpu",
-        "@googletest//:gtest",
-        "@googletest//:gtest_main",
-    ],
-)

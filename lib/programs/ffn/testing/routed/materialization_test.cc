@@ -87,6 +87,10 @@ int64_t WeightBytes(int k, int n, int experts, int tag) {
     block_values = 32;
     block_bytes = 34;
     break;
+  case 2:
+    block_values = 32;
+    block_bytes = 18;
+    break;
   case 6:
     block_values = 32;
     block_bytes = 22;
@@ -260,9 +264,7 @@ std::vector<Case> BytecodeCases() {
   unknown_down.expected = false;
   cases.push_back(unknown_down);
   auto auxiliary_down =
-      RoutedCase("down_rejects_auxiliary_q4_0", 1, 2048, 512, 64, 8, 12, 12, 2);
-  auxiliary_down.expected = false;
-  auxiliary_down.down_bytes = WeightBytes(512, 2048, 64, 12);
+      RoutedCase("down_supports_classic_q4_0", 1, 2048, 512, 64, 8, 12, 12, 2);
   cases.push_back(auxiliary_down);
   auto gate_short = RoutedCase("gate_extent_short", 1, 2048, 512, 64, 8);
   --gate_short.gate_bytes;
@@ -308,7 +310,7 @@ std::vector<Case> BytecodeCases() {
   cases.push_back(indexed_n);
   auto indexed_experts =
       SingleCase("indexed_experts_unaligned", false, false, 12);
-  indexed_experts.experts = 96;
+  indexed_experts.experts = 97;
   indexed_experts.down_bytes =
       WeightBytes(indexed_experts.width, indexed_experts.columns,
                   indexed_experts.experts, indexed_experts.down_tag);

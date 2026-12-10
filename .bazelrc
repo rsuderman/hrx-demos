@@ -1,3 +1,5 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 common --enable_bzlmod
 common --enable_platform_specific_config
 common --check_direct_dependencies=error
@@ -8,6 +10,10 @@ build --incompatible_strict_action_env
 build --guard_against_concurrent_changes
 build --enable_runfiles
 build --incompatible_default_to_explicit_init_py
+
+# Fixture generators use the standard library. Local validation can override
+# this with an isolated interpreter through validation_env.py.
+build --define=LOOMIFY_PYTHON=python3
 
 # Bound hardware tests even for direct invocations outside --config=loomify.
 build --local_resources=gpu=4

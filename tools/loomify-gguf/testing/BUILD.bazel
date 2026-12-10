@@ -1,0 +1,21 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "synthetic_llama_test",
+    size = "medium",
+    srcs = ["synthetic_llama_test.py"],
+    args = [
+        "$(rootpath //tools/loomify-gguf)",
+        "$(rootpath //lib/loomify:reflect_parameters)",
+        "$(rootpath @hrx_system//loom/src/loom/tools/loom-link)",
+        "$(rootpath @hrx_system//loom/src/loom/tools/loom-compile)",
+    ],
+    data = [
+        "//tools/loomify-gguf",
+        "//lib/loomify:reflect_parameters",
+        "@hrx_system//loom/src/loom/tools/loom-link",
+        "@hrx_system//loom/src/loom/tools/loom-compile",
+    ],
+)

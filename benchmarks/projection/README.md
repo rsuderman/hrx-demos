@@ -1,6 +1,9 @@
+<!-- Copyright 2026 AMD ROCm™ Software
+     SPDX-License-Identifier: MIT -->
+
 # Complete projection
 
-`cases.json` holds workload and checkpoint provenance. The initial case is a Q6_K
+[`cases.json`](../../lib/programs/projection/testing/regions/cases.json) holds workload and checkpoint provenance. The initial case is a Q6_K
 FFN down projection with 128 rows, input width 8192 and output width 3072. Both
 subjects start with the same post-SwiGLU F32 values and end with F32 projection
 results; SwiGLU and the subsequent residual add are outside both cuts.

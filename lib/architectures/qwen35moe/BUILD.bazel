@@ -43,7 +43,7 @@ loom_merge(
         "//lib/architectures/qwen35:control_submit.loom",
         "//lib/architectures/qwen35:shape_control_source",
         "//lib/serving:ordinary_plan.loom",
-        "//loom-pipeline:llm/common/fixed_epoch_abi.loom",
+        "//lib/serving:fixed_epoch_abi.loom",
     ],
 )
 

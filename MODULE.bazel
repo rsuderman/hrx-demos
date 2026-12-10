@@ -28,3 +28,4 @@ git_override(
 # HRX's test dependencies are not inherited by downstream modules. Keep this
 # development-only dependency aligned with the pinned HRX GoogleTest version.
 bazel_dep(name = "googletest", version = "1.18.0.bcr.1", dev_dependency = True)
+bazel_dep(name = "rules_shell", version = "0.6.1", dev_dependency = True)

@@ -47,7 +47,7 @@ loom_merge(
         "//lib/programs/tables:file_backed_rows.loom",
         "//lib/serving:ordinary_plan.loom",
         "//lib/serving:qwen_speculation_core",
-        "//loom-pipeline:llm/common/fixed_epoch_abi.loom",
+        "//lib/serving:fixed_epoch_abi.loom",
     ],
 )
 

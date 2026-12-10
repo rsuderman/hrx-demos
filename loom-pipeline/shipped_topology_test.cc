@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Compile actual shipped exports and invoke their emitted launch contract;
 // device execution and numerical expectations are qualified separately.
-#include "lib/loomify/linking.h"
+#include "lib/loom/native_linking.h"
 #include "loomc/loomc.h"
 #include "loomc/target/configured.h"
 #include "loomc/target/amdgpu.h"
@@ -64,18 +64,20 @@ TEST_P(ShippedTopology, VocabularyProjectionPreservesBoundedLaunchContract) {
   ASSERT_NE(std::getenv("TEST_WORKSPACE"), nullptr);
   const std::string input = std::string(std::getenv("TEST_SRCDIR")) + "/" +
                             std::getenv("TEST_WORKSPACE") +
-                            "/lib/loomify/testing/platform/qwen_projection_" +
+                            "/loom-pipeline/qwen_projection_" +
                             (GetParam() ? "bc.loombc" : "text.loom");
   const std::vector<const char *> names = {"qwen38_output_projection_q6k_m8",
                                            "qwen38_output_projection_q6k_m32"};
   loomc_module_t *raw_module = nullptr;
   std::string error;
-  ASSERT_TRUE(hrx::loomify_gguf::LinkConfiguredProducts(
-      context.get(), workspace.get(), "", {input}, names, false, &raw_module,
-      &error))
+  ASSERT_TRUE(hrx::loom::LinkConfiguredProducts(
+      context.get(), workspace.get(), "", {input}, names, &raw_module, &error))
       << error;
   Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                      loomc_module_release);
+  ASSERT_TRUE(hrx::loom::RequireRootDefinitions(context.get(), module.get(),
+                                                names, &error))
+      << error;
   loomc_target_profile_t *raw_profile = nullptr;
   ASSERT_TRUE(Ok(loomc_target_profile_select(
       environment.get(), loomc_make_cstring_view("amdgpu:gfx1151"), allocator,

@@ -405,6 +405,6 @@ def ordinary_products(entry, assemblies = []):
     loom_merge(name = "implementation", srcs = srcs, declarations = declarations)
     loom_merge(name = "implementation_text", srcs = srcs, declarations = declarations, testonly = True, output_format = "text")
     loom_merge(name = "prepare_library", srcs = [":ordinary_prepare_source", "//lib/serving:ordinary_prepare.loom"])
-    control_srcs = [":ordinary_control_source", "//loom-pipeline:llm/common/fixed_epoch_abi.loom", "//lib/serving:ordinary_control.loom", "//lib/serving:ordinary_plan.loom"]
+    control_srcs = [":ordinary_control_source", "//lib/serving:fixed_epoch_abi.loom", "//lib/serving:ordinary_control.loom", "//lib/serving:ordinary_plan.loom"]
     control_srcs.append("//lib/kernels/publication:two_stops.loom")
     loom_merge(name = "execution", srcs = control_srcs)

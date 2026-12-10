@@ -13,6 +13,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace hrx::loomify_gguf {
 namespace {
@@ -120,10 +121,20 @@ TEST(GptOssMaterialization, FullRootConsumesBiasedAttentionAndExperts) {
       for (const auto *kernel :
            {"llm.decoder.prepare_qk_bias_yarn_h64",
             "llm.decoder.add_bias_active", "llm.decoder.publish_kv_h64",
-            "llm.attention.attend_sink_h64",
-            "llm.routing.softmax_selected_topk",
-            "llm.experts.mxfp4_gate_up_small", "llm.experts.mxfp4_down_small",
-            "llm.routing.weighted_topk"})
+            "llm.attention.attend_sink_h64", "llm.routing.weighted_topk"})
+        EXPECT_NE(text.find(std::string("kernel.launch @") + kernel + "["),
+                  std::string::npos)
+            << kernel;
+      const std::vector<const char *> small_route =
+          rows == 8
+              ? std::vector<
+                    const char *>{"llm.routing.softmax_selected_top4_pairs",
+                                  "llm.experts.mxfp4_gate_up_cohort",
+                                  "llm.experts.mxfp4_down_cohort"}
+              : std::vector<const char *>{"llm.routing.softmax_selected_topk",
+                                          "llm.experts.mxfp4_gate_up_small",
+                                          "llm.experts.mxfp4_down_small"};
+      for (const auto *kernel : small_route)
         EXPECT_NE(text.find(std::string("kernel.launch @") + kernel + "["),
                   std::string::npos)
             << kernel;

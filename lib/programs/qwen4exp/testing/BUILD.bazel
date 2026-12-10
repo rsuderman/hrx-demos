@@ -3,6 +3,16 @@
 load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
 load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
 
+_PROJECTION_PROVIDERS = [
+    "//lib/platforms/amdgpu/gfx11/projection:sources",
+    "//lib/programs/projection:packed_sources",
+    "//lib/programs/projection:prepared_rows_sources",
+    "//lib/kernels/projection:scaled_f16.loom",
+    "//lib/kernels/projection:scaled_f16_policy.loom",
+    "//lib/kernels/epoch:active_rows.loom",
+    "//lib/kernels/experts:bf16_sources",
+]
+
 loom_provider_checks(
     name = "hyperconnection",
     checks = ["hyperconnection_checks.loom"],
@@ -11,9 +21,8 @@ loom_provider_checks(
     provider_srcs = [
         "config.loom",
         "//lib/programs/qwen4exp:hyperconnection_sources",
-        "//lib/platforms/amdgpu/gfx11/projection:sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-    ],
+    ] + _PROJECTION_PROVIDERS,
 )
 
 loom_provider_checks(
@@ -37,7 +46,7 @@ loom_provider_checks(
         "ple_chain_config.loom",
         "//lib/programs/qwen4exp:ple_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-    ],
+    ] + _PROJECTION_PROVIDERS,
 )
 
 loom_provider_checks(
@@ -61,7 +70,7 @@ loom_provider_checks(
         "sparse_config.loom",
         "//lib/programs/qwen4exp:sparse_attention_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-    ],
+    ] + _PROJECTION_PROVIDERS,
 )
 
 loom_provider_checks(
@@ -73,7 +82,7 @@ loom_provider_checks(
         "sparse_numeric_config.loom",
         "//lib/programs/qwen4exp:sparse_attention_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-    ],
+    ] + _PROJECTION_PROVIDERS,
 )
 
 loom_provider_checks(
@@ -118,7 +127,7 @@ loom_provider_checks(
         "sparse_numeric_config.loom",
         "//lib/programs/qwen4exp:sparse_attention_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-    ],
+    ] + _PROJECTION_PROVIDERS,
 )
 
 loom_provider_checks(
@@ -130,7 +139,7 @@ loom_provider_checks(
         "sparse_config.loom",
         "//lib/programs/qwen4exp:sparse_attention_sources",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
-    ],
+    ] + _PROJECTION_PROVIDERS,
 )
 
 loom_provider_checks(
@@ -141,6 +150,7 @@ loom_provider_checks(
     provider_srcs = [
         "//lib/architectures/qwen4exp:recurrent_packet.loom",
         "//lib/kernels/projection:iq4_nl.loom",
+        "//lib/kernels/projection:iq4_xs.loom",
         "//lib/kernels/projection:q8_values.loom",
         "//lib/kernels/qwen:ple_hash.loom",
         "//lib/kernels/qwen:ple_lookup.loom",

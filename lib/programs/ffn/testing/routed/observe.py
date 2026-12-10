@@ -17,11 +17,26 @@ def replace_once(source, before, after):
 
 
 router = Path(sys.argv[1]).read_text()
+router = router.split("// The singleton assigns", 1)[0]
 router = replace_once(router, "@llm.routing.softmax_topk(", "@routed.observe_route(")
+router = router.replace(
+    "@llm.routing.select_softmax_topk", "@routed.observe_select_softmax_topk"
+).replace("@llm_routing_select_softmax_topk", "@routed_observe_select_softmax_topk")
+signature_tail = "%lg: buffer, %ids: buffer, %wts: buffer)"
+assert router.count(signature_tail) == 2
+router = router.replace(
+    signature_tail,
+    "%lg: buffer, %ids: buffer, %wts: buffer, %logits_out: buffer, %probabilities_out: buffer)",
+)
 router = replace_once(
     router,
-    "%ids: buffer, %wts: buffer) {",
-    "%ids: buffer, %wts: buffer, %logits_out: buffer, %probabilities_out: buffer) {",
+    "%lg, %ids, %wts) : (index, index, index, index, buffer, buffer, buffer)",
+    "%lg, %ids, %wts, %logits_out, %probabilities_out) : (index, index, index, index, buffer, buffer, buffer, buffer, buffer)",
+)
+router = replace_once(
+    router,
+    "%count: buffer, %ids: buffer, %wts: buffer) {",
+    "%count: buffer, %ids: buffer, %wts: buffer, %logits_out: buffer, %probabilities_out: buffer) {",
 )
 router = replace_once(
     router,
@@ -55,7 +70,7 @@ router = replace_once(
 indexed = Path(sys.argv[2]).read_text()
 # Instrument the actual shared production body, not the codec-parameterized
 # kernel wrapper. Keep the body text verbatim except observer arguments/stores.
-marker = "func.def public inline @llm.experts.indexed_swiglu_body("
+marker = "func.def inline @llm_indexed_swiglu_body("
 start = indexed.index(marker)
 opening = indexed.index("{", start)
 depth = 1
@@ -63,14 +78,14 @@ end = opening + 1
 while depth:
     depth += (indexed[end] == "{") - (indexed[end] == "}")
     end += 1
-indexed = indexed[:start] + indexed[start:end] + "\n"
+indexed = indexed[:end] + "\n"
 indexed = replace_once(
-    indexed, "@llm.experts.indexed_swiglu_body(", "@routed.observe_gate_up_body("
+    indexed, "@llm_indexed_swiglu_body(", "@routed.observe_gate_up_body("
 )
 indexed = replace_once(
     indexed,
-    "%w2: buffer, %y: buffer, %rows_per: index) {",
-    "%w2: buffer, %y: buffer, %rows_per: index, %gate_out: buffer, %up_out: buffer) {",
+    "%w2: buffer, %y: buffer, %rows_per: index, %activation_limit: f32) {",
+    "%w2: buffer, %y: buffer, %rows_per: index, %activation_limit: f32, %gate_out: buffer, %up_out: buffer) {",
 )
 needle = "    func.call @llm.experts.store_row(%y, %tokens, %n, %a, %out_row, %value, %c0_i32) : (buffer, index, index, index, index, f32, i32)"
 indexed = replace_once(
@@ -124,7 +139,8 @@ for gate in blocks:
       %UR = func.call pure @llm.experts.row_bytes(%UT,%W) : (index,index) -> (offset)
       %UE = index.scale %N0, %UR : index, offset -> offset
       %rows_per = index.constant 2 : index
-      func.call @routed.observe_gate_up_body(%N0,%R0,%W,%X0,%T0,%GT,%UT,%GR,%GE,%UR,%UE,%count,%ids,%packed,%gate,%up,%hidden,%rows_per,%gate_out,%up_out) : (index,index,index,index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer,buffer,index,buffer,buffer)
+      %limit = scalar.constant 0.0 : f32
+      func.call @routed.observe_gate_up_body(%N0,%R0,%W,%X0,%T0,%GT,%UT,%GR,%GE,%UR,%UE,%count,%ids,%packed,%gate,%up,%hidden,%rows_per,%limit,%gate_out,%up_out) : (index,index,index,index,index,index,index,offset,offset,offset,offset,buffer,buffer,buffer,buffer,buffer ,buffer,index,f32,buffer,buffer)
       kernel.return
     }}
     """

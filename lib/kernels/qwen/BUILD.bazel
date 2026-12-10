@@ -40,6 +40,7 @@ _CONFIGURED_PROVIDER_SOURCES = [
     "//lib/kernels/elementwise:ffn_launches.loom",
     "//lib/kernels/normalization:rmsnorm_row.loom",
     "//lib/kernels/elementwise:residual_row.loom",
+    "//lib/kernels/elementwise:decoder_residual.loom",
     "common/spans.loom",
     "//lib/kernels/attention:kv_position.loom",
 ]

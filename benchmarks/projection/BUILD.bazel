@@ -5,8 +5,6 @@ load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_checks"
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["cases.json"])
-
 # External-data fixtures preserve full model shapes without embedding payloads
 # in source. The existing native tools own correctness and timing execution.
 exports_files([
@@ -131,10 +129,16 @@ loom_checks(
     "bc",
 ]]
 
-# Fixed model-shaped gate/up and complete FFN boundaries. Historical-expectation
-# fixtures are explicitly composed with a frozen pre-change production tree;
-# they do not preserve or copy a numerical implementation in this package.
-exports_files(["paired_cases.json"])
+# The CPU command-construction tests and benchmarks use the same fixtures.
+[alias(
+    name = fixture,
+    actual = "//lib/programs/projection/testing/regions:" + fixture,
+) for fixture in [
+    "cases.json",
+    "fixtures.py",
+    "multi_tile_fixtures.py",
+    "paired_cases.json",
+]]
 
 _PAIRED_BENCH_CASES = [
     (case, boundary)
@@ -148,55 +152,43 @@ _PAIRED_BENCH_CASES = [
     ]
 ] + [("qwen3_q4_k_control", "full_ffn")]
 
-[genrule(
-    name = "paired_" + case + "_" + boundary + "_" + arm + "_fixtures",
-    testonly = True,
-    srcs = [
-        "paired_cases.json",
-        "//lib/programs/ffn/testing:independent_fixtures.py",
-        "//lib/programs/projection/testing:fixture_config.py",
-        "//lib/kernels/qwen/testing/common:fixture_helpers.py",
-    ],
-    outs = ["paired_" + case + "_" + boundary + "_" + arm + "_checks.loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location //lib/programs/ffn/testing:independent_fixtures.py) $(location //lib/kernels/qwen/testing/common:fixture_helpers.py) paired_pilot $@ $(location paired_cases.json) " + case + " " + boundary + " " + arm,
+[alias(
+    name = "paired_" + case + "_" + boundary + "_" + arm + suffix,
+    actual = "//lib/programs/projection/testing/regions:paired_" + case + "_" + boundary + "_" + arm + suffix,
     tags = ["manual"] if arm == "baseline" else [],
 ) for case, boundary in _PAIRED_BENCH_CASES for arm in [
     "baseline",
     "candidate",
+] for suffix in [
+    "_fixtures",
+    "_text",
+    "_bc",
 ]]
 
-[loom_merge(
-    name = "paired_provider_" + form,
-    testonly = True,
-    srcs = [
-        "//lib/programs/projection/testing/matrix:matrix_provider_sources",
-        "//lib/programs/ffn:matrix_gate_up_sources",
-        "//lib/programs/ffn:matrix_swiglu_sources",
-        "//lib/programs/ffn:gate_up_sources",
-        "//lib/kernels/decoder:implementation_sources",
-    ],
-    inline_callables = True,
-    output_format = form,
-) for form in [
-    "text",
-    "bc",
-]]
-
-[loom_merge(
-    name = "paired_" + case + "_" + boundary + "_" + arm + "_" + form,
-    testonly = True,
-    srcs = [
-        ":paired_provider_" + form,
-        ":paired_" + case + "_" + boundary + "_" + arm + "_fixtures",
-    ],
-    output_format = form,
-    tags = ["manual"] if arm == "baseline" else [],
-) for case, boundary in _PAIRED_BENCH_CASES for arm in [
-    "baseline",
-    "candidate",
+[alias(
+    name = prefix + form,
+    actual = "//lib/programs/projection/testing/regions:" + prefix + form,
+) for prefix in [
+    "paired_provider_",
+    "local_tiles_provider_",
 ] for form in [
     "text",
     "bc",
+]]
+
+[alias(
+    name = "local_tiles_" + profile + "_r" + str(rows) + suffix,
+    actual = "//lib/programs/projection/testing/regions:local_tiles_" + profile + "_r" + str(rows) + suffix,
+) for profile in [
+    "llama_q6_down",
+    "qwen3_gate_up",
+] for rows in [
+    128,
+    256,
+] for suffix in [
+    "_fixtures",
+    "_text",
+    "_bc",
 ]]
 
 [loom_checks(
@@ -206,45 +198,6 @@ _PAIRED_BENCH_CASES = [
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "paired_provider",
 ) for case, boundary in _PAIRED_BENCH_CASES]
-
-# The paired public operation and existing down_rows share the same backend.
-[loom_merge(
-    name = "local_tiles_provider_" + form,
-    testonly = True,
-    srcs = [
-        "//lib/programs/projection/testing/matrix:matrix_provider_sources",
-        "//lib/programs/ffn:down_rows.loom",
-        "//lib/programs/ffn:gate_up_sources",
-        "//lib/programs/ffn:matrix_gate_up_sources",
-    ],
-    output_format = form,
-) for form in [
-    "text",
-    "bc",
-]]
-
-# The accepted local tile alternatives; these are not donor prefetch schedules.
-[genrule(
-    name = "local_tiles_" + profile + "_r" + str(rows) + "_fixtures",
-    testonly = True,
-    srcs = [
-        "multi_tile_fixtures.py",
-        "fixtures.py",
-        "cases.json",
-        "//lib/programs/projection/testing/matrix:canonical_fixtures.py",
-        "//lib/programs/projection/testing/matrix:codec_tile_fixtures.py",
-        "//lib/programs/projection/testing/matrix:codec_fixture_helpers",
-        "//lib/programs/projection/testing/matrix:benchmark_fixture_helpers",
-    ],
-    outs = ["local_tiles_" + profile + "_r" + str(rows) + ".loom"],
-    cmd = "$(LOOMIFY_PYTHON) $(location multi_tile_fixtures.py) $(location //lib/programs/projection/testing/matrix:canonical_fixtures.py) $(location //lib/programs/projection/testing/matrix:codec_tile_fixtures.py) $(location fixtures.py) " + profile + " " + str(rows) + " $@",
-) for profile in [
-    "llama_q6_down",
-    "qwen3_gate_up",
-] for rows in [
-    128,
-    256,
-]]
 
 [loom_checks(
     name = "local_tiles_" + profile + "_r" + str(rows),
@@ -257,26 +210,6 @@ _PAIRED_BENCH_CASES = [
 ] for rows in [
     128,
     256,
-]]
-
-# Publicly named modules also feed CPU command-construction/selection checks.
-[loom_merge(
-    name = "local_tiles_" + profile + "_r" + str(rows) + "_" + form,
-    testonly = True,
-    srcs = [
-        ":local_tiles_provider_" + form,
-        ":local_tiles_" + profile + "_r" + str(rows) + "_fixtures",
-    ],
-    output_format = form,
-) for profile in [
-    "llama_q6_down",
-    "qwen3_gate_up",
-] for rows in [
-    128,
-    256,
-] for form in [
-    "text",
-    "bc",
 ]]
 
 # Two authorized partial-active bucket edges; no capacity or count sweep.

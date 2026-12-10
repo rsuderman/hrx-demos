@@ -17,7 +17,7 @@ AMD_GPU_HARDWARE_PROFILE = loom_execution_profile(
     build_requirements = _AMD_GPU_HARDWARE_PROFILE.build_requirements,
     run_requirements = _AMD_GPU_HARDWARE_PROFILE.run_requirements,
     resource_group = None,
-    tags = _AMD_GPU_HARDWARE_PROFILE.tags + ["resources:gpu:1"],
+    tags = _AMD_GPU_HARDWARE_PROFILE.tags + ["gpu", "amdgpu", "resources:gpu:1"],
 )
 
 def loom_checks(name, provider_name, checks, execution_profiles, parity = False, **kwargs):

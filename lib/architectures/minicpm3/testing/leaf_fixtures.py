@@ -26,7 +26,7 @@ text = ["""// Copyright 2026 AMD ROCm™ Software
 kernel.decl @minicpm3.split_latent(%rows:index) launch(%count:buffer,%input:buffer,%latent:buffer,%positional:buffer)
 kernel.decl @minicpm3.pad_value(%rows:index) launch(%count:buffer,%input:buffer,%output:buffer)
 kernel.decl @minicpm3.compact_value(%rows:index) launch(%count:buffer,%input:buffer,%output:buffer)
-kernel.decl @minicpm3.scale(%rows:index) launch(%width:index,%count_capacity:index,%factor:f32,%count:buffer,%input:buffer,%output:buffer)
+kernel.decl @llm.decoder.scale_rows(%rows:index) launch(%width:index,%count_capacity:index,%factor:f32,%count:buffer,%input:buffer,%output:buffer)
 kernel.decl @minicpm3.prepare_query(%rows:index) launch(%capacity:index,%step:f32,%origin:offset,%epoch:buffer,%input:buffer,%positional:buffer,%factors:buffer,%output:buffer)
 kernel.decl @minicpm3.prepare_key(%rows:index) launch(%capacity:index,%step:f32,%origin:offset,%epoch:buffer,%input:buffer,%positional:buffer,%factors:buffer,%output:buffer)
 """]
@@ -241,7 +241,7 @@ for rows, active, alternate in [
             f""" %rows = index.constant {rows} : index
  %width = index.constant 256 : index
  %factor = scalar.constant {scale:.17e} : f32
- kernel.launch @minicpm3.scale[%rows](%width,%rows,%factor,%count,%input,%output) : [index](index,index,f32,buffer,buffer,buffer)
+ kernel.launch @llm.decoder.scale_rows[%rows](%width,%rows,%factor,%count,%input,%output) : [index](index,index,f32,buffer,buffer,buffer)
 """,
         )
 
@@ -333,7 +333,7 @@ case(
  %capacity = index.constant 3 : index
  %width = index.constant 256 : index
  %factor = scalar.constant 0.10000000149011612 : f32
- kernel.launch @minicpm3.scale[%rows](%width,%capacity,%factor,%count,%input,%output) : [index](index,index,f32,buffer,buffer,buffer)
+ kernel.launch @llm.decoder.scale_rows[%rows](%width,%capacity,%factor,%count,%input,%output) : [index](index,index,f32,buffer,buffer,buffer)
 """,
 )
 Path(sys.argv[1]).write_text("".join(text))

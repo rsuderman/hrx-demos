@@ -143,7 +143,7 @@ void CheckCommands(int family) {
     loomc_result_t *parsed = nullptr;
     const auto path = subject.module.find("REGION/") == 0
                           ? std::string(runfiles) + "/" + workspace_name +
-                                "/benchmarks/projection/" +
+                                "/lib/programs/projection/testing/regions/" +
                                 subject.module.substr(7)
                           : base + subject.module;
     ASSERT_TRUE(Ok(loomc_module_deserialize_from_path(

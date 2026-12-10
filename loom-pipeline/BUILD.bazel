@@ -1,5 +1,8 @@
 # Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
+load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
 # Native contract inputs retained from the former authored serving catalog.
 # Generated model packages are built by //tools/loomify-gguf.
 
@@ -8,7 +11,6 @@ exports_files(
         "llm/qwen/kernels/qwen38/layer_decode.loom",
         "llm/qwen/kernels/qwen38/layer_prefill.loom",
         "llm/llama/llama_3b/bindings.loom",
-        "llm/common/fixed_epoch_abi.loom",
     ],
     visibility = ["//visibility:public"],
 )
@@ -19,9 +21,8 @@ filegroup(
         "llm/qwen/qwen_08b/control.loom",
         "llm/qwen/qwen_08b/config.loom",
         "llm/common/generation_control.loom",
-        "llm/common/fixed_epoch_abi.loom",
+        "//lib/serving:fixed_epoch_abi.loom",
     ],
-    visibility = ["//lib/serving/testing:__pkg__"],
 )
 
 filegroup(
@@ -32,7 +33,7 @@ filegroup(
         "llm/qwen/qwen_08b/prepare.loom",
         "llm/qwen/qwen_08b/weights.loom",
         "llm/common/generation_control.loom",
-        "llm/common/fixed_epoch_abi.loom",
+        "//lib/serving:fixed_epoch_abi.loom",
         "llm/common/ffn.loom",
         "llm/common/output_head.loom",
         "llm/qwen/prefill.loom",
@@ -94,5 +95,48 @@ filegroup(
         "llm/qwen/programs/qwen38/ffn.loom",
         "llm/qwen/programs/qwen38/embedding.loom",
     ],
-    visibility = ["//lib/loomify/testing/platform:__pkg__"],
+)
+
+[loom_merge(
+    name = "qwen_projection_" + format,
+    testonly = True,
+    srcs = [":qwen_projection_contract_inputs"],
+    output_format = format,
+) for format in [
+    "text",
+    "bc",
+]]
+
+cc_test(
+    name = "shipped_topology_test",
+    size = "small",
+    srcs = ["shipped_topology_test.cc"],
+    copts = ["-std=c++17"],
+    data = [
+        ":qwen_projection_text",
+        ":qwen_projection_bc",
+    ],
+    linkstatic = True,
+    deps = [
+        "//lib/loom:native_linking",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/configured",
+        "@hrx_system//loom/binding/c/target/amdgpu",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "shipped_control_test",
+    srcs = ["shipped_control_test.cc"],
+    copts = ["-std=c++17"],
+    data = [":qwen_control_contract_inputs"],
+    linkstatic = True,
+    deps = [
+        "//lib/loom:native_linking",
+        "@googletest//:gtest_main",
+        "@hrx_system//loom/binding/c:loomc",
+        "@hrx_system//loom/binding/c/target/vm",
+    ],
 )

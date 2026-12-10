@@ -61,6 +61,7 @@ filegroup(
         "//lib/platforms/amdgpu/gfx11/projection:sources",
         "//lib/programs/ffn:rms_routed_sources",
         "//lib/programs/projection:packed_sources",
+        "//lib/kernels/projection:f32_rows.loom",
         "//lib/programs/projection:prepared_rows_sources",
         "//lib/programs/projection/testing:fixture_config.loom",
     ],
@@ -97,6 +98,12 @@ filegroup(
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/ffn:rms_routed_sources",
         "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
+        "//lib/kernels/projection:all_sources",
+        "//lib/kernels/elementwise:geglu_row.loom",
+        "//lib/kernels/epoch:active_rows.loom",
+        "//lib/kernels/experts:bf16_sources",
+        "//lib/kernels/projection:block32_launch.loom",
+        "//lib/kernels/quantization:q8_1_x4.loom",
     ],
     output_format = form,
 ) for form in [
@@ -215,6 +222,11 @@ loom_provider_checks(
     provider_srcs = [
         ":observed_stages",
         "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
+        "//lib/kernels/projection:all_sources",
+        "//lib/kernels/elementwise:geglu_row.loom",
+        "//lib/kernels/experts:bf16_sources",
+        "//lib/kernels/projection:block32_launch.loom",
+        "//lib/kernels/quantization:q8_1_x4.loom",
         "activation.loom",
         "formats.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
@@ -250,6 +262,12 @@ loom_provider_checks(
         "//lib/platforms/amdgpu/gfx11/experts:indexed_r8.loom",
         "//lib/programs/ffn:direct_routed_sources",
         "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
+        "//lib/kernels/projection:all_sources",
+        "//lib/kernels/elementwise:geglu_row.loom",
+        "//lib/kernels/epoch:active_rows.loom",
+        "//lib/kernels/experts:bf16_sources",
+        "//lib/kernels/projection:block32_launch.loom",
+        "//lib/kernels/quantization:q8_1_x4.loom",
     ],
 )
 
@@ -386,6 +404,7 @@ _G2A_CASES = [
     name = "sigmoid_provider_" + format,
     testonly = True,
     srcs = [
+        "//lib/kernels/projection:f32_rows.loom",
         "sigmoid.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/ffn:routed_selection_sources",
@@ -609,6 +628,7 @@ cc_test(
     name = "softmax_provider_" + form,
     testonly = True,
     srcs = [
+        "//lib/kernels/projection:f32_rows.loom",
         "softmax.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/ffn:routed_selection_sources",
@@ -1079,6 +1099,12 @@ _BENCHMARK_CHECKS = [
     srcs = [
         "//lib/programs/ffn:direct_routed_sources",
         "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
+        "//lib/kernels/projection:all_sources",
+        "//lib/kernels/elementwise:geglu_row.loom",
+        "//lib/kernels/epoch:active_rows.loom",
+        "//lib/kernels/experts:bf16_sources",
+        "//lib/kernels/projection:block32_launch.loom",
+        "//lib/kernels/quantization:q8_1_x4.loom",
     ],
     output_format = format,
 ) for format in [
@@ -1092,6 +1118,12 @@ _BENCHMARK_CHECKS = [
     srcs = [
         "//lib/programs/ffn:grouped_generic_program_sources",
         "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
+        "//lib/kernels/projection:all_sources",
+        "//lib/kernels/elementwise:geglu_row.loom",
+        "//lib/kernels/epoch:active_rows.loom",
+        "//lib/kernels/experts:bf16_sources",
+        "//lib/kernels/projection:block32_launch.loom",
+        "//lib/kernels/quantization:q8_1_x4.loom",
     ],
     output_format = form,
 ) for form in [

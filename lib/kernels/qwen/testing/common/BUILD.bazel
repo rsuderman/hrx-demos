@@ -18,6 +18,7 @@ _SOURCES = [
     "//lib/programs/projection:matrix_sources",
     "//lib/programs/ffn:matrix_gate_up_sources",
     "//lib/platforms/amdgpu/gfx11/projection:sources",
+    "//lib/kernels/experts:bf16_sources",
     "ffn_facts.loom",
     "common_programs.loom",
     "fixtures.loom",

@@ -167,7 +167,7 @@ loom_merge(
         "control_submit.loom",
         ":shape_control_source",
         "//lib/serving:ordinary_plan.loom",
-        "//loom-pipeline:llm/common/fixed_epoch_abi.loom",
+        "//lib/serving:fixed_epoch_abi.loom",
     ],
 )
 

@@ -110,6 +110,28 @@ exports_files([
     "run_layer_fixture.sh",
 ])
 
+# The Qwen layer fixtures already bind their active Q4_K, Q5_K, Q6_K
+# and Q8_0 codecs. Bind the other declared fallback codecs for strict linking.
+_LAYER_CODEC_CONFIGS = [
+    " --config=ggml.linear_" + codec + "_q8_1_x4." + key + "=" + value
+    for codec in [
+        "q5_0",
+        "q4_0",
+        "q4_1",
+        "iq4_xs",
+        "iq4_nl",
+        "iq3_s",
+        "q5_1",
+        "iq2_s",
+        "q3k",
+        "q1_0",
+    ]
+    for key, value in [
+        ("token_capacity", "512"),
+        ("output_capacity", "1"),
+    ]
+]
+
 [genrule(
     name = "layer_" + encoding,
     testonly = True,
@@ -118,11 +140,13 @@ exports_files([
         "//lib/kernels/qwen/testing/common:ffn_facts.loom",
         "attention_" + encoding + "_programs.loom",
         "//lib/architectures/qwen35:numerical_sources",
+        "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
         "//lib/platforms/amdgpu/gfx11/projection:sources",
+        "//lib/kernels/experts:bf16_sources",
         "//lib/platforms/amdgpu/gfx11:attention_h256_schedule",
     ],
     outs = ["layer_" + encoding + ".loombc"],
-    cmd = "$(execpath @hrx_system//loom/src/loom/tools/loom-link) $(SRCS) --mode=link --require-resolved-config --root=@attention_layer --to=bc --output=$@",
+    cmd = "$(execpath @hrx_system//loom/src/loom/tools/loom-link) $(SRCS) --mode=link --require-resolved-config --root=@attention_layer --to=bc --output=$@" + "".join(_LAYER_CODEC_CONFIGS),
     tools = ["@hrx_system//loom/src/loom/tools/loom-link"],
 ) for encoding in [
     "q5",

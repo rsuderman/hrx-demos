@@ -30,32 +30,31 @@ std::string Runfile(const std::string &path) {
 std::string Probe(int bad_role) {
   const std::vector<std::string> names = {"ik", "ikn", "iq", "iqn", "kw",
                                           "kn", "vw",  "qw", "qn",  "ow"};
-  const std::vector<std::string> types = {
-      "128x2560xbf16", "128xf32",       "512x2560xbf16", "128xf32",
-      "512x80x34xi8",  "256xf32",       "512x80x34xi8",  "12288x80x34xi8",
-      "256xf32",       "2560x192x34xi8"};
+  std::vector<std::string> types(names.size(), "buffer");
+  if (bad_role >= 0)
+    types[bad_role] = "view<1xi8>";
   std::ostringstream s;
   s << "command.decl @qwen4exp_sparse_attention(%layer:offset) launch(%epoch:buffer,%rows:buffer,%input:buffer";
   for (size_t i = 0; i < names.size(); ++i)
-    s << ",%" << names[i] << ":view<" << types[i] << ">";
+    s << ",%" << names[i] << ":" << types[i];
   s << ",%state:buffer,%output:buffer)\ncommand.def public @probe.root() launch(%epoch:buffer,%rows:buffer,%input:buffer";
   for (const auto &name : names)
     s << ",%" << name << ":buffer";
   s << ",%state:buffer,%output:buffer) {\n%o=index.constant 0:offset\n";
-  for (size_t i = 0; i < names.size(); ++i)
-    s << "%v" << i << "=buffer.view %" << names[i] << "[%o]:buffer -> view<"
-      << (int(i) == bad_role ? "1xi8" : types[i]) << ">\n";
+  if (bad_role >= 0)
+    s << "%wrong=buffer.view %" << names[bad_role]
+      << "[%o]:buffer -> view<1xi8>\n";
   s << "command.launch @qwen4exp_sparse_attention[%o](%epoch,%rows,%input";
-  for (size_t i = 0; i < names.size(); ++i)
-    s << ",%v" << i;
+  for (int i = 0; i < static_cast<int>(names.size()); ++i)
+    s << ",%" << (i == bad_role ? "wrong" : names[i]);
   s << ",%state,%output):[offset](buffer,buffer,buffer";
-  for (size_t i = 0; i < names.size(); ++i)
-    s << ",view<" << (int(i) == bad_role ? "1xi8" : types[i]) << ">";
+  for (const auto &type : types)
+    s << "," << type;
   s << ",buffer,buffer)\ncommand.return\n}\n";
   return s.str();
 }
 class SparseMaterialization : public ::testing::TestWithParam<bool> {};
-TEST_P(SparseMaterialization, TypedProjectionRoles) {
+TEST_P(SparseMaterialization, ProjectionBufferAbi) {
   loomc_target_environment_t *raw_environment = nullptr;
   auto status = loomc_target_environment_create_amdgpu(loomc_allocator_system(),
                                                        &raw_environment);

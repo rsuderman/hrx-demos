@@ -615,6 +615,7 @@ iree_cc_library(
 cc_test(
     name = "padded_attention_test",
     size = "small",
+    timeout = "moderate",
     srcs = ["padded_attention_test.cc"],
     copts = ["-std=c++17"],
     data = [

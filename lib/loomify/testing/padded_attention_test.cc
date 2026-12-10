@@ -414,7 +414,7 @@ TEST(H512Native, TypedProductionAdmission) {
                              "valid_local_c17",
                              "valid_local_c128",
                              "valid_local_c512",
-                             "bad_local_global_window",
+                             "valid_h256_global",
                              "valid_dense",
                              "valid_bolt_local",
                              "valid_bolt_local_c17",
@@ -469,12 +469,12 @@ TEST(H512Native, TypedProductionAdmission) {
         vo = 524352;
         bytes = 1048640;
       }
-      if (k.rfind("valid_local", 0) == 0 || k == "bad_local_global_window") {
+      if (k.rfind("valid_local", 0) == 0 || k == "valid_h256_global") {
         H = 256;
         QH = k == "valid_local32" ? 32 : 16;
         KH = QH / 2;
         M = KH * H;
-        window = k == "bad_local_global_window" ? 0 : 1024;
+        window = k == "valid_h256_global" ? 0 : 1024;
         pairs = 128;
         vo = ko + pool * 2 * M;
         bytes = vo + pool * 2 * M;

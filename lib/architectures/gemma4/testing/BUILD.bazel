@@ -23,6 +23,8 @@ loom_provider_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "adapters_provider",
     provider_srcs = [
+        "//lib/kernels/projection:block32_launch.loom",
+        "//lib/kernels/quantization:q8_1_x4.loom",
         "//lib/kernels/experts:gemma4_routed.loom",
         "//lib/kernels/experts:all_sources",
         "//lib/kernels/projection:block32_raw.loom",
