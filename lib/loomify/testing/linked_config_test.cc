@@ -3492,6 +3492,71 @@ TEST_P(LinkedConfigTest, DirectFlash2UsesTargetAndExistingGeometry) {
   }
 }
 
+TEST_P(LinkedConfigTest, Qwen2Gqa7RopeSelectsFullPrefillProduct) {
+  hrx::model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(hrx::model::LoadModelDescriptor(
+      hrx::loomify_gguf::testing::qwen2::Catalog(3584, 1, 18944, 4),
+      &descriptor, &error))
+      << error;
+  hrx::model::ModelDescriptor h64;
+  ASSERT_TRUE(Qwen2H64Facts(&h64, &error)) << error;
+  const auto *architecture = SelectArchitecture(descriptor.family);
+  ASSERT_NE(architecture, nullptr);
+  for (const auto &[model, selector, rows, token_owned] :
+       std::vector<std::tuple<const hrx::model::ModelDescriptor *, const char *,
+                              uint64_t, bool>>{
+           {&descriptor, "amdgpu:gfx1151", 512, true},
+           {&descriptor, "amdgpu:gfx1151", 128, false},
+           {&descriptor, "amdgpu:gfx11-generic", 512, false},
+           {&h64, "amdgpu:gfx1151", 512, false},
+       }) {
+    SCOPED_TRACE(std::string(selector) + "/" + std::to_string(rows) + "/h" +
+                 std::to_string(model->key_head_width));
+    const auto *platform = SelectPlatform(selector);
+    ASSERT_NE(platform, nullptr);
+    ConfigurationSettings settings{rows, 2560};
+    settings.runtime_pool_keys = {"loomify.attention.pool_capacity"};
+    ConfigurationFacts facts;
+    ASSERT_TRUE(
+        DeriveConfiguration(*model, "fixture", settings, &facts, &error))
+        << error;
+    facts.source += hrx::loomify_gguf::testing::StopFacts({});
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkNumericalProducts(
+        context.get(), workspace.get(), root.string(), facts.source,
+        *architecture, *platform, &raw, &error, false, nullptr, nullptr,
+        facts.runtime_pool_defaults, rows))
+        << error;
+    Module module(raw, loomc_module_release);
+    const auto text = Text(module.get());
+    const auto check_root = [&](std::string_view name, bool expected) {
+      const auto begin = text.find(name);
+      ASSERT_NE(begin, std::string::npos);
+      const auto end = text.find("\n}", begin);
+      ASSERT_NE(end, std::string::npos);
+      const std::string_view body(text.data() + begin, end - begin);
+      EXPECT_EQ(
+          body.find("kernel.launch @llm.attention.qwen2_donor_rope_store[") !=
+              std::string::npos,
+          expected);
+      const bool small_head = model == &h64;
+      EXPECT_EQ(body.find("kernel.launch @llm.attention.qk_rope_store_h64[") !=
+                    std::string::npos,
+                small_head);
+      EXPECT_EQ(body.find("kernel.launch @llm.attention.qk_rope_store_h128[") !=
+                    std::string::npos,
+                !small_head);
+    };
+    check_root("@generated.qwen2_epoch(", token_owned);
+    check_root("@generated.qwen2_decode_epoch(", false);
+    ASSERT_TRUE(hrx::loom::ValidateLateConfiguration(
+        context.get(), workspace.get(), module.get(),
+        {{"loomify.attention.pool_capacity", "2688"}}, &error))
+        << error;
+  }
+}
+
 TEST_P(LinkedConfigTest, LlamaFusedRopeUsesTargetGeometryAndBulkRows) {
   auto llama = hrx::loomify_gguf::testing::LlamaModelFacts(
       4096, 128256, 14336, 1, 32, 14, false, true);
