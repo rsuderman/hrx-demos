@@ -248,6 +248,29 @@ constexpr ArchitectureSpec ErnieDecoder() {
   s.publication = SourcePublication::kEos;
   return s;
 }
+constexpr ArchitectureSpec AsymmetricWindowMoeDecoder() {
+  ArchitectureSpec s{"mimo2",
+                     "mimo2",
+                     {AttentionGeometry::kAsymmetric},
+                     DecoderRotary::kPlain,
+                     TextVision::kNone,
+                     5000000};
+  s.ffn = FeedForward::kRouted;
+  s.rope_schedule.layers = LayerRope::kFixedPartial;
+  s.window.pattern = WindowPattern::kIntegerLayerMap;
+  s.layout.attention_sink = true;
+  s.geometry.head_width = 192;
+  s.routing = {RoutingScore::kSigmoid, RoutingDispatch::kCorrectedTop8, 1};
+  s.routing.allow_trivial_groups = true;
+  s.routing.shared_decoder = true;
+  s.routing.default_dense_layers = 1;
+  s.required_window = true;
+  s.untied_output_required = true;
+  s.expert_correction_role = "expert_correction_bias";
+  s.auxiliary_tail = true;
+  s.mixer.require_all_tensors = true;
+  return s;
+}
 constexpr ArchitectureSpec BailingDecoder() {
   auto s = ClassicSharedMoe("bailingmoe", false);
   s.routing.use_full_softmax_probabilities = false;
@@ -676,6 +699,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
       ErnieDecoder(),
       BailingDecoder(),
       BailingMoe2Decoder(),
+      AsymmetricWindowMoeDecoder(),
       ErnieMoeDecoder(),
       DotsDecoder(),
       GatedDeltaDecoder("qwen35", false),
@@ -940,7 +964,8 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
               layout.gate == AttentionGate::kPerHead ? d.query_heads : q},
              d.index);
     if (layout.attention_sink)
-      l.Bind(m, d.tensors, "attention_sink", {d.query_heads}, d.index);
+      l.Bind(m, d.tensors, "attention_sink", {d.query_heads}, d.index,
+             attention.geometry == AttentionGeometry::kAsymmetric);
     if (layout.output_bias)
       l.Bind(m, d.tensors, "attention_output_bias", {m.embedding_width},
              d.index);
@@ -1016,7 +1041,7 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
       l.Int("leading_dense_block_count",
             ((corrected && spec.shared_experts) || corrected4)
                 ? std::nullopt
-                : std::optional<uint64_t>(0),
+                : std::optional<uint64_t>(spec.routing.default_dense_layers),
             false);
   if (corrected && spec.shared_experts && !spec.routing.shared_decoder &&
       e.shared_expert_count != 1)
@@ -1029,7 +1054,8 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
               (gated ? (e.shared_expert_count || e.leading_dense_layers)
                      : e.shared_feed_forward_width % e.shared_expert_count))
            : (e.shared_expert_count || e.shared_feed_forward_width ||
-              (!corrected4 && e.leading_dense_layers))))
+              (!corrected4 && !spec.routing.default_dense_layers &&
+               e.leading_dense_layers))))
     l.Fail("unsupported decoder shared/dense expert structure");
   const bool sigmoid = spec.routing.score == RoutingScore::kSigmoid;
   const bool selected = spec.routing.score == RoutingScore::kSelectedLogits;
@@ -1158,10 +1184,12 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   }
   const auto taps = architecture.mixer.shortconv_taps;
   const bool gated = architecture.mixer.gated_delta;
+  const bool asymmetric =
+      architecture.attention.geometry == AttentionGeometry::kAsymmetric;
   if (architecture.ffn == FeedForward::kRouted ||
       architecture.checkpoint_scales)
     ReadDecoderGeometry(l, m, taps != 0, gated || architecture.auxiliary_tail,
-                        architecture.feed_forward_key, false, causality,
+                        architecture.feed_forward_key, asymmetric, causality,
                         architecture.checkpoint_scales);
   else
     ReadDecoderDimensions(
@@ -1188,6 +1216,12 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
        spec.rope_schedule.layers == LayerRope::kLocalBase) &&
       l.Real("final_logit_softcapping", 0, false) != 0)
     l.Fail("unsupported decoder final logit softcap");
+  if (asymmetric) {
+    const double scale = l.Real("attention.value_scale", 1, false);
+    if (!std::isfinite(scale))
+      l.Fail("invalid attention output scale");
+    m.attention_output_scale = scale == 0 ? 1 : scale;
+  }
   const auto stored_rotary_width = m.rope.width;
   if (factored_partial) {
     if (m.key_head_width != 128 || stored_rotary_width != 128 ||
@@ -1309,6 +1343,18 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
     l.Fail("unsupported Llama 4 Scout chunk width");
   if (scout && l.Real("rope.freq_base_swa", m.rope.base, false) != m.rope.base)
     l.Fail("unsupported Llama 4 Scout local frequency base");
+  const auto *integer_map =
+      spec.window.pattern == WindowPattern::kIntegerLayerMap
+          ? l.Field("attention.sliding_window_pattern")
+          : nullptr;
+  if (spec.window.pattern == WindowPattern::kIntegerLayerMap &&
+      (!integer_map || integer_map->source_type != 9 ||
+       (integer_map->element_type != 4 && integer_map->element_type != 5) ||
+       integer_map->elements_omitted ||
+       (integer_map->element_count != m.layers.size() &&
+        integer_map->element_count != m.stored_layer_count) ||
+       integer_map->elements.size() != integer_map->element_count))
+    l.Fail("invalid integer attention window schedule");
   const bool boolean_map = spec.rope_schedule.layers == LayerRope::kLocalWidth;
   const bool boolean_window =
       (spec.window.pattern == WindowPattern::kLayerMap &&
@@ -1365,7 +1411,7 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
        rope_pattern->elements.size() != m.layers.size()))
     l.Fail("invalid decoder independent rotary schedule");
   const auto localbase =
-      gemma2 ? l.Real("rope.freq_base_swa", m.rope.base, false)
+      gemma2 || integer_map ? l.Real("rope.freq_base_swa", m.rope.base, false)
       : (periodic_rope || factored_partial)
           ? l.Real("rope.freq_base_swa", 10000)
       : (window_map || partial) ? l.Real("rope.freq_base_swa")
@@ -1402,6 +1448,11 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
       !spec.mixer.required_frequencies)
     l.Bind(m, m.globals, "rope_frequencies", {m.rope.width / 2}, std::nullopt,
            true);
+  if (asymmetric)
+    for (auto &layer : m.layers) {
+      layer.key_head_width = m.key_head_width;
+      layer.value_head_width = m.value_head_width;
+    }
   BindDecoderAttentionLayers(l, m, spec.attention, &spec);
   std::vector<float> routed_limits, shared_limits;
   if (spec.routing.swiglu_limits) {
@@ -1431,6 +1482,16 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
       local = !coupled_period || d.index % coupled_period < coupled_period - 1;
     if (alternating)
       local = d.index % period == 0;
+    if (integer_map) {
+      const auto &item = integer_map->elements[d.index];
+      const auto *unsigned_flag = std::get_if<uint64_t>(&item);
+      const auto *signed_flag = std::get_if<int64_t>(&item);
+      if ((!unsigned_flag || *unsigned_flag > 1) &&
+          (!signed_flag || (*signed_flag != 0 && *signed_flag != 1)))
+        l.Fail("invalid integer attention window flag");
+      local = unsigned_flag ? *unsigned_flag == 1
+                            : signed_flag && *signed_flag == 1;
+    }
     if (array) {
       const auto *flag = std::get_if<bool>(&pattern->elements[d.index]);
       if (!flag || (periodic && *flag != scheduled))
@@ -1450,6 +1511,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
     if (spec.rope_schedule.disabled_every || partial || alternating ||
         boolean_map || factored_partial || independent || coupled || low_rank)
       d.rope_width = scheduled ? (local ? localwidth : m.rope.width) : 0;
+    if (asymmetric)
+      d.rope_width = m.rope.width;
     if (spec.ffn == FeedForward::kRouted) {
       BindDecoderExperts(l, m, spec, d);
       if (spec.routing.swiglu_limits &&
@@ -1481,6 +1544,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
       l.Fail(error);
   }
   for (const auto &t : l.catalog.tensors) {
+    if (IsAuxiliaryLayerTensor(m, t.name))
+      continue;
     if (spec.mixer.require_all_tensors) {
       bool bound = false;
       for (const auto &b : m.globals)

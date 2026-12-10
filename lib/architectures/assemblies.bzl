@@ -317,6 +317,16 @@ ASSEMBLIES = [
         implementation_srcs = _ORDINARY_ROUTED_DEPS,
     ),
     ordinary_assembly(
+        family = "mimo2",
+        resource_stem = "MiMo2",
+        unsupported = "MiMo2 requires asymmetric window attention and corrected sigmoid experts",
+        architecture_srcs = _SHARED_ROUTED_PROGRAMS + [
+            "//lib/kernels/attention:asymmetric_window.loom",
+            "//lib/programs/decoder:asymmetric_window.loom",
+        ],
+        implementation_srcs = _ORDINARY_ROUTED_DEPS,
+    ),
+    ordinary_assembly(
         family = "deepseek",
         resource_stem = "DeepSeek",
         unsupported = "DeepSeek v1 requires adjacent rotary and full-softmax routed and shared text decoding",

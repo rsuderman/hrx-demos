@@ -166,6 +166,58 @@ TEST(ModelDescriptor, Exaone4CouplesSlidingWindowAndRopeInTrunk) {
   EXPECT_EQ(m.layers[1].attention_window, 4096u);
   EXPECT_FALSE(m.layers.back().rope_enabled);
 }
+TEST(ModelDescriptor, GroupedMoeExcludesOnlyDeclaredPredictorBlocks) {
+  auto c = Model();
+  c.architecture = "bailingmoe2";
+  for (auto &field : c.metadata)
+    field.key.replace(0, 5, c.architecture);
+  Field(c, "embedding_length").scalar = uint64_t(256);
+  Field(c, "attention.key_length").scalar = uint64_t(128);
+  Field(c, "attention.value_length").scalar = uint64_t(128);
+  for (const auto &item : std::vector<std::pair<std::string, uint64_t>>{
+           {"nextn_predict_layers", 1},
+           {"rope.dimension_count", 64},
+           {"leading_dense_block_count", 0},
+           {"expert_count", 256},
+           {"expert_used_count", 8},
+           {"expert_group_count", 8},
+           {"expert_group_used_count", 4},
+           {"expert_feed_forward_length", 16},
+           {"expert_shared_count", 1},
+           {"expert_gating_func", 2}})
+    Scalar(c, c.architecture + "." + item.first, item.second);
+  Scalar(c, c.architecture + ".expert_weights_scale", 2.5, 6);
+  Scalar(c, c.architecture + ".expert_weights_norm", true, 7);
+  c.tensors.clear();
+  Tensor(c, "token_embd.weight", {256, 16});
+  Tensor(c, "output.weight", {256, 16});
+  Tensor(c, "output_norm.weight", {256});
+  Tensor(c, "blk.0.attn_qkv.weight", {256, 512});
+  Tensor(c, "blk.0.attn_output.weight", {256, 256});
+  Tensor(c, "blk.0.attn_q_norm.weight", {128});
+  Tensor(c, "blk.0.attn_k_norm.weight", {128});
+  Tensor(c, "blk.0.attn_norm.weight", {256});
+  Tensor(c, "blk.0.ffn_norm.weight", {256});
+  Tensor(c, "blk.0.ffn_gate_inp.weight", {256, 256});
+  Tensor(c, "blk.0.exp_probs_b.bias", {256});
+  Tensor(c, "blk.0.ffn_gate_exps.weight", {256, 16, 256});
+  c.tensors.back().rank = 3;
+  Tensor(c, "blk.0.ffn_up_exps.weight", {256, 16, 256});
+  c.tensors.back().rank = 3;
+  Tensor(c, "blk.0.ffn_down_exps.weight", {16, 256, 256});
+  c.tensors.back().rank = 3;
+  Tensor(c, "blk.0.ffn_gate_shexp.weight", {256, 16});
+  Tensor(c, "blk.0.ffn_up_shexp.weight", {256, 16});
+  Tensor(c, "blk.0.ffn_down_shexp.weight", {16, 256});
+  Tensor(c, "blk.1.nextn.eh_proj.weight", {512, 256});
+  ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(LoadModelDescriptor(c, &m, &error)) << error;
+  EXPECT_EQ(m.stored_layer_count, 2u);
+  ASSERT_EQ(m.layers.size(), 1u);
+  Tensor(c, "blk.0.nextn.eh_proj.weight", {512, 256});
+  Reject(c, "unsupported decoder tensor: blk.0.nextn.eh_proj.weight");
+}
 TEST(ModelDescriptor, Glm4BindsBiasedTrunkAndOmitsPredictor) {
   auto c = Model();
   c.architecture = "glm4";

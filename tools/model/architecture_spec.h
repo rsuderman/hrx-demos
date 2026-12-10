@@ -7,7 +7,7 @@
 #include <optional>
 #include <cstdint>
 namespace hrx::model {
-enum class AttentionGeometry { kOrdinary, kLowRank, kMixedWidth };
+enum class AttentionGeometry { kOrdinary, kLowRank, kMixedWidth, kAsymmetric };
 struct AttentionSpec {
   AttentionGeometry geometry = AttentionGeometry::kOrdinary;
   bool qkv_bias = false;
@@ -24,7 +24,8 @@ enum class WindowPattern {
   kPeriodic,
   kAlternating,
   kRopeEnabled,
-  kRopeMap
+  kRopeMap,
+  kIntegerLayerMap
 };
 struct WindowSchedule {
   WindowPattern pattern = WindowPattern::kNone;
@@ -122,6 +123,7 @@ struct RoutingSpec {
   bool implicit_selected_normalization = false;
   uint32_t expert_groups = 0;
   uint32_t selected_groups = 0;
+  uint32_t default_dense_layers = 0;
   const AllowedFormats &ExpertFormats() const;
 };
 

@@ -13,6 +13,7 @@ namespace hrx::model::internal {
 // Logical structural bounds are separate from selected numerical support.
 constexpr uint64_t kDimensionLimit = 1ULL << 30;
 uint64_t Product(uint64_t a, uint64_t b);
+bool IsAuxiliaryLayerTensor(const ModelDescriptor &, std::string_view name);
 struct Loader {
   const GgufCatalog &catalog;
   std::string prefix;

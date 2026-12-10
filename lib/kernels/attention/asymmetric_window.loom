@@ -1,0 +1,146 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+template.decl @llm.attention.row_padded_window_initial_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %row_stride: offset, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %initial_max: f32, %initial_sum: f32)
+
+template.decl @llm.attention.rope_neox_value(%head_size: index, %rope_half: index, %rope_size: index, %log_frequency_step: f32, %position: i32, %lane0: index, %head_data: buffer) -> (f32)
+
+func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
+
+func.decl @qwen38_kv_position(%logical_capacity: index, %map: buffer, %map_origin: offset, %position: index, %pool_capacity: index) -> (index)
+
+// Projected Q and K share a partial NeoX preparation. Store K and zero-padded
+// V in separate F16 planes using their common physical row stride.
+kernel.def @llm.attention.prepare_asymmetric_h192_kv(%C: index, %QH: index, %KH: index) {
+  %one = index.constant 1 : index
+  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %heads = index.add %QH, %KH : index
+  %lanes = index.constant 192 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%rows: index, %qh: index, %kh: index, %vh: index, %rotary_arg: index, %step: f32, %capacity: index, %pool: index, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %cache: buffer) {
+  %h = index.constant 192 : index
+  %rotary = index.assume %rotary_arg [range(%rotary_arg, 2, 192), multiple_of(%rotary_arg, 2)] : index
+  %row0 = kernel.workgroup.id<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %h)] : index
+  %head0 = kernel.workgroup.id<x> : index
+  %valid, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
+  scf.if %valid {
+    %zero = index.constant 0 : offset
+    %two = index.constant 2 : index
+    %query_head = index.cmp ult, %head0, %qh : index
+    %head_index, %count, %source = scf.if %query_head -> (index, index, buffer) {
+      scf.yield %head0, %qh, %q : index, index, buffer
+    } else {
+      %key_head = index.sub %head0, %qh : index
+      scf.yield %key_head, %kh, %k : index, index, buffer
+    }
+    %head = index.assume %head_index [lt(%head_index, %count)] : index
+    %input = buffer.view %source[%zero] : buffer -> view<[%rows]x[%count]x[%h]xf32>
+    %raw = view.load %input[%row, %head, %lane] : view<[%rows]x[%count]x[%h]xf32> -> f32
+    %bytes = index.constant 768 : offset
+    %scratch = buffer.alloca<workgroup> align(16) %bytes : buffer
+    %scratch_view = buffer.view %scratch[%zero] : buffer -> view<[%h]xf32>
+    view.store %raw, %scratch_view[%lane] : f32, view<[%h]xf32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %half = index.div %rotary, %two : index
+    %pos32 = index.cast %position : index to i32
+    %rotated = template.apply<@llm.attention.rope_neox_value>(%h, %half, %rotary, %step, %pos32, %lane, %scratch) : (index, index, index, f32, i32, index, buffer) -> (f32)
+    scf.if %query_head {
+      %query_index = index.assume %head_index [lt(%head_index, %qh)] : index
+      %out = buffer.view %query[%zero] : buffer -> view<[%rows]x[%qh]x[%h]xf32>
+      view.store %rotated, %out[%row, %query_index, %lane] : f32, view<[%rows]x[%qh]x[%h]xf32>
+    } else {
+      %key_index = index.assume %head_index [lt(%head_index, %kh)] : index
+      %inside = index.cmp ult, %lane, %vh : index
+      %value = scf.if %inside -> (f16) {
+        %compact_v = buffer.view %v[%zero] : buffer -> view<[%rows]x[%kh]x[%vh]xf32>
+        %value_lane = index.assume %lane [lt(%lane, %vh)] : index
+        %val = view.load %compact_v[%row, %key_index, %value_lane] : view<[%rows]x[%kh]x[%vh]xf32> -> f32
+        %half_value = scalar.fptrunc %val : f32 to f16
+        scf.yield %half_value : f16
+      } else {
+        %pad = scalar.constant 0.0 : f16
+        scf.yield %pad : f16
+      }
+      %physical = func.call @qwen38_kv_position(%capacity, %map, %map_origin, %position, %pool) : (index, buffer, offset, index, index) -> (index)
+      %row_bytes = index.scale %physical, %stride : index, offset -> offset
+      %ko = index.add %key_origin, %row_bytes : offset
+      %vo = index.add %value_origin, %row_bytes : offset
+      %key_row = buffer.view %cache[%ko] : buffer -> view<[%kh]x[%h]xf16>
+      %value_row = buffer.view %cache[%vo] : buffer -> view<[%kh]x[%h]xf16>
+      %key = scalar.fptrunc %rotated : f32 to f16
+      view.store %key, %key_row[%key_index, %lane] : f16, view<[%kh]x[%h]xf16>
+      view.store %value, %value_row[%key_index, %lane] : f16, view<[%kh]x[%h]xf16>
+    }
+  }
+  kernel.return
+}
+
+kernel.def @llm.attention.attend_asymmetric_padded_h192(%C: index, %QH: index) {
+  %one = index.constant 1 : index
+  %lanes = index.constant 192 : index
+  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %heads = index.assume %QH [range(%QH, 1, 128)] : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%rows: index, %qh_arg: index, %kh_arg: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %has_sink: i1, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %output: buffer) {
+  %h = index.constant 192 : index
+  %qh = index.assume %qh_arg [range(%qh_arg, 1, 128)] : index
+  %kh = index.assume %kh_arg [range(%kh_arg, 1, 128)] : index
+  %row0 = kernel.workgroup.id<y> : index
+  %head0 = kernel.workgroup.id<x> : index
+  %lane0 = kernel.workitem.id<x> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %qh)] : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %h)] : index
+  %valid, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %co, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
+  %qwidth = index.mul %qh, %h : index
+  %kvwidth = index.mul %kh, %h : index
+  %word = index.constant 4 : offset
+  %row_elements = index.mul %row, %qwidth : index
+  %row_bytes = index.scale %row_elements, %word : index, offset -> offset
+  scf.if %valid {
+    %p32 = index.cast %position : index to i32
+    %no_gate = scalar.constant false : i1
+    %initial_max, %initial_sum = scf.if %has_sink -> (f32, f32) {
+      %origin = index.constant 0 : offset
+      %view = buffer.view %sinks[%origin] : buffer -> view<[%qh]xf32>
+      %sink = view.load %view[%head] : view<[%qh]xf32> -> f32
+      %one = scalar.constant 1.0 : f32
+      scf.yield %sink, %one : f32, f32
+    } else {
+      %minimum = scalar.constant -3.4028234663852886e+38 : f32
+      %zero = scalar.constant 0.0 : f32
+      scf.yield %minimum, %zero : f32, f32
+    }
+    template.apply<@llm.attention.row_padded_window_initial_f32>(%qh, %kh, %h, %qwidth, %kvwidth, %stride, %capacity, %window, %pool, %mo, %row_bytes, %row_bytes, %ko, %vo, %map, %scale, %p32, %head, %lane, %no_gate, %query, %query, %cache, %cache, %output, %initial_max, %initial_sum) : (index, index, index, index, index, offset, index, index, index, offset, offset, offset, offset, offset, buffer, f32, i32, index, index, i1, buffer, buffer, buffer, buffer, buffer, f32, f32)
+  } else {
+    %out = buffer.view %output[%row_bytes] : buffer -> view<[%qh]x[%h]xf32>
+    %zero = scalar.constant 0.0 : f32
+    view.store %zero, %out[%head, %lane] : f32, view<[%qh]x[%h]xf32>
+  }
+  kernel.return
+}
+
+kernel.def @llm.attention.compact_h192_value128(%C: index, %QH: index) {
+  %one = index.constant 1 : index
+  %rows = index.assume %C [range(%C, 1, 512)] : index
+  %heads = index.assume %QH [range(%QH, 1, 128)] : index
+  %lanes = index.constant 128 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%rows: index, %heads: index, %input: buffer, %output: buffer) {
+  %padded = index.constant 192 : index
+  %width = index.constant 128 : index
+  %row0 = kernel.workgroup.id<y> : index
+  %head0 = kernel.workgroup.id<x> : index
+  %lane0 = kernel.workitem.id<x> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %heads)] : index
+  %lane = index.assume %lane0 [lt(%lane0, %width), lt(%lane0, %padded)] : index
+  %zero = index.constant 0 : offset
+  %wide = buffer.view %input[%zero] : buffer -> view<[%rows]x[%heads]x[%padded]xf32>
+  %compact = buffer.view %output[%zero] : buffer -> view<[%rows]x[%heads]x[%width]xf32>
+  %val = view.load %wide[%row, %head, %lane] : view<[%rows]x[%heads]x[%padded]xf32> -> f32
+  view.store %val, %compact[%row, %head, %lane] : f32, view<[%rows]x[%heads]x[%width]xf32>
+  kernel.return
+}

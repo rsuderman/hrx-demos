@@ -81,21 +81,24 @@ command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) lau
       template.apply<@llm.ffn.direct_routed>(%rows, %hidden, %width, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %router, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%experts]x[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
     }
     %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb = func.call pure @loomify.config.layer_shared_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
-    %shared_gate = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<[%sgb]xi8>
-    %shared_up = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<[%sub]xi8>
-    %shared_down = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<[%sdb]xi8>
-    %shared = buffer.alloca<global> align(256) %projected_bytes : buffer
-    template.apply<@llm.ffn.corrected_shared_products>(%prefill, %rows, %hidden, %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %shared_gate, %shared_up, %shared_down, %shared) : (i1, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
-    %gate_config = config.get @loomify.model.shared_expert_gate : index
-    %gated = index.cmp ne, %gate_config, %zero : index
-    scf.if %gated {
-      %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_inp_shexp.weight"[%layer] : view<1x[%hidden]xf32>
-      %logit_bytes = index.scale %rows, %word : index, offset -> offset
-      %logits = buffer.alloca<global> align(256) %logit_bytes : buffer
-      template.apply<@llm.projection.f32_rows>(%rows, %hidden, %one, %count, %normal, %gate_weight, %logits) : (index, index, index, buffer, buffer, view<1x[%hidden]xf32>, buffer)
-      kernel.launch @loomify.qwen35moe.combine[%rows](%count, %logits, %shared, %result) : [index](buffer, buffer, buffer, buffer)
-    } else {
-      kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %shared, %result) : [index, index](index, buffer, buffer, buffer)
+    %has_shared = index.cmp ne, %shared_width, %zero : index
+    scf.if %has_shared {
+      %shared_gate = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<[%sgb]xi8>
+      %shared_up = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<[%sub]xi8>
+      %shared_down = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<[%sdb]xi8>
+      %shared = buffer.alloca<global> align(256) %projected_bytes : buffer
+      template.apply<@llm.ffn.corrected_shared_products>(%prefill, %rows, %hidden, %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %shared_gate, %shared_up, %shared_down, %shared) : (i1, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
+      %gate_config = config.get @loomify.model.shared_expert_gate : index
+      %gated = index.cmp ne, %gate_config, %zero : index
+      scf.if %gated {
+        %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_inp_shexp.weight"[%layer] : view<1x[%hidden]xf32>
+        %logit_bytes = index.scale %rows, %word : index, offset -> offset
+        %logits = buffer.alloca<global> align(256) %logit_bytes : buffer
+        template.apply<@llm.projection.f32_rows>(%rows, %hidden, %one, %count, %normal, %gate_weight, %logits) : (index, index, index, buffer, buffer, view<1x[%hidden]xf32>, buffer)
+        kernel.launch @loomify.qwen35moe.combine[%rows](%count, %logits, %shared, %result) : [index](buffer, buffer, buffer, buffer)
+      } else {
+        kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %shared, %result) : [index, index](index, buffer, buffer, buffer)
+      }
     }
   }
   kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %result, %residual) : [index, index](index, buffer, buffer, buffer)

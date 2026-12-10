@@ -6,9 +6,14 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files(glob(["*.loom"]))
 
+exports_files(["asymmetric_window.loom"])
+
 filegroup(
     name = "all_sources",
-    srcs = glob(["*.loom"]),
+    srcs = glob(
+        ["*.loom"],
+        exclude = ["asymmetric_window.loom"],
+    ),
 )
 
 filegroup(

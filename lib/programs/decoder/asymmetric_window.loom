@@ -1,0 +1,102 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+config.decl @loomify.model.head_size : index
+
+config.decl @loomify.model.asymmetric_value_head_size : index
+
+config.decl @loomify.model.attention_output_scale : f32
+
+func.decl pure @loomify.config.layer_asymmetric_attention(%layer: index) -> (index, index)
+
+func.decl pure @loomify.config.layer_rotary(%layer: index) -> (index, index, f32)
+
+func.decl @llm.decoder.qk_store_cache_layout(%layer: index, %pool: index, %capacity: index, %kv: index, %cache_base: offset) -> (offset, offset, offset)
+
+func.decl pure @llm.projection.matrix_output_rows(%rows: index) -> (index)
+
+kernel.decl @llm.decoder.scale_rows(%rows: index) launch(%width: index, %count_capacity: index, %factor: f32, %count: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @llm.attention.prepare_asymmetric_h192_kv(%C: index, %QH: index, %KH: index) launch(%rows: index, %qh: index, %kh: index, %vh: index, %rotary: index, %step: f32, %capacity: index, %pool: index, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %cache: buffer)
+
+kernel.decl @llm.attention.attend_asymmetric_padded_h192(%C: index, %QH: index) launch(%rows: index, %qh: index, %kh: index, %capacity: index, %window: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %has_sink: i1, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %sinks: buffer, %output: buffer)
+
+kernel.decl @llm.attention.compact_h192_value128(%C: index, %QH: index) launch(%rows: index, %heads: index, %input: buffer, %output: buffer)
+
+template.decl @llm.projection.matrix(%rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.attention_output_add_residual(%rows: index, %k: index, %n: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %residual: buffer)
+
+func.decl pure @loomify.config.layer_attention(%layer: index) -> (index, index, index, index, index, index, index, index)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width$30: index) launch(%width$31: index, %count: buffer, %source: buffer, %residual: buffer)
+
+template.decl @llm.decoder.matrix_attention_output(%projection_only: i1, %packed: i1, %variant: index, %layer: index, %rows: index, %control_origin: offset, %hidden: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %scale: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+template.def<@llm.decoder.matrix_attention_output> priority(10) @llm_decoder_matrix_asymmetric_attention(%projection_only: i1, %packed: i1, %variant: index, %layer: index, %rows: index, %control_origin: offset, %hidden: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %scale: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), eq(%variant, 11)] {
+  %h = config.get @loomify.model.head_size : index
+  %vh = config.get @loomify.model.asymmetric_value_head_size : index
+  %output_scale = config.get @loomify.model.attention_output_scale : f32
+  %layer_kh, %sink_flag = func.call pure @loomify.config.layer_asymmetric_attention(%layer) : (index) -> (index, index)
+  %window, %rotary, %step = func.call pure @loomify.config.layer_rotary(%layer) : (index) -> (index, index, f32)
+  %qt, %kt, %vt, %ot, %qb, %kb, %vb, %ob = func.call pure @loomify.config.layer_attention(%layer) : (index) -> (index, index, index, index, index, index, index, index)
+  %qw = command.parameter %parameters, "blk.{}.attn_q.weight"[%layer] : view<[%qb]xi8>
+  %kw = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<[%kb]xi8>
+  %vw = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<[%vb]xi8>
+  %ow = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%ob]xi8>
+  %key_width = index.mul %layer_kh, %h : index
+  %value_width = index.mul %layer_kh, %vh : index
+  %out_width = index.mul %qh, %vh : index
+  %physical_rows = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %word = index.constant 4 : offset
+  %stride_q = index.scale %qwidth, %word : index, offset -> offset
+  %stride_k = index.scale %key_width, %word : index, offset -> offset
+  %stride_v = index.scale %value_width, %word : index, offset -> offset
+  %stride_out = index.scale %out_width, %word : index, offset -> offset
+  %q_bytes = index.scale %physical_rows, %stride_q : index, offset -> offset
+  %k_bytes = index.scale %physical_rows, %stride_k : index, offset -> offset
+  %v_bytes = index.scale %physical_rows, %stride_v : index, offset -> offset
+  %out_bytes = index.scale %physical_rows, %stride_out : index, offset -> offset
+  %q = buffer.alloca<global> align(256) %q_bytes : buffer
+  %k = buffer.alloca<global> align(256) %k_bytes : buffer
+  %v = buffer.alloca<global> align(256) %v_bytes : buffer
+  %query = buffer.alloca<global> align(256) %q_bytes : buffer
+  %padded = buffer.alloca<global> align(256) %q_bytes : buffer
+  %attended = buffer.alloca<global> align(256) %out_bytes : buffer
+  template.apply<@llm.projection.matrix>(%rows, %hidden, %qwidth, %qt, %qb, %count, %normalized, %qw, %q) : (index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, buffer)
+  template.apply<@llm.projection.matrix>(%rows, %hidden, %key_width, %kt, %kb, %count, %normalized, %kw, %k) : (index, index, index, index, index, buffer, buffer, view<[%kb]xi8>, buffer)
+  template.apply<@llm.projection.matrix>(%rows, %hidden, %value_width, %vt, %vb, %count, %normalized, %vw, %v) : (index, index, index, index, index, buffer, buffer, view<[%vb]xi8>, buffer)
+  %stride, %ko, %vo = func.call @llm.decoder.qk_store_cache_layout(%layer, %pool, %capacity, %kv, %cache_base) : (index, index, index, index, offset) -> (offset, offset, offset)
+  kernel.launch @llm.attention.prepare_asymmetric_h192_kv[%rows, %qh, %layer_kh](%rows, %qh, %layer_kh, %vh, %rotary, %step, %capacity, %pool, %stride, %ko, %vo, %map_origin, %control_origin, %epoch, %map, %q, %k, %v, %query, %cache) : [index, index, index](index, index, index, index, index, f32, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %has_sink = index.cmp ne, %sink_flag, %zero : index
+  %sinks = scf.if %has_sink -> (view<[%qh]xf32>) {
+    %sink = command.parameter %parameters, "blk.{}.attn_sinks.weight"[%layer] : view<[%qh]xf32>
+    scf.yield %sink : view<[%qh]xf32>
+  } else {
+    %unused = buffer.view %query[%origin] : buffer -> view<[%qh]xf32>
+    scf.yield %unused : view<[%qh]xf32>
+  }
+  kernel.launch @llm.attention.attend_asymmetric_padded_h192[%rows, %qh](%rows, %qh, %layer_kh, %capacity, %window, %pool, %scale, %stride, %ko, %vo, %map_origin, %control_origin, %has_sink, %epoch, %map, %query, %cache, %sinks, %padded) : [index, index](index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, i1, buffer, buffer, buffer, buffer, view<[%qh]xf32>, buffer)
+  kernel.launch @llm.attention.compact_h192_value128[%rows, %qh](%rows, %qh, %padded, %attended) : [index, index](index, index, buffer, buffer)
+  %one = scalar.constant 1.0 : f32
+  %scaled = scalar.cmpf one, %output_scale, %one : f32
+  scf.if %projection_only {
+    template.apply<@llm.projection.matrix>(%rows, %out_width, %hidden, %ot, %ob, %count, %attended, %ow, %residual) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
+    scf.if %scaled {
+      kernel.launch @llm.decoder.scale_rows[%rows](%hidden, %rows, %output_scale, %count, %residual, %residual) : [index](index, index, f32, buffer, buffer, buffer)
+    }
+  } else {
+    scf.if %scaled {
+      %hidden_stride = index.scale %hidden, %word : index, offset -> offset
+      %projection_bytes = index.scale %physical_rows, %hidden_stride : index, offset -> offset
+      %projected = buffer.alloca<global> align(256) %projection_bytes : buffer
+      template.apply<@llm.projection.matrix>(%rows, %out_width, %hidden, %ot, %ob, %count, %attended, %ow, %projected) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
+      kernel.launch @llm.decoder.scale_rows[%rows](%hidden, %rows, %output_scale, %count, %projected, %projected) : [index](index, index, f32, buffer, buffer, buffer)
+      kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %projected, %residual) : [index, index](index, buffer, buffer, buffer)
+    } else {
+      template.apply<@llm.projection.attention_output_add_residual>(%rows, %out_width, %hidden, %ot, %ob, %count, %attended, %ow, %residual) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
+    }
+  }
+  template.return
+}

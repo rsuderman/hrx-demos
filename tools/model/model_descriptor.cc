@@ -64,6 +64,12 @@ void ReadModelDimensions(const Loader &l, ModelDescriptor &m) {
                              ? "attention.layer_norm_epsilon"
                              : "attention.layer_norm_rms_epsilon");
 }
+bool IsAuxiliaryLayerTensor(const ModelDescriptor &m, std::string_view name) {
+  for (auto i = m.layers.size(); i < m.stored_layer_count; ++i)
+    if (name.rfind("blk." + std::to_string(i) + ".", 0) == 0)
+      return true;
+  return false;
+}
 void ReadDecoderShape(const Loader &l, ModelDescriptor &m, bool allow_zero_kv,
                       uint64_t auxiliary, const char *ffn_key,
                       bool allow_unequal_head_widths) {
@@ -510,13 +516,7 @@ bool LoadModelDescriptor(const GgufCatalog &catalog, ModelDescriptor *output,
       };
       // Explicitly excluded auxiliary blocks remain catalog facts. Their
       // optional graph tensors cannot alter the selected ordinary prefix.
-      bool auxiliary = false;
-      for (auto i = m.layers.size(); i < m.stored_layer_count; ++i)
-        if (t.name.rfind("blk." + std::to_string(i) + ".", 0) == 0) {
-          auxiliary = true;
-          break;
-        }
-      if (auxiliary)
+      if (internal::IsAuxiliaryLayerTensor(m, t.name))
         continue;
       if ((t.name.find(".scale") != std::string::npos ||
            t.name.find(".input_scale") != std::string::npos) &&

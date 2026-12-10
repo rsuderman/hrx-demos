@@ -272,6 +272,9 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
     supported =
         spec.routing.expert_groups
             ? full_shared_profile && m.rope.width == 64 && X == 256 && T == 8
+        : spec.attention.geometry == model::AttentionGeometry::kAsymmetric
+            ? full_shared_profile && E == 4096 && F == 2048 && X == 256 &&
+                  T == 8 && e.leading_dense_layers == 1
             : (full_shared_profile && m.rope.width == 128) ||
                   (m.rope.width == 64 &&
                    (factored_partial
@@ -313,7 +316,7 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
               e.shared_feed_forward_width ||
               (spec.routing.dispatch !=
                    model::RoutingDispatch::kCorrectedTop4 &&
-               e.leading_dense_layers))))
+               !spec.routing.default_dense_layers && e.leading_dense_layers))))
     return Fail(error, "unsupported selected routing operation geometry");
   return true;
 }
@@ -427,6 +430,9 @@ bool BindDecoderExpertLayer(Producer &p, const model::LayerDescriptor &l,
     } else
       AppendFfnRow(shared, values);
     p.Projection(r, E, X);
+  } else if (full_shared) {
+    shared.push_back(std::vector<uint64_t>(7, 0));
+    dense.push_back(std::vector<uint64_t>(7, 0));
   }
   return true;
 }
@@ -640,7 +646,7 @@ bool BindLowRankAttention(Producer &p, const model::ModelDescriptor &m,
 }
 struct DecoderLayerFacts {
   ConfigRows attention, ffn, gates, windows, experts, shared, routers, info,
-      conv, swiglu_limits;
+      conv, swiglu_limits, asymmetric;
   std::vector<LayerRotaryFacts> rotary;
   double local_rope_base = 0;
   uint64_t attention_count = 0, convolution_count = 0;
@@ -651,6 +657,8 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
                                   const DecoderLayerFacts &layers) {
   const auto E = m.embedding_width, H = m.key_head_width;
   const auto &layout = spec.layout;
+  const bool asymmetric =
+      spec.attention.geometry == model::AttentionGeometry::kAsymmetric;
   const bool low_rank =
       spec.attention.geometry == model::AttentionGeometry::kLowRank;
   const bool routed = spec.ffn == model::FeedForward::kRouted;
@@ -679,7 +687,8 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
       backbone == "qwen3" || backbone == "mistral3" || fixed_partial ||
       backbone == "smollm3" || backbone == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
-    const uint64_t mode = spec.mixer.optional_neox_frequencies        ? 0
+    const uint64_t mode = asymmetric                                  ? 11
+                          : spec.mixer.optional_neox_frequencies      ? 0
                           : fixed_partial && spec.attention.head_norm ? 7
                           : scout                                     ? 5
                           : fixed_partial && !spec.attention.projection_norm &&
@@ -717,6 +726,12 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
     p.Index("loomify.model.classic_attention_bias", layout.output_bias);
     p.Index("loomify.model.parallel_affine_ffn",
             layout.norm.centered_shared_input);
+  }
+  if (asymmetric) {
+    p.Lookup("loomify.config.layer_asymmetric_attention", layers.asymmetric);
+    p.Index("loomify.model.asymmetric_value_head_size", m.value_head_width);
+    p.Real("loomify.model.attention_output_scale",
+           float(m.attention_output_scale));
   }
   if (!layers.info.empty())
     p.Lookup("loomify.config.layer_info", layers.info);
@@ -852,6 +867,8 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
   const bool variable_rope =
       spec.rope_schedule.layers == model::LayerRope::kLocalWidth;
   const bool partial = spec.rope_schedule.VariableQueryHeads();
+  const bool asymmetric =
+      spec.attention.geometry == model::AttentionGeometry::kAsymmetric;
   const bool fixed_partial =
       spec.rope_schedule.layers == model::LayerRope::kFixedPartial;
   const bool direct_softmax =
@@ -868,7 +885,7 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
            ? (!H || H > 128)
            : (H != geometry.head_width && H != geometry.alternate_head_width &&
               !(biased && H == 64) && !compact_llama)) ||
-      (!low_rank && m.value_head_width != H) || m.ssm ||
+      (!low_rank && !asymmetric && m.value_head_width != H) || m.ssm ||
       bool(m.decision) != decision ||
       (hybrid ? (!m.short_convolution || m.short_convolution->width != E ||
                  m.short_convolution->kernel != taps ||
@@ -884,6 +901,8 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
       (fixed_partial &&
        (H != geometry.head_width ||
         m.rope.width != spec.rope_schedule.fixed_width || yarn)) ||
+      (asymmetric && (H != 192 || m.value_head_width != 128 ||
+                      !std::isfinite(float(m.attention_output_scale)))) ||
       (!yarn && !longrope && !periodic_rope && m.rope.scaling_factor != 1) ||
       (!longrope && m.rope.scaling_kind != "none" &&
        m.rope.scaling_kind != "linear" && !yarn) ||
@@ -968,16 +987,18 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
   uint64_t KH = 0;
   for (const auto &layer : m.layers)
     if (layer.kind == model::LayerKind::kAttention) {
-      KH = layer.kv_heads;
-      break;
+      KH = std::max(KH, layer.kv_heads);
+      if (!asymmetric)
+        break;
     }
   AttentionSizes sizes;
   if (!QH || QH > geometry.query_heads_limit || !KH || KH > QH || QH % KH ||
       (spec.routing.dispatch == model::RoutingDispatch::kPreweightedTop1 &&
        (H != 128 || QH != 5 * KH)) ||
       (low_rank && QH != KH) || (compact_llama && (QH != 6 || KH != 6)) ||
-      !ComputeAttentionSizes(QH, KH, low_rank ? 128 : H, low_rank ? 128 : H,
-                             &sizes, nullptr) ||
+      !ComputeAttentionSizes(QH, KH, low_rank ? 128 : H,
+                             low_rank ? 128 : m.value_head_width, &sizes,
+                             nullptr) ||
       sizes.query_width > 32768 ||
       (layout.qkv_role && !layout.norm.affine_layer_norm &&
        (sizes.query_width < 256 || sizes.query_width % 256 ||
@@ -999,6 +1020,8 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   const bool low_rank =
       spec.attention.geometry == model::AttentionGeometry::kLowRank;
   const bool biased = spec.attention.qkv_bias;
+  const bool asymmetric =
+      spec.attention.geometry == model::AttentionGeometry::kAsymmetric;
   const bool fixed_partial =
       spec.rope_schedule.layers == model::LayerRope::kFixedPartial;
   const bool head_norm = spec.attention.head_norm;
@@ -1162,13 +1185,13 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
        ((!adjacent && !l.attention_ordinal) ||
         (l.attention_ordinal && *l.attention_ordinal != i))) ||
       (!direct_softmax && (l.recurrent_ordinal || l.convolution_ordinal)) ||
-      (!partial && l.query_heads != QH) || l.kv_heads != KH ||
+      (!partial && l.query_heads != QH) || (!asymmetric && l.kv_heads != KH) ||
       (!routed && (!F || F > maximum_ffn_width || F % alignment)) ||
       (!hybrid && !direct_softmax && !partial && l.rope_enabled != enabled) ||
       !PositiveF32(base) || base < 1 ||
       ((direct_softmax || partial) && base <= 1) ||
-      (!variable_rope && !local_bases && base != m.rope.base) || !rw ||
-      rw > H || rw % 2 ||
+      (!variable_rope && !local_bases && !asymmetric && base != m.rope.base) ||
+      !rw || rw > H || rw % 2 ||
       (spec.rope_schedule.disabled_every
            ? l.rope_width != (enabled ? H : 0)
            : (!variable_rope && !spec.mixer.required_frequencies &&
@@ -1205,6 +1228,23 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
                   l.attention_window != m.layers[1].attention_window)
                : l.attention_window != 0))
       return Fail(error, "unsupported partial rotary attention schedule");
+  }
+  if (asymmetric) {
+    const auto sink = Role(l.tensors, "attention_sink");
+    AttentionSizes layer_sizes;
+    if (l.kv_heads > KH ||
+        !ComputeAttentionSizes(l.query_heads, l.kv_heads, H, m.value_head_width,
+                               &layer_sizes, error) ||
+        (sink && !p.Tensor(l.tensors, "attention_sink", QH, 1, {0}, i)) ||
+        !BindCanonicalAttentionMatrices(p, l, E, layer_sizes,
+                                        layers.attention) ||
+        !bind_ffn())
+      return false;
+    layers.asymmetric.push_back({l.kv_heads, uint64_t(sink != nullptr)});
+    layers.rotary.push_back(
+        {l.attention_window, rw, float(-2 * std::log(l.rope_base) / rw)});
+    ++na;
+    return true;
   }
   if (low_rank) {
     if (l.attention_window || l.rope_width != m.rope.width)
