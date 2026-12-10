@@ -225,6 +225,20 @@ std::vector<Case> BytecodeCases() {
   cases.push_back(
       RoutedCase("direct_routed_down_q5_0", 17, 2048, 512, 64, 8, 12, 12, 6));
 
+  for (int capacity : {1, 512}) {
+    auto wide = RoutedCase("wide_q4_q6_selected_" + std::to_string(capacity),
+                           capacity, 3584, 2560, 64, 8, 12, 12, 14);
+    wide.selected = true;
+    wide.expected_grouped = capacity == 512;
+    cases.push_back(wide);
+  }
+
+  auto same_width = RoutedCase("selected_equal_hidden_and_expert_width", 1,
+                               2048, 2048, 64, 8, 12, 12, 14);
+  same_width.selected = true;
+  same_width.expected_grouped = 0;
+  cases.push_back(same_width);
+
   // One failure for each independent routed/selected profile constraint.
   auto hidden_low = RoutedCase("profile_hidden_low", 1, 1792, 512, 64, 8);
   hidden_low.expected = false;
@@ -234,13 +248,13 @@ std::vector<Case> BytecodeCases() {
   hidden_unaligned.expected = false;
   cases.push_back(hidden_unaligned);
   auto expert_width_high =
-      RoutedCase("profile_expert_width_high", 1, 2048, 1664, 64, 8);
+      RoutedCase("profile_expert_width_high", 1, 2048, 2688, 64, 8);
   expert_width_high.expected = false;
   cases.push_back(expert_width_high);
-  auto expert_count_unaligned =
-      RoutedCase("profile_expert_count_unaligned", 1, 2048, 512, 96, 8);
-  expert_count_unaligned.expected = false;
-  cases.push_back(expert_count_unaligned);
+  auto expert_count_high =
+      RoutedCase("profile_expert_count_high", 1, 2048, 512, 257, 8);
+  expert_count_high.expected = false;
+  cases.push_back(expert_count_high);
   cases.push_back(RoutedCase("routed_top4", 17, 2048, 512, 64, 4));
   cases.push_back(RoutedCase("routed_top6", 17, 2048, 512, 128, 6));
   auto routed_top5 = RoutedCase("routed_rejects_top5", 17, 2048, 512, 64, 5);
@@ -314,7 +328,6 @@ std::vector<Case> BytecodeCases() {
   indexed_experts.down_bytes =
       WeightBytes(indexed_experts.width, indexed_experts.columns,
                   indexed_experts.experts, indexed_experts.down_tag);
-  indexed_experts.expected = false;
   cases.push_back(indexed_experts);
   auto indexed_per_token =
       SingleCase("indexed_per_token_too_small", false, false, 12);
@@ -473,7 +486,8 @@ TEST_P(RoutedMaterializationTest, MaterializesExpectedContract) {
   const std::vector<std::string> products = {
       Runfile(std::string("lib/programs/ffn/testing/routed/direct_routed") +
               (bytecode ? ".loombc" : "_text.loom")),
-      Runfile("lib/platforms/amdgpu/gfx11/targets.loom")};
+      Runfile("lib/platforms/amdgpu/gfx11/targets.loom"),
+      Runfile("lib/platforms/amdgpu/gfx11/wmma_abi.loombc")};
   ASSERT_TRUE(linker->Prepare(products, &setup_error)) << setup_error;
   bool internal_error = false;
   const bool succeeded = linker->Link(source.str(), products, {"probe.root"},

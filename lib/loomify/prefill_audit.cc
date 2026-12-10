@@ -70,7 +70,8 @@ std::optional<Mapping> Classify(const std::string &name,
       name == "llm.experts.indexed_gate_w3_small" ||
       name == "llm.experts.indexed_gate_w4_small" ||
       name == "llm.experts.indexed_down_w1_small" ||
-      name == "llm.experts.indexed_down_w2_small")
+      name == "llm.experts.indexed_down_w2_small" ||
+      name == "llm.experts.indexed_down_w3_small")
     return Mapping{"indexed_expert", 8, 2, 3, 1};
   // Accept prior exports and the selector and singleton workloads.
   if (name == "llm.experts.bf16_project") {

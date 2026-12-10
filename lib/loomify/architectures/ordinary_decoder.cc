@@ -246,8 +246,8 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
   const bool full_shared = UsesFullSoftmaxSharedFfn(spec);
   const bool shared_gate =
       spec.routing.dispatch == model::RoutingDispatch::kGatedShared;
-  const bool full_shared_profile = full_shared && E >= 2048 && E <= 3072 &&
-                                   E % 256 == 0 && F >= 512 && F <= 1536 &&
+  const bool full_shared_profile = full_shared && E >= 2048 && E <= 4096 &&
+                                   E % 256 == 0 && F >= 512 && F <= 2560 &&
                                    F % 128 == 0 && X >= 32 && X <= 256 &&
                                    T >= 4 && T <= 8 && T % 2 == 0 && !yarn;
   bool supported = false;

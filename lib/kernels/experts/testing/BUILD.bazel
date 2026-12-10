@@ -848,6 +848,7 @@ genrule(
     testonly = True,
     srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:wmma_abi.loom",
         "//lib/programs/ffn:grouped_generic_program_sources",
         "//lib/platforms/amdgpu/gfx11/experts:grouped_generic_sources",
         "//lib/kernels/experts:bf16_sources",
