@@ -330,6 +330,7 @@ TEST(ScheduleRouter, InheritsSchedulesFromSyntheticGpuCapabilities) {
       "test-gpu:second",
       "test-gpu",
       "test-gpu/targets.loombc",
+      nullptr,
       {narrow, wide},
       {.attention_narrow = narrow,
        .attention_wide = wide,

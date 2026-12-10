@@ -33,6 +33,7 @@ const std::array<PlatformProfile, 2> &RegisteredPlatforms() {
         "amdgpu:gfx11-generic",
         "amdgpu",
         resources::kGfx11Targets,
+        resources::kWmmaGfx11,
         {resources::kGfx11AttentionDecode, resources::kGfx11ScaledF16Projection,
          capabilities.attention_h256_wmma, capabilities.attention_wide,
          capabilities.attention_narrow, capabilities.attention_paged16,
@@ -46,6 +47,7 @@ const std::array<PlatformProfile, 2> &RegisteredPlatforms() {
     };
     auto tuned = generic;
     tuned.selector = "amdgpu:gfx1151";
+    tuned.targets = resources::kGfx1151Targets;
     tuned.products.push_back(resources::kGfx11DirectF32Projection);
     tuned.tuning.compute_units = 40;
     tuned.tuning.mall_bytes = 32 * 1024 * 1024;
@@ -88,6 +90,19 @@ const std::array<PlatformProfile, 2> &RegisteredPlatforms() {
 }
 
 } // namespace
+
+const char *MmaProductFor(MmaAbi abi) {
+  switch (abi) {
+  case MmaAbi::kWmmaGfx11:
+    return resources::kWmmaGfx11;
+  case MmaAbi::kNone:
+  case MmaAbi::kWmmaGfx12:
+  case MmaAbi::kMfmaGfx942:
+  case MmaAbi::kMfmaGfx950:
+    return nullptr;
+  }
+  return nullptr;
+}
 
 const PlatformProfile *SelectPlatform(std::string_view selector) {
   for (const auto &profile : RegisteredPlatforms()) {

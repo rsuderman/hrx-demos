@@ -1,5 +1,11 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+template.decl @llm.platform.mma.logical.71a2181f47d0(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<512x16xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.decl @llm.platform.mma.logical.acfba6679be0(%lhs: vector<16xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.decl @llm.platform.mma.f16_f32x8.masked_vr(%row: index, %column: index, %lhs: view<512x16xf16>, %mask: vector<16xi1>, %zero: vector<16xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
 // Gemma4 E2B wide singleton schedules from Loom-fun revision
 // 1504485a07eaf6a85ac8fc5f9603026ae287ccc9. The adapter reuses Loomify's
 // F32 query and adjacent F16 K/V planes via the supplied cache origin.
@@ -2585,22 +2591,18 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.paged16.h
       %w_qd0_v = index.add %w_dbase, %w_qfo0 : index
       %w_qd0 = index.assume %w_qd0_v [range(%w_qd0_v, 0, 496)] : index
       %w_qhf0 = vector.load %w_qtv[%w_col, %w_qd0] : view<16x512xf16> -> vector<16xf16>
-      %w_qf0 = vector.fragment<rhs> %w_qhf0 shape [%c16, %c16] : vector<16xf16>
       %w_qfo1 = index.constant 16 : index
       %w_qd1_v = index.add %w_dbase, %w_qfo1 : index
       %w_qd1 = index.assume %w_qd1_v [range(%w_qd1_v, 0, 496)] : index
       %w_qhf1 = vector.load %w_qtv[%w_col, %w_qd1] : view<16x512xf16> -> vector<16xf16>
-      %w_qf1 = vector.fragment<rhs> %w_qhf1 shape [%c16, %c16] : vector<16xf16>
       %w_qfo2 = index.constant 32 : index
       %w_qd2_v = index.add %w_dbase, %w_qfo2 : index
       %w_qd2 = index.assume %w_qd2_v [range(%w_qd2_v, 0, 496)] : index
       %w_qhf2 = vector.load %w_qtv[%w_col, %w_qd2] : view<16x512xf16> -> vector<16xf16>
-      %w_qf2 = vector.fragment<rhs> %w_qhf2 shape [%c16, %c16] : vector<16xf16>
       %w_qfo3 = index.constant 48 : index
       %w_qd3_v = index.add %w_dbase, %w_qfo3 : index
       %w_qd3 = index.assume %w_qd3_v [range(%w_qd3_v, 0, 496)] : index
       %w_qhf3 = vector.load %w_qtv[%w_col, %w_qd3] : view<16x512xf16> -> vector<16xf16>
-      %w_qf3 = vector.fragment<rhs> %w_qhf3 shape [%c16, %c16] : vector<16xf16>
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
       %w_zero8 = vector.splatf 0.0 : vector<8xf32>
       %w_init = vector.fragment<init> %w_zero8 shape [%c16, %c16] : vector<8xf32>
@@ -2800,23 +2802,19 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.paged16.h
         %w_kl0a = vector.load %w_kview[%w_col, %w_fcol00] : view<16x512xf16> -> vector<8xf16>
         %w_kl0b = vector.load %w_kview[%w_col, %w_fcol01] : view<16x512xf16> -> vector<8xf16>
         %w_kl0v = vector.concat<0> %w_kl0a, %w_kl0b : vector<8xf16>, vector<8xf16> -> vector<16xf16>
-        %w_kf0 = vector.fragment<lhs> %w_kl0v shape [%c16, %c16] : vector<16xf16>
-        %w_s0 = vector.mma %w_kf0, %w_qf0, %w_init : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %w_s0 = template.apply<@llm.platform.mma.logical.acfba6679be0>(%w_kl0v, %w_qhf0, %w_init) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
         %w_kl1a = vector.load %w_kview[%w_col, %w_fcol10] : view<16x512xf16> -> vector<8xf16>
         %w_kl1b = vector.load %w_kview[%w_col, %w_fcol11] : view<16x512xf16> -> vector<8xf16>
         %w_kl1v = vector.concat<0> %w_kl1a, %w_kl1b : vector<8xf16>, vector<8xf16> -> vector<16xf16>
-        %w_kf1 = vector.fragment<lhs> %w_kl1v shape [%c16, %c16] : vector<16xf16>
-        %w_s1 = vector.mma %w_kf1, %w_qf1, %w_s0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %w_s1 = template.apply<@llm.platform.mma.logical.acfba6679be0>(%w_kl1v, %w_qhf1, %w_s0) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
         %w_kl2a = vector.load %w_kview[%w_col, %w_fcol20] : view<16x512xf16> -> vector<8xf16>
         %w_kl2b = vector.load %w_kview[%w_col, %w_fcol21] : view<16x512xf16> -> vector<8xf16>
         %w_kl2v = vector.concat<0> %w_kl2a, %w_kl2b : vector<8xf16>, vector<8xf16> -> vector<16xf16>
-        %w_kf2 = vector.fragment<lhs> %w_kl2v shape [%c16, %c16] : vector<16xf16>
-        %w_s2 = vector.mma %w_kf2, %w_qf2, %w_s1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %w_s2 = template.apply<@llm.platform.mma.logical.acfba6679be0>(%w_kl2v, %w_qhf2, %w_s1) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
         %w_kl3a = vector.load %w_kview[%w_col, %w_fcol30] : view<16x512xf16> -> vector<8xf16>
         %w_kl3b = vector.load %w_kview[%w_col, %w_fcol31] : view<16x512xf16> -> vector<8xf16>
         %w_kl3v = vector.concat<0> %w_kl3a, %w_kl3b : vector<8xf16>, vector<8xf16> -> vector<16xf16>
-        %w_kf3 = vector.fragment<lhs> %w_kl3v shape [%c16, %c16] : vector<16xf16>
-        %w_s3 = vector.mma %w_kf3, %w_qf3, %w_s2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %w_s3 = template.apply<@llm.platform.mma.logical.acfba6679be0>(%w_kl3v, %w_qhf3, %w_s2) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
         kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
         vector.fragment.store<result> %w_s3, %w_sview[%w_mys, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32>
         kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
@@ -2884,7 +2882,6 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.paged16.h
         %w_odd = scf.select %w_hi, %w_p, %w_pp : vector<8xf32>
         %w_ptf = vector.interleave<0> %w_even, %w_odd : vector<8xf32>, vector<8xf32> -> vector<16xf32>
         %w_pth = vector.fptrunc %w_ptf : vector<16xf32> to vector<16xf16>
-        %w_pt = vector.fragment<rhs> %w_pth shape [%c16, %c16] : vector<16xf16>
         // a column whose token does not own this block keeps m, l (alpha 1) and its acc (select)
         %w_alpha_on = scf.select %w_on, %w_alpha, %w_one_f : f32
         %w_alpha_v = vector.splat %w_alpha_on : vector<8xf32>
@@ -2913,25 +2910,13 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.paged16.h
           %w_ckad = scalar.xori %w_cisb, %w_true : i1
           %w_cka = scalar.andi %w_ckad, %w_on : i1
           %w_xa0, %w_xa1, %w_xa2, %w_xa3 = scf.if %w_ona -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) {
-            %w_vla0 = vector.fragment.load<lhs> %w_vtview[%w_vrow0, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
-            %w_vsa0 = vector.select %w_mka, %w_vla0, %w_zero16h : vector<16xf16>
-            %w_vma0 = vector.fragment<lhs> %w_vsa0 shape [%c16, %c16] : vector<16xf16>
-            %w_rma0 = vector.mma %w_vma0, %w_pt, %w_os0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+            %w_rma0 = template.apply<@llm.platform.mma.f16_f32x8.masked_vr>(%w_vrow0, %c0, %w_vtview, %w_mka, %w_zero16h, %w_pth, %w_os0) : (index, index, view<512x16xf16>, vector<16xi1>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
             %w_sela0 = scf.select %w_cka, %w_rma0, %w_os0 : vector<8xf32>
-            %w_vla1 = vector.fragment.load<lhs> %w_vtview[%w_vrow1, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
-            %w_vsa1 = vector.select %w_mka, %w_vla1, %w_zero16h : vector<16xf16>
-            %w_vma1 = vector.fragment<lhs> %w_vsa1 shape [%c16, %c16] : vector<16xf16>
-            %w_rma1 = vector.mma %w_vma1, %w_pt, %w_os1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+            %w_rma1 = template.apply<@llm.platform.mma.f16_f32x8.masked_vr>(%w_vrow1, %c0, %w_vtview, %w_mka, %w_zero16h, %w_pth, %w_os1) : (index, index, view<512x16xf16>, vector<16xi1>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
             %w_sela1 = scf.select %w_cka, %w_rma1, %w_os1 : vector<8xf32>
-            %w_vla2 = vector.fragment.load<lhs> %w_vtview[%w_vrow2, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
-            %w_vsa2 = vector.select %w_mka, %w_vla2, %w_zero16h : vector<16xf16>
-            %w_vma2 = vector.fragment<lhs> %w_vsa2 shape [%c16, %c16] : vector<16xf16>
-            %w_rma2 = vector.mma %w_vma2, %w_pt, %w_os2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+            %w_rma2 = template.apply<@llm.platform.mma.f16_f32x8.masked_vr>(%w_vrow2, %c0, %w_vtview, %w_mka, %w_zero16h, %w_pth, %w_os2) : (index, index, view<512x16xf16>, vector<16xi1>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
             %w_sela2 = scf.select %w_cka, %w_rma2, %w_os2 : vector<8xf32>
-            %w_vla3 = vector.fragment.load<lhs> %w_vtview[%w_vrow3, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
-            %w_vsa3 = vector.select %w_mka, %w_vla3, %w_zero16h : vector<16xf16>
-            %w_vma3 = vector.fragment<lhs> %w_vsa3 shape [%c16, %c16] : vector<16xf16>
-            %w_rma3 = vector.mma %w_vma3, %w_pt, %w_os3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+            %w_rma3 = template.apply<@llm.platform.mma.f16_f32x8.masked_vr>(%w_vrow3, %c0, %w_vtview, %w_mka, %w_zero16h, %w_pth, %w_os3) : (index, index, view<512x16xf16>, vector<16xi1>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
             %w_sela3 = scf.select %w_cka, %w_rma3, %w_os3 : vector<8xf32>
             scf.yield %w_sela0, %w_sela1, %w_sela2, %w_sela3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
           } else {
@@ -2942,25 +2927,13 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.paged16.h
           %w_ckbd = scalar.andi %w_cisb, %w_true : i1
           %w_ckb = scalar.andi %w_ckbd, %w_on : i1
           %w_xb0, %w_xb1, %w_xb2, %w_xb3 = scf.if %w_onb -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) {
-            %w_vlb0 = vector.fragment.load<lhs> %w_vtview[%w_vrow0, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
-            %w_vsb0 = vector.select %w_mkb, %w_vlb0, %w_zero16h : vector<16xf16>
-            %w_vmb0 = vector.fragment<lhs> %w_vsb0 shape [%c16, %c16] : vector<16xf16>
-            %w_rmb0 = vector.mma %w_vmb0, %w_pt, %w_xa0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+            %w_rmb0 = template.apply<@llm.platform.mma.f16_f32x8.masked_vr>(%w_vrow0, %c0, %w_vtview, %w_mkb, %w_zero16h, %w_pth, %w_xa0) : (index, index, view<512x16xf16>, vector<16xi1>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
             %w_selb0 = scf.select %w_ckb, %w_rmb0, %w_xa0 : vector<8xf32>
-            %w_vlb1 = vector.fragment.load<lhs> %w_vtview[%w_vrow1, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
-            %w_vsb1 = vector.select %w_mkb, %w_vlb1, %w_zero16h : vector<16xf16>
-            %w_vmb1 = vector.fragment<lhs> %w_vsb1 shape [%c16, %c16] : vector<16xf16>
-            %w_rmb1 = vector.mma %w_vmb1, %w_pt, %w_xa1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+            %w_rmb1 = template.apply<@llm.platform.mma.f16_f32x8.masked_vr>(%w_vrow1, %c0, %w_vtview, %w_mkb, %w_zero16h, %w_pth, %w_xa1) : (index, index, view<512x16xf16>, vector<16xi1>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
             %w_selb1 = scf.select %w_ckb, %w_rmb1, %w_xa1 : vector<8xf32>
-            %w_vlb2 = vector.fragment.load<lhs> %w_vtview[%w_vrow2, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
-            %w_vsb2 = vector.select %w_mkb, %w_vlb2, %w_zero16h : vector<16xf16>
-            %w_vmb2 = vector.fragment<lhs> %w_vsb2 shape [%c16, %c16] : vector<16xf16>
-            %w_rmb2 = vector.mma %w_vmb2, %w_pt, %w_xa2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+            %w_rmb2 = template.apply<@llm.platform.mma.f16_f32x8.masked_vr>(%w_vrow2, %c0, %w_vtview, %w_mkb, %w_zero16h, %w_pth, %w_xa2) : (index, index, view<512x16xf16>, vector<16xi1>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
             %w_selb2 = scf.select %w_ckb, %w_rmb2, %w_xa2 : vector<8xf32>
-            %w_vlb3 = vector.fragment.load<lhs> %w_vtview[%w_vrow3, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
-            %w_vsb3 = vector.select %w_mkb, %w_vlb3, %w_zero16h : vector<16xf16>
-            %w_vmb3 = vector.fragment<lhs> %w_vsb3 shape [%c16, %c16] : vector<16xf16>
-            %w_rmb3 = vector.mma %w_vmb3, %w_pt, %w_xa3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+            %w_rmb3 = template.apply<@llm.platform.mma.f16_f32x8.masked_vr>(%w_vrow3, %c0, %w_vtview, %w_mkb, %w_zero16h, %w_pth, %w_xa3) : (index, index, view<512x16xf16>, vector<16xi1>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
             %w_selb3 = scf.select %w_ckb, %w_rmb3, %w_xa3 : vector<8xf32>
             scf.yield %w_selb0, %w_selb1, %w_selb2, %w_selb3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
           } else {
@@ -2968,17 +2941,13 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.paged16.h
           }
           scf.yield %w_xb0, %w_xb1, %w_xb2, %w_xb3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
         } else {
-          %w_vl0 = vector.fragment.load<lhs> %w_vtview[%w_vrow0, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
-          %w_rp0 = vector.mma %w_vl0, %w_pt, %w_os0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+          %w_rp0 = template.apply<@llm.platform.mma.logical.71a2181f47d0>(%w_vrow0, %c0, %c16, %c16, %w_vtview, %w_pth, %w_os0) : (index, index, index, index, view<512x16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
           %w_rs0 = scf.select %w_on, %w_rp0, %w_os0 : vector<8xf32>
-          %w_vl1 = vector.fragment.load<lhs> %w_vtview[%w_vrow1, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
-          %w_rp1 = vector.mma %w_vl1, %w_pt, %w_os1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+          %w_rp1 = template.apply<@llm.platform.mma.logical.71a2181f47d0>(%w_vrow1, %c0, %c16, %c16, %w_vtview, %w_pth, %w_os1) : (index, index, index, index, view<512x16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
           %w_rs1 = scf.select %w_on, %w_rp1, %w_os1 : vector<8xf32>
-          %w_vl2 = vector.fragment.load<lhs> %w_vtview[%w_vrow2, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
-          %w_rp2 = vector.mma %w_vl2, %w_pt, %w_os2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+          %w_rp2 = template.apply<@llm.platform.mma.logical.71a2181f47d0>(%w_vrow2, %c0, %c16, %c16, %w_vtview, %w_pth, %w_os2) : (index, index, index, index, view<512x16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
           %w_rs2 = scf.select %w_on, %w_rp2, %w_os2 : vector<8xf32>
-          %w_vl3 = vector.fragment.load<lhs> %w_vtview[%w_vrow3, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
-          %w_rp3 = vector.mma %w_vl3, %w_pt, %w_os3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+          %w_rp3 = template.apply<@llm.platform.mma.logical.71a2181f47d0>(%w_vrow3, %c0, %c16, %c16, %w_vtview, %w_pth, %w_os3) : (index, index, index, index, view<512x16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
           %w_rs3 = scf.select %w_on, %w_rp3, %w_os3 : vector<8xf32>
           scf.yield %w_rs0, %w_rs1, %w_rs2, %w_rs3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
         }

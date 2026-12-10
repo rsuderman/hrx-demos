@@ -1,11 +1,21 @@
 # Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
+load("@hrx_system//build_tools/bazel:cc_test.bzl", "cc_test")
 load("//build_tools:loom_merge.bzl", "loom_merge")
 
 package(default_visibility = ["//visibility:public"])
 
+cc_test(
+    name = "mma_abi_test",
+    srcs = ["mma_abi_test.cc"],
+    data = glob(["**/*.loom"]),
+    deps = ["@googletest//:gtest_main"],
+)
+
 exports_files([
     "targets.loom",
+    "targets_gfx1151.loom",
+    "wmma_abi.loom",
     "flat_post_add_scaled_f16.loom",
     "attention_h128_rows.loom",
     "attention_decode.loom",
@@ -28,6 +38,16 @@ loom_merge(
 loom_merge(
     name = "targets",
     srcs = ["targets.loom"],
+)
+
+loom_merge(
+    name = "targets_gfx1151",
+    srcs = ["targets_gfx1151.loom"],
+)
+
+loom_merge(
+    name = "wmma_abi",
+    srcs = ["wmma_abi.loom"],
 )
 
 filegroup(
@@ -67,7 +87,6 @@ loom_merge(
     srcs = [
         "attention_h128_rows.loom",
         "attention_flash_h64_h128.loom",
-        "//lib/platforms/amdgpu/gfx11/matrix:nonnegative_sources",
         "//lib/kernels/attention:split_context_h128.loom",
         "//lib/programs/decoder:attention_gqa2.loom",
         "//lib/programs/decoder:attention_prefill.loom",

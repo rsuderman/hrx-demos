@@ -76,6 +76,31 @@ std::string Read(const fs::path &path) {
   EXPECT_TRUE(stream) << path;
   return {std::istreambuf_iterator<char>(stream), {}};
 }
+
+bool LinkConfiguredProductsWithMma(
+    loomc_context_t *context, loomc_workspace_t *workspace,
+    const std::string &configuration,
+    const std::vector<std::string> &product_paths,
+    const std::vector<const char *> &roots, bool normalize_numerical,
+    loomc_module_t **out, std::string *error,
+    bool *resources_unavailable = nullptr, bool *internal_error = nullptr,
+    const hrx::loom::LateConfiguration &late = {},
+    loomc_module_t *first_product = nullptr) {
+  auto complete = product_paths;
+  for (const auto &path : product_paths) {
+    const auto marker = path.rfind("/lib/");
+    if (marker == std::string::npos)
+      continue;
+    const auto provider =
+        path.substr(0, marker) + "/lib/platforms/amdgpu/gfx11/wmma_abi.loom";
+    if (std::find(complete.begin(), complete.end(), provider) == complete.end())
+      complete.push_back(provider);
+    break;
+  }
+  return hrx::loomify_gguf::LinkConfiguredProducts(
+      context, workspace, configuration, complete, roots, normalize_numerical,
+      out, error, resources_unavailable, internal_error, late, first_product);
+}
 // Shared synthetic H64 geometry; real checkpoint answers remain separate.
 bool Qwen2H64Facts(hrx::model::ModelDescriptor *facts, std::string *error) {
   auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(1536, 1, 8960);
@@ -190,9 +215,12 @@ protected:
               const char *expected_error = nullptr) {
     loomc_module_t *module = nullptr;
     std::string error;
-    const bool success =
-        LinkConfiguredProducts(context.get(), workspace.get(), source, products,
-                               {"proof.root"}, true, &module, &error);
+    auto complete_products = products;
+    complete_products.push_back(
+        Product("lib/platforms/amdgpu/gfx11/wmma_abi.loom"));
+    const bool success = LinkConfiguredProductsWithMma(
+        context.get(), workspace.get(), source, complete_products,
+        {"proof.root"}, true, &module, &error);
     EXPECT_EQ(success, expected) << error;
     if (!expected) {
       EXPECT_EQ(module, nullptr);
@@ -1190,7 +1218,7 @@ TEST_P(LinkedConfigTest, MellumPrefillPreservesActualWindowMapAndLatePool) {
   for (const auto *provider : SelectArchitectureProducts("mellum", *platform))
     products.push_back(Product(provider));
   loomc_module_t *raw = nullptr;
-  ASSERT_TRUE(LinkConfiguredProducts(
+  ASSERT_TRUE(LinkConfiguredProductsWithMma(
       context.get(), workspace.get(), facts.source, products,
       {"generated.mellum_epoch"}, true, &raw, &error, nullptr, nullptr,
       facts.runtime_pool_defaults))
@@ -1376,7 +1404,7 @@ TEST_P(LinkedConfigTest, GatedPrefillSupportsLfm3LatePoolGlobalAndLocalPolicy) {
     products.push_back(Product(provider));
   const std::string root = "generated.lfm3_epoch";
   loomc_module_t *raw = nullptr;
-  ASSERT_TRUE(LinkConfiguredProducts(
+  ASSERT_TRUE(LinkConfiguredProductsWithMma(
       context.get(), workspace.get(), facts.source, products, {root.c_str()},
       true, &raw, &error, nullptr, nullptr, facts.runtime_pool_defaults))
       << error;
@@ -1956,10 +1984,10 @@ TEST_P(LinkedConfigTest, OrdinaryGroupedPrefillRetainsCheckedLatePoolRoutes) {
            SelectArchitectureProducts(descriptor.family, *platform))
         products.push_back(Product(provider));
       loomc_module_t *raw = nullptr;
-      ASSERT_TRUE(LinkConfiguredProducts(context.get(), workspace.get(),
-                                         facts.source, products, {root.c_str()},
-                                         true, &raw, &error, nullptr, nullptr,
-                                         facts.runtime_pool_defaults))
+      ASSERT_TRUE(LinkConfiguredProductsWithMma(
+          context.get(), workspace.get(), facts.source, products,
+          {root.c_str()}, true, &raw, &error, nullptr, nullptr,
+          facts.runtime_pool_defaults))
           << error;
       Module module(raw, loomc_module_release);
       const auto text = Text(module.get());
@@ -2102,6 +2130,15 @@ TEST_P(LinkedConfigTest, ProductionPlatformProductsRejectEmptyAndDuplicates) {
   platform = *actual_platform;
   platform.products.push_back(nullptr);
   expect_failure(platform, "empty platform product");
+  platform = *actual_platform;
+  platform.mma_product = nullptr;
+  expect_failure(platform, "platform MMA ABI and provider product disagree");
+  platform = *actual_platform;
+  platform.isa.mma = MmaAbi::kNone;
+  expect_failure(platform, "platform MMA ABI and provider product disagree");
+  platform = *actual_platform;
+  platform.isa.mma = MmaAbi::kWmmaGfx12;
+  expect_failure(platform, "platform MMA ABI has no matching provider product");
 }
 TEST_P(LinkedConfigTest, ActualQwen3CallersAllocateAndPreparePaddedRows) {
   ConfigurationFacts facts;
@@ -2113,7 +2150,7 @@ TEST_P(LinkedConfigTest, ActualQwen3CallersAllocateAndPreparePaddedRows) {
     const auto name =
         std::string("validated.qwen3.") + (ffn ? "ffn0" : "attention0");
     loomc_module_t *raw = nullptr;
-    ASSERT_TRUE(LinkConfiguredProducts(
+    ASSERT_TRUE(LinkConfiguredProductsWithMma(
         context.get(), workspace.get(), facts.source,
         {Product("lib/architectures/qwen3/layer_fixture.loombc"),
          Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
@@ -2294,9 +2331,9 @@ TEST_P(LinkedConfigTest,
            SelectArchitectureProducts(descriptor.family, *platform))
         products.push_back(Product(provider));
       loomc_module_t *raw = nullptr;
-      ASSERT_TRUE(LinkConfiguredProducts(context.get(), workspace.get(),
-                                         facts.source, products, {root.c_str()},
-                                         true, &raw, &error))
+      ASSERT_TRUE(LinkConfiguredProductsWithMma(
+          context.get(), workspace.get(), facts.source, products,
+          {root.c_str()}, true, &raw, &error))
           << error;
       Module module(raw, loomc_module_release);
       EXPECT_NE(module, nullptr);
@@ -2336,7 +2373,7 @@ TEST_P(LinkedConfigTest, OrdinarySingletonSelectsOneRowProjectionRequests) {
       const std::string root = capacity == 1 ? "generated.qwen3_epoch"
                                              : "generated.qwen3_decode_epoch";
       loomc_module_t *raw = nullptr;
-      ASSERT_TRUE(LinkConfiguredProducts(
+      ASSERT_TRUE(LinkConfiguredProductsWithMma(
           context.get(), workspace.get(), facts.source,
           {Fragment("lib/architectures/qwen3", "implementation"),
            Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
@@ -2381,7 +2418,7 @@ TEST_P(LinkedConfigTest, OrdinaryShapesSelectActualExecutionRowsAndPolicy) {
     const auto root =
         "generated.qwen3_t" + std::to_string(shape.bucket) + "_epoch";
     loomc_module_t *raw = nullptr;
-    ASSERT_TRUE(LinkConfiguredProducts(
+    ASSERT_TRUE(LinkConfiguredProductsWithMma(
         context.get(), workspace.get(), facts.source,
         {Fragment("lib/architectures/qwen3", "implementation"),
          Product("lib/platforms/amdgpu/gfx11/targets.loombc"),
@@ -2425,9 +2462,9 @@ TEST_P(LinkedConfigTest, LlamaAndGemmaBucketsReduceActualEmbeddingRows) {
            SelectArchitectureProducts(descriptor.family, *platform))
         products.push_back(Product(provider));
       loomc_module_t *raw = nullptr;
-      ASSERT_TRUE(LinkConfiguredProducts(context.get(), workspace.get(),
-                                         facts.source, products, {root.c_str()},
-                                         true, &raw, &error))
+      ASSERT_TRUE(LinkConfiguredProductsWithMma(
+          context.get(), workspace.get(), facts.source, products,
+          {root.c_str()}, true, &raw, &error))
           << error;
       Module module(raw, loomc_module_release);
       CheckExecutionRows(module.get(), rows);
@@ -2593,7 +2630,7 @@ TEST_P(LinkedConfigTest, SharedSingletonSelectionPreservesLlamaPolicy) {
            SelectArchitectureProducts(descriptor.family, *platform))
         products.push_back(Product(provider));
       loomc_module_t *raw = nullptr;
-      ASSERT_TRUE(LinkConfiguredProducts(
+      ASSERT_TRUE(LinkConfiguredProductsWithMma(
           context.get(), workspace.get(), facts.source, products,
           {root_name.c_str()}, true, &raw, &error))
           << error;
@@ -2705,7 +2742,7 @@ TEST_P(LinkedConfigTest, NativeSingletonUsesStructuralCapacityAndPool) {
          SelectArchitectureProducts(descriptor.family, *platform))
       products.push_back(Product(provider));
     loomc_module_t *raw = nullptr;
-    ASSERT_TRUE(LinkConfiguredProducts(
+    ASSERT_TRUE(LinkConfiguredProductsWithMma(
         context.get(), workspace.get(), facts.source, products, {root.c_str()},
         true, &raw, &error, nullptr, nullptr, facts.runtime_pool_defaults))
         << error;
@@ -2781,7 +2818,7 @@ TEST_P(LinkedConfigTest, InklingModelMaterializesNestedMmaProviders) {
         "config.def @loomify.publication.terminal_id = 200006 : i32\n";
     const std::string root_name = "generated.inkling2_loop_epoch";
     loomc_module_t *raw = nullptr;
-    ASSERT_TRUE(LinkConfiguredProducts(
+    ASSERT_TRUE(LinkConfiguredProductsWithMma(
         context.get(), workspace.get(), facts.source,
         {Fragment("lib/architectures/inkling2_loop", "implementation"),
          Fragment("lib/platforms/amdgpu/gfx11/experts",
@@ -2822,7 +2859,7 @@ TEST_P(LinkedConfigTest, InklingServingPoolRemainsLateForBothStageRoots) {
   for (const char *name : {"generated.inkling2_loop_epoch",
                            "generated.inkling2_loop_decode_epoch"}) {
     loomc_module_t *raw = nullptr;
-    ASSERT_TRUE(LinkConfiguredProducts(
+    ASSERT_TRUE(LinkConfiguredProductsWithMma(
         context.get(), workspace.get(), facts.source,
         {Fragment("lib/architectures/inkling2_loop", "implementation"),
          Fragment("lib/platforms/amdgpu/gfx11/experts",
@@ -2864,7 +2901,7 @@ TEST_P(LinkedConfigTest, InklingDecodeRootMaterializesDirectExperts) {
                                       ? "generated.inkling2_loop_epoch"
                                       : "generated.inkling2_loop_decode_epoch";
     loomc_module_t *raw = nullptr;
-    ASSERT_TRUE(LinkConfiguredProducts(
+    ASSERT_TRUE(LinkConfiguredProductsWithMma(
         context.get(), workspace.get(), facts.source,
         {Fragment("lib/architectures/inkling2_loop", "implementation"),
          Fragment("lib/platforms/amdgpu/gfx11/experts",
@@ -2899,7 +2936,7 @@ TEST_P(LinkedConfigTest,
     for (const char *root : {"generated.inkling2_loop_epoch",
                              "generated.inkling2_loop_decode_epoch"}) {
       loomc_module_t *raw = nullptr;
-      ASSERT_TRUE(LinkConfiguredProducts(
+      ASSERT_TRUE(LinkConfiguredProductsWithMma(
           context.get(), workspace.get(), facts.source,
           {Fragment("lib/architectures/inkling2_loop", "implementation"),
            Fragment("lib/platforms/amdgpu/gfx11/experts",
@@ -2936,7 +2973,7 @@ TEST_P(LinkedConfigTest, InklingRawEpsilonDoesNotChangeSelectedNormalization) {
         "config.def @loomify.publication.raw_first = 200006 : i32\n"
         "config.def @loomify.publication.terminal_id = 200006 : i32\n";
     loomc_module_t *raw = nullptr;
-    ASSERT_TRUE(LinkConfiguredProducts(
+    ASSERT_TRUE(LinkConfiguredProductsWithMma(
         context.get(), workspace.get(), facts.source,
         {Fragment("lib/architectures/inkling2_loop", "implementation"),
          Fragment("lib/platforms/amdgpu/gfx11/experts",
@@ -3189,7 +3226,7 @@ TEST_P(LinkedConfigTest, ConflictingDefinitionFailsNativeLink) {
                       kAlignment + " = 128 : index\n";
   loomc_module_t *raw = nullptr;
   std::string error;
-  const auto success = LinkConfiguredProducts(
+  const auto success = LinkConfiguredProductsWithMma(
       context.get(), workspace.get(), source, MatrixProducts(), {"proof.root"},
       true, &raw, &error);
   Module module(raw, loomc_module_release);
@@ -3291,7 +3328,7 @@ TEST_P(LinkedConfigTest, LagunaPrefillPreservesActualWindowMapAndLatePool) {
   for (const auto *provider : SelectArchitectureProducts("laguna", *platform))
     products.push_back(Product(provider));
   loomc_module_t *raw = nullptr;
-  ASSERT_TRUE(LinkConfiguredProducts(
+  ASSERT_TRUE(LinkConfiguredProductsWithMma(
       context.get(), workspace.get(), facts.source, products,
       {"generated.laguna_epoch"}, true, &raw, &error, nullptr, nullptr,
       facts.runtime_pool_defaults))
@@ -3873,7 +3910,7 @@ TEST_P(LinkedConfigTest, Qwen2VlG7PrefillUsesCanonicalTextProductsAndLatePool) {
   for (const auto *provider : SelectArchitectureProducts("qwen2vl", *platform))
     products.push_back(Product(provider));
   loomc_module_t *raw = nullptr;
-  ASSERT_TRUE(LinkConfiguredProducts(
+  ASSERT_TRUE(LinkConfiguredProductsWithMma(
       context.get(), workspace.get(), facts.source, products,
       {"generated.qwen2vl_epoch"}, true, &raw, &error, nullptr, nullptr,
       facts.runtime_pool_defaults))
@@ -4232,7 +4269,7 @@ TEST_P(LinkedConfigTest, Phi3G3PrefillPreservesPartialFactorsAndLatePool) {
     for (const auto *provider : SelectArchitectureProducts("phi3", *platform))
       products.push_back(Product(provider));
     loomc_module_t *raw = nullptr;
-    ASSERT_TRUE(LinkConfiguredProducts(
+    ASSERT_TRUE(LinkConfiguredProductsWithMma(
         context.get(), workspace.get(), facts.source, products,
         {"generated.phi3_epoch"}, true, &raw, &error, nullptr, nullptr,
         facts.runtime_pool_defaults))
@@ -4298,7 +4335,7 @@ TEST_P(LinkedConfigTest, Phi3NonG3PrefillKeepsNativeOwner) {
   for (const auto *provider : SelectArchitectureProducts("phi3", *platform))
     products.push_back(Product(provider));
   loomc_module_t *raw = nullptr;
-  ASSERT_TRUE(LinkConfiguredProducts(
+  ASSERT_TRUE(LinkConfiguredProductsWithMma(
       context.get(), workspace.get(), facts.source, products,
       {"generated.phi3_epoch"}, true, &raw, &error))
       << error;

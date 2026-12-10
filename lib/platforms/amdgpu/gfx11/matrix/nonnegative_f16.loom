@@ -1,7 +1,8 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-// Finite cancellation-sensitive WMMA arithmetic; callers own finite admission.
+template.decl @llm.platform.mma.logical.acfba6679be0(%lhs: vector<16xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
 
+// Finite cancellation-sensitive WMMA arithmetic; callers own finite admission.
 func.def inline @llm_gfx11_nonnegative_f16_parts(%v: vector<16xf16>) -> (vector<16xf16>, vector<16xf16>) {
   %z = vector.splatf 0.0 : vector<16xf16>
   %m = vector.absf %v : vector<16xf16>
@@ -15,14 +16,10 @@ func.def inline @llm_gfx11_nonnegative_mma_partial(%ap: vector<16xf16>, %an: vec
   %c16 = index.constant 16 : index
   %z = vector.splatf 0.0 : vector<8xf32>
   %zero = vector.fragment<init> %z shape [%c16, %c16] : vector<8xf32>
-  %afp = vector.fragment<lhs> %ap shape [%c16, %c16] : vector<16xf16>
-  %afn = vector.fragment<lhs> %an shape [%c16, %c16] : vector<16xf16>
-  %bfp = vector.fragment<rhs> %bp shape [%c16, %c16] : vector<16xf16>
-  %bfn = vector.fragment<rhs> %bn shape [%c16, %c16] : vector<16xf16>
-  %pp = vector.mma %afp, %bfp, %zero : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %pn = vector.mma %afp, %bfn, %zero : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %np = vector.mma %afn, %bfp, %zero : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %nn = vector.mma %afn, %bfn, %zero : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %pp = template.apply<@llm.platform.mma.logical.acfba6679be0>(%ap, %bp, %zero) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %pn = template.apply<@llm.platform.mma.logical.acfba6679be0>(%ap, %bn, %zero) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %np = template.apply<@llm.platform.mma.logical.acfba6679be0>(%an, %bp, %zero) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %nn = template.apply<@llm.platform.mma.logical.acfba6679be0>(%an, %bn, %zero) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
   %positive = vector.addf %pp, %nn : vector<8xf32>
   %negative = vector.addf %pn, %np : vector<8xf32>
   %contribution = vector.subf %positive, %negative : vector<8xf32>

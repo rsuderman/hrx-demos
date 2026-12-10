@@ -1,5 +1,13 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+template.decl @llm.platform.mma.logical.0bb19b5b4f4a(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x64xf16, %lhs_type0>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<16x256xf16>, %accumulator: vector<8xf16>) -> (vector<8xf16>)
+
+template.decl @llm.platform.mma.logical.564b8ec2344c(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x256xf16>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<256x16xf16, %rhs_type0>, %accumulator: vector<4xf32>) -> (vector<4xf32>)
+
+template.decl @llm.platform.mma.logical.64e938c3816b(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x64xf16, %lhs_type0>, %rhs_type0: index, %rhs_type1: index, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<[%rhs_type0]x[%rhs_type1]xf16>, %accumulator: vector<8xf16>) -> (vector<8xf16>)
+
+template.decl @llm.platform.mma.logical.c9903b5f38c7(%lhs_type0: index, %lhs_type1: index, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<[%lhs_type0]x[%lhs_type1]xf16>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<256x16xf16, %rhs_type0>, %accumulator: vector<4xf32>) -> (vector<4xf32>)
+
 // Exact maintained H256/F16 wave64 schedule; model configuration belongs to the caller.
 func.decl @qwen38_kv_position(%logical_capacity: index, %map: buffer, %map_origin: offset, %position: index, %pool_capacity: index) -> (index)
 
@@ -225,9 +233,7 @@ template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmm
     %score_init = vector.fragment<init> %score_init_values shape [%m, %n] : vector<4xf32>
     %score_fragment = scf.for %head_tile = [%c0 to %c256 step %c16](%score_accumulator = %score_init : vector<4xf32>) -> (vector<4xf32>) unroll schedule(recurrence) {
       %key_channel = index.add %key_value_head_base, %head_tile : index
-      %key_fragment = vector.fragment.load<lhs> %key_view[%score_key_origin, %key_channel] shape [%m, %k] : view<[%physical_capacity]x[%shape_kv_size]xf16> -> vector<16xf16>
-      %query_fragment = vector.fragment.load<rhs> %query_transposed_view[%head_tile, %c0] shape [%k, %n] : view<256x16xf16, %query_transposed_layout> -> vector<16xf16>
-      %next_score_accumulator = vector.mma %key_fragment, %query_fragment, %score_accumulator : vector<16xf16>, vector<16xf16>, vector<4xf32>
+      %next_score_accumulator = template.apply<@llm.platform.mma.logical.c9903b5f38c7>(%physical_capacity, %shape_kv_size, %score_key_origin, %key_channel, %m, %k, %key_view, %query_transposed_layout, %head_tile, %c0, %k, %n, %query_transposed_view, %score_accumulator) : (index, index, index, index, index, index, view<[%physical_capacity]x[%shape_kv_size]xf16>, encoding<layout>, index, index, index, index, view<256x16xf16, %query_transposed_layout>, vector<4xf32>) -> (vector<4xf32>)
       scf.yield %next_score_accumulator : vector<4xf32>
     }
     vector.fragment.store<result> %score_fragment, %score_stage_view[%subgroup_score_column, %c0] shape [%m, %n] : vector<4xf32>, view<64x24xf32>
@@ -283,9 +289,7 @@ template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmm
       %product_fragment = scf.for %key_tile = [%c0 to %c64 step %c16](%product_accumulator = %product_init : vector<8xf16>) -> (vector<8xf16>) unroll schedule(recurrence) {
         %value_token0 = index.add %physical_key_origin, %key_tile : index
         %value_token = index.assume %value_token0 [lt(%value_token0, %last_full_key_tile_start)] : index
-        %probability_fragment = vector.fragment.load<lhs> %probability_stage_view[%c0, %key_tile] shape [%m, %k] : view<16x64xf16, %probability_transposed_layout> -> vector<16xf16>
-        %value_fragment = vector.fragment.load<rhs> %value_view[%value_token, %value_channel] shape [%k, %n] : view<[%physical_capacity]x[%shape_kv_size]xf16> -> vector<16xf16>
-        %next_product_accumulator = vector.mma %probability_fragment, %value_fragment, %product_accumulator : vector<16xf16>, vector<16xf16>, vector<8xf16>
+        %next_product_accumulator = template.apply<@llm.platform.mma.logical.64e938c3816b>(%probability_transposed_layout, %c0, %key_tile, %m, %k, %probability_stage_view, %physical_capacity, %shape_kv_size, %value_token, %value_channel, %k, %n, %value_view, %product_accumulator) : (encoding<layout>, index, index, index, index, view<16x64xf16, %probability_transposed_layout>, index, index, index, index, index, index, view<[%physical_capacity]x[%shape_kv_size]xf16>, vector<8xf16>) -> (vector<8xf16>)
         scf.yield %next_product_accumulator : vector<8xf16>
       }
       vector.fragment.store<result> %product_fragment, %product_stage_view[%c0, %subgroup_product_channel] shape [%m, %n] : vector<8xf16>, view<16x64xf16>
@@ -341,9 +345,7 @@ template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmm
       %tail_score_init_values = vector.splatf 0.0 : vector<4xf32>
       %tail_score_init = vector.fragment<init> %tail_score_init_values shape [%m, %n] : vector<4xf32>
       %tail_score_fragment = scf.for %head_tile = [%c0 to %c256 step %c16](%score_accumulator = %tail_score_init : vector<4xf32>) -> (vector<4xf32>) unroll schedule(recurrence) {
-        %key_fragment = vector.fragment.load<lhs> %tail_key_value_stage_view[%c0, %head_tile] shape [%m, %k] : view<16x256xf16> -> vector<16xf16>
-        %query_fragment = vector.fragment.load<rhs> %query_transposed_view[%head_tile, %c0] shape [%k, %n] : view<256x16xf16, %query_transposed_layout> -> vector<16xf16>
-        %next_score_accumulator = vector.mma %key_fragment, %query_fragment, %score_accumulator : vector<16xf16>, vector<16xf16>, vector<4xf32>
+        %next_score_accumulator = template.apply<@llm.platform.mma.logical.564b8ec2344c>(%c0, %head_tile, %m, %k, %tail_key_value_stage_view, %query_transposed_layout, %head_tile, %c0, %k, %n, %query_transposed_view, %score_accumulator) : (index, index, index, index, view<16x256xf16>, encoding<layout>, index, index, index, index, view<256x16xf16, %query_transposed_layout>, vector<4xf32>) -> (vector<4xf32>)
         scf.yield %next_score_accumulator : vector<4xf32>
       }
       vector.fragment.store<result> %tail_score_fragment, %score_stage_view[%c0, %c0] shape [%m, %n] : vector<4xf32>, view<64x24xf32>
@@ -420,9 +422,7 @@ template.def<@llm.attention.prefill_wmma_h256> device @llm_attention_prefill_wmm
       %value_channel = index.add %output_tile_channel, %subgroup_product_channel : index
       %product_init = vector.fragment<init> %c0_f16x8 shape [%m, %n] : vector<8xf16>
       %product_fragment = scf.for %key_tile = [%c0 to %c16 step %c16](%product_accumulator = %product_init : vector<8xf16>) -> (vector<8xf16>) unroll schedule(recurrence) {
-        %probability_fragment = vector.fragment.load<lhs> %probability_stage_view[%c0, %key_tile] shape [%m, %k] : view<16x64xf16, %probability_transposed_layout> -> vector<16xf16>
-        %value_fragment = vector.fragment.load<rhs> %tail_key_value_stage_view[%key_tile, %value_channel] shape [%k, %n] : view<16x256xf16> -> vector<16xf16>
-        %next_product_accumulator = vector.mma %probability_fragment, %value_fragment, %product_accumulator : vector<16xf16>, vector<16xf16>, vector<8xf16>
+        %next_product_accumulator = template.apply<@llm.platform.mma.logical.0bb19b5b4f4a>(%probability_transposed_layout, %c0, %key_tile, %m, %k, %probability_stage_view, %key_tile, %value_channel, %k, %n, %tail_key_value_stage_view, %product_accumulator) : (encoding<layout>, index, index, index, index, view<16x64xf16, %probability_transposed_layout>, index, index, index, index, view<16x256xf16>, vector<8xf16>) -> (vector<8xf16>)
         scf.yield %next_product_accumulator : vector<8xf16>
       }
       vector.fragment.store<result> %product_fragment, %product_stage_view[%c0, %subgroup_product_channel] shape [%m, %n] : vector<8xf16>, view<16x64xf16>

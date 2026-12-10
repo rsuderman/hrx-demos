@@ -1,7 +1,14 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-// Derived from the ggml-hrx Head128 chunked gated DeltaNet scan.
+template.decl @llm.platform.mma.logical.3a69dcc0ec98(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x128xf16, %lhs_type0>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<128x16xf16, %rhs_type0>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
 
+template.decl @llm.platform.mma.logical.57dd4525ffe7(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x128xf16, %lhs_type0>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<128x16xf16, %rhs_type0>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.decl @llm.platform.mma.logical.acfba6679be0(%lhs: vector<16xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.decl @llm.platform.mma.logical.b3d22f9bfb17(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x16xf16, %lhs_type0>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<16x128xf16, %rhs_type0>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+// Derived from the ggml-hrx Head128 chunked gated DeltaNet scan.
 config.decl @qwen.model.gdn_head_size : index
 
 config.decl @qwen.model.gdn_value_heads : index
@@ -563,104 +570,48 @@ template.def<@llm.gdn.chunked_recurrence.body> device @gdn_chunked_recurrence_bo
     // ---- matmuls ----------------------------------------------------------
     %ma_a0 = vector.fragment<init> %fz8 shape [%k16, %k16] : vector<8xf32>
     %mb_a0 = vector.fragment<init> %fz8 shape [%k16, %k16] : vector<8xf32>
-    %ma_l0 = vector.fragment.load<lhs> %sh_lhs[%k0, %k0] shape [%k16, %k16] : view<16x128xf16, %lay_colrow> -> vector<16xf16>
-    %ma_r0 = vector.fragment.load<rhs> %km_rhs[%k0, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %ma_a1 = vector.mma %ma_l0, %ma_r0, %ma_a0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %mb_r0 = vector.fragment.load<rhs> %qm_rhs[%k0, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %mb_a1 = vector.mma %ma_l0, %mb_r0, %mb_a0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %ma_l1 = vector.fragment.load<lhs> %sh_lhs[%k0, %k16] shape [%k16, %k16] : view<16x128xf16, %lay_colrow> -> vector<16xf16>
-    %ma_r1 = vector.fragment.load<rhs> %km_rhs[%k16, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %ma_a2 = vector.mma %ma_l1, %ma_r1, %ma_a1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %mb_r1 = vector.fragment.load<rhs> %qm_rhs[%k16, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %mb_a2 = vector.mma %ma_l1, %mb_r1, %mb_a1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %ma_l2 = vector.fragment.load<lhs> %sh_lhs[%k0, %k32] shape [%k16, %k16] : view<16x128xf16, %lay_colrow> -> vector<16xf16>
-    %ma_r2 = vector.fragment.load<rhs> %km_rhs[%k32, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %ma_a3 = vector.mma %ma_l2, %ma_r2, %ma_a2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %mb_r2 = vector.fragment.load<rhs> %qm_rhs[%k32, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %mb_a3 = vector.mma %ma_l2, %mb_r2, %mb_a2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %ma_l3 = vector.fragment.load<lhs> %sh_lhs[%k0, %k48] shape [%k16, %k16] : view<16x128xf16, %lay_colrow> -> vector<16xf16>
-    %ma_r3 = vector.fragment.load<rhs> %km_rhs[%k48, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %ma_a4 = vector.mma %ma_l3, %ma_r3, %ma_a3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %mb_r3 = vector.fragment.load<rhs> %qm_rhs[%k48, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %mb_a4 = vector.mma %ma_l3, %mb_r3, %mb_a3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    %ma_a1 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k0, %k16, %k16, %sh_lhs, %lay_rowtok, %k0, %k0, %k16, %k16, %km_rhs, %ma_a0) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %mb_a1 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k0, %k16, %k16, %sh_lhs, %lay_rowtok, %k0, %k0, %k16, %k16, %qm_rhs, %mb_a0) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %ma_a2 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k16, %k16, %k16, %sh_lhs, %lay_rowtok, %k16, %k0, %k16, %k16, %km_rhs, %ma_a1) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %mb_a2 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k16, %k16, %k16, %sh_lhs, %lay_rowtok, %k16, %k0, %k16, %k16, %qm_rhs, %mb_a1) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %ma_a3 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k32, %k16, %k16, %sh_lhs, %lay_rowtok, %k32, %k0, %k16, %k16, %km_rhs, %ma_a2) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %mb_a3 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k32, %k16, %k16, %sh_lhs, %lay_rowtok, %k32, %k0, %k16, %k16, %qm_rhs, %mb_a2) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %ma_a4 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k48, %k16, %k16, %sh_lhs, %lay_rowtok, %k48, %k0, %k16, %k16, %km_rhs, %ma_a3) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %mb_a4 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k48, %k16, %k16, %sh_lhs, %lay_rowtok, %k48, %k0, %k16, %k16, %qm_rhs, %mb_a3) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
     kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)
-    %ma_l4 = vector.fragment.load<lhs> %sh_lhs[%k0, %k64] shape [%k16, %k16] : view<16x128xf16, %lay_colrow> -> vector<16xf16>
-    %ma_r4 = vector.fragment.load<rhs> %km_rhs[%k64, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %ma_a5 = vector.mma %ma_l4, %ma_r4, %ma_a4 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %mb_r4 = vector.fragment.load<rhs> %qm_rhs[%k64, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %mb_a5 = vector.mma %ma_l4, %mb_r4, %mb_a4 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %ma_l5 = vector.fragment.load<lhs> %sh_lhs[%k0, %k80] shape [%k16, %k16] : view<16x128xf16, %lay_colrow> -> vector<16xf16>
-    %ma_r5 = vector.fragment.load<rhs> %km_rhs[%k80, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %ma_a6 = vector.mma %ma_l5, %ma_r5, %ma_a5 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %mb_r5 = vector.fragment.load<rhs> %qm_rhs[%k80, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %mb_a6 = vector.mma %ma_l5, %mb_r5, %mb_a5 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %ma_l6 = vector.fragment.load<lhs> %sh_lhs[%k0, %k96] shape [%k16, %k16] : view<16x128xf16, %lay_colrow> -> vector<16xf16>
-    %ma_r6 = vector.fragment.load<rhs> %km_rhs[%k96, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %ma_a7 = vector.mma %ma_l6, %ma_r6, %ma_a6 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %mb_r6 = vector.fragment.load<rhs> %qm_rhs[%k96, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %mb_a7 = vector.mma %ma_l6, %mb_r6, %mb_a6 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %ma_l7 = vector.fragment.load<lhs> %sh_lhs[%k0, %k112] shape [%k16, %k16] : view<16x128xf16, %lay_colrow> -> vector<16xf16>
-    %ma_r7 = vector.fragment.load<rhs> %km_rhs[%k112, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %ma_a8 = vector.mma %ma_l7, %ma_r7, %ma_a7 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-    %mb_r7 = vector.fragment.load<rhs> %qm_rhs[%k112, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-    %mb_a8 = vector.mma %ma_l7, %mb_r7, %mb_a7 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    %ma_a5 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k64, %k16, %k16, %sh_lhs, %lay_rowtok, %k64, %k0, %k16, %k16, %km_rhs, %ma_a4) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %mb_a5 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k64, %k16, %k16, %sh_lhs, %lay_rowtok, %k64, %k0, %k16, %k16, %qm_rhs, %mb_a4) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %ma_a6 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k80, %k16, %k16, %sh_lhs, %lay_rowtok, %k80, %k0, %k16, %k16, %km_rhs, %ma_a5) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %mb_a6 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k80, %k16, %k16, %sh_lhs, %lay_rowtok, %k80, %k0, %k16, %k16, %qm_rhs, %mb_a5) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %ma_a7 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k96, %k16, %k16, %sh_lhs, %lay_rowtok, %k96, %k0, %k16, %k16, %km_rhs, %ma_a6) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %mb_a7 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k96, %k16, %k16, %sh_lhs, %lay_rowtok, %k96, %k0, %k16, %k16, %qm_rhs, %mb_a6) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %ma_a8 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k112, %k16, %k16, %sh_lhs, %lay_rowtok, %k112, %k0, %k16, %k16, %km_rhs, %ma_a7) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+    %mb_a8 = template.apply<@llm.platform.mma.logical.57dd4525ffe7>(%lay_colrow, %k0, %k112, %k16, %k16, %sh_lhs, %lay_rowtok, %k112, %k0, %k16, %k16, %qm_rhs, %mb_a7) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_colrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
     vector.fragment.store<result> %ma_a8, %a_res[%k0, %k0] shape [%k16, %k16] : vector<8xf32>, view<16x16xf32, %lay_tile>
     vector.fragment.store<result> %mb_a8, %b_res[%k0, %k0] shape [%k16, %k16] : vector<8xf32>, view<16x16xf32, %lay_tile>
     // G and QK are per head, so the two waves take one each.
     scf.if %is_w0 {
       %mg_a0 = vector.fragment<init> %fz8 shape [%k16, %k16] : vector<8xf32>
-      %mg_l0 = vector.fragment.load<lhs> %km_lhs[%k0, %k0] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mg_r0 = vector.fragment.load<rhs> %km_rhs[%k0, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mg_a1 = vector.mma %mg_l0, %mg_r0, %mg_a0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mg_l1 = vector.fragment.load<lhs> %km_lhs[%k0, %k16] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mg_r1 = vector.fragment.load<rhs> %km_rhs[%k16, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mg_a2 = vector.mma %mg_l1, %mg_r1, %mg_a1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mg_l2 = vector.fragment.load<lhs> %km_lhs[%k0, %k32] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mg_r2 = vector.fragment.load<rhs> %km_rhs[%k32, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mg_a3 = vector.mma %mg_l2, %mg_r2, %mg_a2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mg_l3 = vector.fragment.load<lhs> %km_lhs[%k0, %k48] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mg_r3 = vector.fragment.load<rhs> %km_rhs[%k48, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mg_a4 = vector.mma %mg_l3, %mg_r3, %mg_a3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mg_l4 = vector.fragment.load<lhs> %km_lhs[%k0, %k64] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mg_r4 = vector.fragment.load<rhs> %km_rhs[%k64, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mg_a5 = vector.mma %mg_l4, %mg_r4, %mg_a4 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mg_l5 = vector.fragment.load<lhs> %km_lhs[%k0, %k80] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mg_r5 = vector.fragment.load<rhs> %km_rhs[%k80, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mg_a6 = vector.mma %mg_l5, %mg_r5, %mg_a5 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mg_l6 = vector.fragment.load<lhs> %km_lhs[%k0, %k96] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mg_r6 = vector.fragment.load<rhs> %km_rhs[%k96, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mg_a7 = vector.mma %mg_l6, %mg_r6, %mg_a6 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mg_l7 = vector.fragment.load<lhs> %km_lhs[%k0, %k112] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mg_r7 = vector.fragment.load<rhs> %km_rhs[%k112, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mg_a8 = vector.mma %mg_l7, %mg_r7, %mg_a7 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %mg_a1 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k0, %k16, %k16, %km_lhs, %lay_rowtok, %k0, %k0, %k16, %k16, %km_rhs, %mg_a0) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mg_a2 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k16, %k16, %k16, %km_lhs, %lay_rowtok, %k16, %k0, %k16, %k16, %km_rhs, %mg_a1) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mg_a3 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k32, %k16, %k16, %km_lhs, %lay_rowtok, %k32, %k0, %k16, %k16, %km_rhs, %mg_a2) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mg_a4 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k48, %k16, %k16, %km_lhs, %lay_rowtok, %k48, %k0, %k16, %k16, %km_rhs, %mg_a3) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mg_a5 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k64, %k16, %k16, %km_lhs, %lay_rowtok, %k64, %k0, %k16, %k16, %km_rhs, %mg_a4) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mg_a6 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k80, %k16, %k16, %km_lhs, %lay_rowtok, %k80, %k0, %k16, %k16, %km_rhs, %mg_a5) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mg_a7 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k96, %k16, %k16, %km_lhs, %lay_rowtok, %k96, %k0, %k16, %k16, %km_rhs, %mg_a6) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mg_a8 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k112, %k16, %k16, %km_lhs, %lay_rowtok, %k112, %k0, %k16, %k16, %km_rhs, %mg_a7) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
       vector.fragment.store<result> %mg_a8, %gr_res[%k0, %k0] shape [%k16, %k16] : vector<8xf32>, view<16x16xf32, %lay_gram>
     }
     scf.if %is_w1 {
       %mq_a0 = vector.fragment<init> %fz8 shape [%k16, %k16] : vector<8xf32>
-      %mq_l0 = vector.fragment.load<lhs> %km_lhs[%k0, %k0] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mq_r0 = vector.fragment.load<rhs> %qm_rhs[%k0, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mq_a1 = vector.mma %mq_l0, %mq_r0, %mq_a0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mq_l1 = vector.fragment.load<lhs> %km_lhs[%k0, %k16] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mq_r1 = vector.fragment.load<rhs> %qm_rhs[%k16, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mq_a2 = vector.mma %mq_l1, %mq_r1, %mq_a1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mq_l2 = vector.fragment.load<lhs> %km_lhs[%k0, %k32] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mq_r2 = vector.fragment.load<rhs> %qm_rhs[%k32, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mq_a3 = vector.mma %mq_l2, %mq_r2, %mq_a2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mq_l3 = vector.fragment.load<lhs> %km_lhs[%k0, %k48] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mq_r3 = vector.fragment.load<rhs> %qm_rhs[%k48, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mq_a4 = vector.mma %mq_l3, %mq_r3, %mq_a3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mq_l4 = vector.fragment.load<lhs> %km_lhs[%k0, %k64] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mq_r4 = vector.fragment.load<rhs> %qm_rhs[%k64, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mq_a5 = vector.mma %mq_l4, %mq_r4, %mq_a4 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mq_l5 = vector.fragment.load<lhs> %km_lhs[%k0, %k80] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mq_r5 = vector.fragment.load<rhs> %qm_rhs[%k80, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mq_a6 = vector.mma %mq_l5, %mq_r5, %mq_a5 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mq_l6 = vector.fragment.load<lhs> %km_lhs[%k0, %k96] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mq_r6 = vector.fragment.load<rhs> %qm_rhs[%k96, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mq_a7 = vector.mma %mq_l6, %mq_r6, %mq_a6 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %mq_l7 = vector.fragment.load<lhs> %km_lhs[%k0, %k112] shape [%k16, %k16] : view<16x128xf16, %lay_tokrow> -> vector<16xf16>
-      %mq_r7 = vector.fragment.load<rhs> %qm_rhs[%k112, %k0] shape [%k16, %k16] : view<128x16xf16, %lay_rowtok> -> vector<16xf16>
-      %mq_a8 = vector.mma %mq_l7, %mq_r7, %mq_a7 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %mq_a1 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k0, %k16, %k16, %km_lhs, %lay_rowtok, %k0, %k0, %k16, %k16, %qm_rhs, %mq_a0) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mq_a2 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k16, %k16, %k16, %km_lhs, %lay_rowtok, %k16, %k0, %k16, %k16, %qm_rhs, %mq_a1) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mq_a3 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k32, %k16, %k16, %km_lhs, %lay_rowtok, %k32, %k0, %k16, %k16, %qm_rhs, %mq_a2) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mq_a4 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k48, %k16, %k16, %km_lhs, %lay_rowtok, %k48, %k0, %k16, %k16, %qm_rhs, %mq_a3) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mq_a5 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k64, %k16, %k16, %km_lhs, %lay_rowtok, %k64, %k0, %k16, %k16, %qm_rhs, %mq_a4) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mq_a6 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k80, %k16, %k16, %km_lhs, %lay_rowtok, %k80, %k0, %k16, %k16, %qm_rhs, %mq_a5) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mq_a7 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k96, %k16, %k16, %km_lhs, %lay_rowtok, %k96, %k0, %k16, %k16, %qm_rhs, %mq_a6) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
+      %mq_a8 = template.apply<@llm.platform.mma.logical.3a69dcc0ec98>(%lay_tokrow, %k0, %k112, %k16, %k16, %km_lhs, %lay_rowtok, %k112, %k0, %k16, %k16, %qm_rhs, %mq_a7) : (encoding<layout>, index, index, index, index, view<16x128xf16, %lay_tokrow>, encoding<layout>, index, index, index, index, view<128x16xf16, %lay_rowtok>, vector<8xf32>) -> (vector<8xf32>)
       vector.fragment.store<result> %mq_a8, %qkt_res[%k0, %k0] shape [%k16, %k16] : vector<8xf32>, view<16x16xf32, %lay_gram>
     }
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
@@ -1663,37 +1614,23 @@ template.def<@llm.gdn.chunked_recurrence.body> device @gdn_chunked_recurrence_bo
     // Update S <- c_last S + D K' in two 64-row halves and overlay the dead F16 state copy.
     // Lane L owns rows 4L..4L+3 in the half selected by its 16-lane group.
     %up00_i = vector.fragment<init> %fz8 shape [%k16, %k16] : vector<8xf32>
-    %up00_l = vector.fragment.load<lhs> %d_lhs[%k0, %k0] shape [%k16, %k16] : view<16x16xf16, %lay_dcol> -> vector<16xf16>
-    %up00_r = vector.fragment.load<rhs> %ka_rhs[%k0, %k0] shape [%k16, %k16] : view<16x128xf16, %lay_katok> -> vector<16xf16>
-    %up00_m = vector.mma %up00_l, %up00_r, %up00_i : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    %up00_m = template.apply<@llm.platform.mma.logical.b3d22f9bfb17>(%lay_dcol, %k0, %k0, %k16, %k16, %d_lhs, %lay_katok, %k0, %k0, %k16, %k16, %ka_rhs, %up00_i) : (encoding<layout>, index, index, index, index, view<16x16xf16, %lay_dcol>, encoding<layout>, index, index, index, index, view<16x128xf16, %lay_katok>, vector<8xf32>) -> (vector<8xf32>)
     %up01_i = vector.fragment<init> %fz8 shape [%k16, %k16] : vector<8xf32>
-    %up01_l = vector.fragment.load<lhs> %d_lhs[%k0, %k0] shape [%k16, %k16] : view<16x16xf16, %lay_dcol> -> vector<16xf16>
-    %up01_r = vector.fragment.load<rhs> %ka_rhs[%k0, %k16] shape [%k16, %k16] : view<16x128xf16, %lay_katok> -> vector<16xf16>
-    %up01_m = vector.mma %up01_l, %up01_r, %up01_i : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    %up01_m = template.apply<@llm.platform.mma.logical.b3d22f9bfb17>(%lay_dcol, %k0, %k0, %k16, %k16, %d_lhs, %lay_katok, %k0, %k16, %k16, %k16, %ka_rhs, %up01_i) : (encoding<layout>, index, index, index, index, view<16x16xf16, %lay_dcol>, encoding<layout>, index, index, index, index, view<16x128xf16, %lay_katok>, vector<8xf32>) -> (vector<8xf32>)
     %up02_i = vector.fragment<init> %fz8 shape [%k16, %k16] : vector<8xf32>
-    %up02_l = vector.fragment.load<lhs> %d_lhs[%k0, %k0] shape [%k16, %k16] : view<16x16xf16, %lay_dcol> -> vector<16xf16>
-    %up02_r = vector.fragment.load<rhs> %ka_rhs[%k0, %k32] shape [%k16, %k16] : view<16x128xf16, %lay_katok> -> vector<16xf16>
-    %up02_m = vector.mma %up02_l, %up02_r, %up02_i : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    %up02_m = template.apply<@llm.platform.mma.logical.b3d22f9bfb17>(%lay_dcol, %k0, %k0, %k16, %k16, %d_lhs, %lay_katok, %k0, %k32, %k16, %k16, %ka_rhs, %up02_i) : (encoding<layout>, index, index, index, index, view<16x16xf16, %lay_dcol>, encoding<layout>, index, index, index, index, view<16x128xf16, %lay_katok>, vector<8xf32>) -> (vector<8xf32>)
     %up03_i = vector.fragment<init> %fz8 shape [%k16, %k16] : vector<8xf32>
-    %up03_l = vector.fragment.load<lhs> %d_lhs[%k0, %k0] shape [%k16, %k16] : view<16x16xf16, %lay_dcol> -> vector<16xf16>
-    %up03_r = vector.fragment.load<rhs> %ka_rhs[%k0, %k48] shape [%k16, %k16] : view<16x128xf16, %lay_katok> -> vector<16xf16>
-    %ur00, %ur01, %ur02, %ur03, %ur04, %ur05, %ur06, %ur07, %ur08, %ur09, %ur010, %ur011, %ur012, %ur013, %ur014, %ur015 = func.call @gdn_chunked_read_state_update_half(%up03_l, %up03_r, %up03_i, %lay_upd, %up00_m, %upd_tile, %k0, %k16, %up01_m, %up02_m, %k32, %k48, %k68, %rowh, %upd_flat, %k1, %k2, %k3, %k4, %k5, %k6, %k7, %k8, %k9, %k10, %k11, %k12, %k13, %k14, %k15) : (vector<16xf16>, vector<16xf16>, vector<8xf32>, encoding<layout>, vector<8xf32>, view<16x68xf32, %lay_upd>, index, index, vector<8xf32>, vector<8xf32>, index, index, index, index, view<1088xf32>, index, index, index, index, index, index, index, index, index, index, index, index, index, index, index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>)
+    %up03_m = template.apply<@llm.platform.mma.logical.b3d22f9bfb17>(%lay_dcol, %k0, %k0, %k16, %k16, %d_lhs, %lay_katok, %k0, %k48, %k16, %k16, %ka_rhs, %up03_i) : (encoding<layout>, index, index, index, index, view<16x16xf16, %lay_dcol>, encoding<layout>, index, index, index, index, view<16x128xf16, %lay_katok>, vector<8xf32>) -> (vector<8xf32>)
+    %ur00, %ur01, %ur02, %ur03, %ur04, %ur05, %ur06, %ur07, %ur08, %ur09, %ur010, %ur011, %ur012, %ur013, %ur014, %ur015 = func.call @gdn_chunked_read_state_update_half(%up03_m, %lay_upd, %up00_m, %upd_tile, %k0, %k16, %up01_m, %up02_m, %k32, %k48, %k68, %rowh, %upd_flat, %k1, %k2, %k3, %k4, %k5, %k6, %k7, %k8, %k9, %k10, %k11, %k12, %k13, %k14, %k15) : (vector<8xf32>, encoding<layout>, vector<8xf32>, view<16x68xf32, %lay_upd>, index, index, vector<8xf32>, vector<8xf32>, index, index, index, index, view<1088xf32>, index, index, index, index, index, index, index, index, index, index, index, index, index, index, index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>)
     %up10_i = vector.fragment<init> %fz8 shape [%k16, %k16] : vector<8xf32>
-    %up10_l = vector.fragment.load<lhs> %d_lhs[%k0, %k0] shape [%k16, %k16] : view<16x16xf16, %lay_dcol> -> vector<16xf16>
-    %up10_r = vector.fragment.load<rhs> %ka_rhs[%k0, %k64] shape [%k16, %k16] : view<16x128xf16, %lay_katok> -> vector<16xf16>
-    %up10_m = vector.mma %up10_l, %up10_r, %up10_i : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    %up10_m = template.apply<@llm.platform.mma.logical.b3d22f9bfb17>(%lay_dcol, %k0, %k0, %k16, %k16, %d_lhs, %lay_katok, %k0, %k64, %k16, %k16, %ka_rhs, %up10_i) : (encoding<layout>, index, index, index, index, view<16x16xf16, %lay_dcol>, encoding<layout>, index, index, index, index, view<16x128xf16, %lay_katok>, vector<8xf32>) -> (vector<8xf32>)
     %up11_i = vector.fragment<init> %fz8 shape [%k16, %k16] : vector<8xf32>
-    %up11_l = vector.fragment.load<lhs> %d_lhs[%k0, %k0] shape [%k16, %k16] : view<16x16xf16, %lay_dcol> -> vector<16xf16>
-    %up11_r = vector.fragment.load<rhs> %ka_rhs[%k0, %k80] shape [%k16, %k16] : view<16x128xf16, %lay_katok> -> vector<16xf16>
-    %up11_m = vector.mma %up11_l, %up11_r, %up11_i : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    %up11_m = template.apply<@llm.platform.mma.logical.b3d22f9bfb17>(%lay_dcol, %k0, %k0, %k16, %k16, %d_lhs, %lay_katok, %k0, %k80, %k16, %k16, %ka_rhs, %up11_i) : (encoding<layout>, index, index, index, index, view<16x16xf16, %lay_dcol>, encoding<layout>, index, index, index, index, view<16x128xf16, %lay_katok>, vector<8xf32>) -> (vector<8xf32>)
     %up12_i = vector.fragment<init> %fz8 shape [%k16, %k16] : vector<8xf32>
-    %up12_l = vector.fragment.load<lhs> %d_lhs[%k0, %k0] shape [%k16, %k16] : view<16x16xf16, %lay_dcol> -> vector<16xf16>
-    %up12_r = vector.fragment.load<rhs> %ka_rhs[%k0, %k96] shape [%k16, %k16] : view<16x128xf16, %lay_katok> -> vector<16xf16>
-    %up12_m = vector.mma %up12_l, %up12_r, %up12_i : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    %up12_m = template.apply<@llm.platform.mma.logical.b3d22f9bfb17>(%lay_dcol, %k0, %k0, %k16, %k16, %d_lhs, %lay_katok, %k0, %k96, %k16, %k16, %ka_rhs, %up12_i) : (encoding<layout>, index, index, index, index, view<16x16xf16, %lay_dcol>, encoding<layout>, index, index, index, index, view<16x128xf16, %lay_katok>, vector<8xf32>) -> (vector<8xf32>)
     %up13_i = vector.fragment<init> %fz8 shape [%k16, %k16] : vector<8xf32>
-    %up13_l = vector.fragment.load<lhs> %d_lhs[%k0, %k0] shape [%k16, %k16] : view<16x16xf16, %lay_dcol> -> vector<16xf16>
-    %up13_r = vector.fragment.load<rhs> %ka_rhs[%k0, %k112] shape [%k16, %k16] : view<16x128xf16, %lay_katok> -> vector<16xf16>
-    %ur10, %ur11, %ur12, %ur13, %ur14, %ur15, %ur16, %ur17, %ur18, %ur19, %ur110, %ur111, %ur112, %ur113, %ur114, %ur115 = func.call @gdn_chunked_read_state_update_half(%up13_l, %up13_r, %up13_i, %lay_upd, %up10_m, %upd_tile, %k0, %k16, %up11_m, %up12_m, %k32, %k48, %k68, %rowh, %upd_flat, %k1, %k2, %k3, %k4, %k5, %k6, %k7, %k8, %k9, %k10, %k11, %k12, %k13, %k14, %k15) : (vector<16xf16>, vector<16xf16>, vector<8xf32>, encoding<layout>, vector<8xf32>, view<16x68xf32, %lay_upd>, index, index, vector<8xf32>, vector<8xf32>, index, index, index, index, view<1088xf32>, index, index, index, index, index, index, index, index, index, index, index, index, index, index, index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>)
+    %up13_m = template.apply<@llm.platform.mma.logical.b3d22f9bfb17>(%lay_dcol, %k0, %k0, %k16, %k16, %d_lhs, %lay_katok, %k0, %k112, %k16, %k16, %ka_rhs, %up13_i) : (encoding<layout>, index, index, index, index, view<16x16xf16, %lay_dcol>, encoding<layout>, index, index, index, index, view<16x128xf16, %lay_katok>, vector<8xf32>) -> (vector<8xf32>)
+    %ur10, %ur11, %ur12, %ur13, %ur14, %ur15, %ur16, %ur17, %ur18, %ur19, %ur110, %ur111, %ur112, %ur113, %ur114, %ur115 = func.call @gdn_chunked_read_state_update_half(%up13_m, %lay_upd, %up10_m, %upd_tile, %k0, %k16, %up11_m, %up12_m, %k32, %k48, %k68, %rowh, %upd_flat, %k1, %k2, %k3, %k4, %k5, %k6, %k7, %k8, %k9, %k10, %k11, %k12, %k13, %k14, %k15) : (vector<8xf32>, encoding<layout>, vector<8xf32>, view<16x68xf32, %lay_upd>, index, index, vector<8xf32>, vector<8xf32>, index, index, index, index, view<1088xf32>, index, index, index, index, index, index, index, index, index, index, index, index, index, index, index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>)
 
     %usel0 = scf.select %lane_lo, %ur00, %ur10 : vector<4xf32>
     %sdec0 = vector.mulf<nnan|ninf|nsz> %sa0, %clv : vector<4xf32>
@@ -1899,8 +1836,7 @@ func.def inline @gdn_chunked_normalize_qk_fragment(%k_view: view<1073741824xf32>
 }
 
 // Motif extracted by loom-reduce from 2 copies (71 ops each).
-func.def inline @gdn_chunked_read_state_update_half(%up03_l: vector<16xf16>, %up03_r: vector<16xf16>, %up03_i: vector<8xf32>, %lay_upd: encoding<layout>, %up00_m: vector<8xf32>, %upd_tile: view<16x68xf32, %lay_upd>, %k0: index, %k16: index, %up01_m: vector<8xf32>, %up02_m: vector<8xf32>, %k32: index, %k48: index, %k68: index, %rowh: index, %upd_flat: view<1088xf32>, %k1: index, %k2: index, %k3: index, %k4: index, %k5: index, %k6: index, %k7: index, %k8: index, %k9: index, %k10: index, %k11: index, %k12: index, %k13: index, %k14: index, %k15: index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) {
-  %up03_m = vector.mma %up03_l, %up03_r, %up03_i : vector<16xf16>, vector<16xf16>, vector<8xf32>
+func.def inline @gdn_chunked_read_state_update_half(%up03_m: vector<8xf32>, %lay_upd: encoding<layout>, %up00_m: vector<8xf32>, %upd_tile: view<16x68xf32, %lay_upd>, %k0: index, %k16: index, %up01_m: vector<8xf32>, %up02_m: vector<8xf32>, %k32: index, %k48: index, %k68: index, %rowh: index, %upd_flat: view<1088xf32>, %k1: index, %k2: index, %k3: index, %k4: index, %k5: index, %k6: index, %k7: index, %k8: index, %k9: index, %k10: index, %k11: index, %k12: index, %k13: index, %k14: index, %k15: index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) {
   kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)
   vector.fragment.store<result> %up00_m, %upd_tile[%k0, %k0] shape [%k16, %k16] : vector<8xf32>, view<16x68xf32, %lay_upd>
   vector.fragment.store<result> %up01_m, %upd_tile[%k0, %k16] shape [%k16, %k16] : vector<8xf32>, view<16x68xf32, %lay_upd>

@@ -16,7 +16,6 @@ filegroup(
     name = "sources",
     srcs = [
         "mma_f16.loom",
-        ":nonnegative_sources",
     ],
 )
 

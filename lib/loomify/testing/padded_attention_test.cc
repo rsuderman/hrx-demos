@@ -664,6 +664,7 @@ TEST(H512Native, TypedProductionAdmission) {
                   : "lib/platforms/amdgpu/gfx11/attention_paged16_implementation_text.loom"),
            Runfile(
                "lib/platforms/amdgpu/gfx11/attention_h512_implementation.loombc"),
+           Runfile("lib/platforms/amdgpu/gfx11/wmma_abi.loombc"),
            Runfile("lib/platforms/amdgpu/gfx11/targets.loombc")},
           {"probe"}, true, &raw, &error);
       Owner<loomc_module_t, loomc_module_release> result(raw,

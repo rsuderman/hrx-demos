@@ -234,6 +234,7 @@ iree_cc_library(
 
 _PUBLIC_BUILDER_PLATFORM_DATA = [
     "//lib/platforms/amdgpu/gfx11:targets",
+    "//lib/platforms/amdgpu/gfx11:wmma_abi",
     "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
     "//lib/platforms/amdgpu/gfx11:attention_h128_implementation",
     "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
@@ -552,6 +553,9 @@ cc_test(
         "//lib/architectures/qwen35:implementation",
         "//lib/architectures/qwen35:implementation_text",
         "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11:targets_gfx1151",
+        "//lib/platforms/amdgpu/gfx11:wmma_abi",
+        "//lib/platforms/amdgpu/gfx11:wmma_abi.loom",
         "//lib/platforms/amdgpu/gfx11:attention_h256_implementation",
         "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/platforms/amdgpu/gfx11:attention_h256_config.loom",
@@ -621,6 +625,7 @@ cc_test(
     data = [
         "//lib/platforms/amdgpu/gfx11:attention_h512_implementation",
         "//lib/platforms/amdgpu/gfx11:targets",
+        "//lib/platforms/amdgpu/gfx11:wmma_abi",
         "//lib/serving:ordinary_prepare.loom",
         "//lib/programs/decoder:padded_attention.loom",
         "//lib/programs/decoder:padded_attention",

@@ -1,10 +1,13 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+template.decl @llm.platform.mma.logical.535d8b2f4dc9(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<256x40xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.decl @llm.platform.mma.logical.7c56142b1087(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<32x264xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
 // Split-head, transposed Flash2 from loom-fun Sage (cad981f1663bd84bcdbc420b66271d8290f82d03).
 // Two wave32s exchange the partial QK scores for one H256 query head. The
 // workgroup stages 32 K/V positions once, and each wave retains its half
 // of the head's online F32 output numerator across key tiles.
-
 config.decl @loomify.model.query_heads : index
 
 config.decl @loomify.model.kv_heads : index
@@ -381,17 +384,13 @@ template.def<@llm.attention.decode_qwen> priority(20) @attention_h256_flash2_pre
 // Accumulate four 16-channel products per half-head key fragment.
 func.def inline @attention_h256_qk_four_fragments(%dim_base: index, %qd0_o: index, %k_view: view<32x264xf16>, %kb0_row: index, %c16: index, %qf0: vector<16xf16>, %init: vector<8xf32>, %qd1_o: index, %qf1: vector<16xf16>, %qd2_o: index, %qf2: vector<16xf16>, %qd3_o: index, %qf3: vector<16xf16>) -> (vector<8xf32>) {
   %kc0_0 = index.add %dim_base, %qd0_o : index
-  %kl0_0 = vector.fragment.load<lhs> %k_view[%kb0_row, %kc0_0] shape [%c16, %c16] : view<32x264xf16> -> vector<16xf16>
-  %s0_0 = vector.mma %kl0_0, %qf0, %init : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %s0_0 = template.apply<@llm.platform.mma.logical.7c56142b1087>(%kb0_row, %kc0_0, %c16, %c16, %k_view, %qf0, %init) : (index, index, index, index, view<32x264xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
   %kc0_1 = index.add %dim_base, %qd1_o : index
-  %kl0_1 = vector.fragment.load<lhs> %k_view[%kb0_row, %kc0_1] shape [%c16, %c16] : view<32x264xf16> -> vector<16xf16>
-  %s0_1 = vector.mma %kl0_1, %qf1, %s0_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %s0_1 = template.apply<@llm.platform.mma.logical.7c56142b1087>(%kb0_row, %kc0_1, %c16, %c16, %k_view, %qf1, %s0_0) : (index, index, index, index, view<32x264xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
   %kc0_2 = index.add %dim_base, %qd2_o : index
-  %kl0_2 = vector.fragment.load<lhs> %k_view[%kb0_row, %kc0_2] shape [%c16, %c16] : view<32x264xf16> -> vector<16xf16>
-  %s0_2 = vector.mma %kl0_2, %qf2, %s0_1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %s0_2 = template.apply<@llm.platform.mma.logical.7c56142b1087>(%kb0_row, %kc0_2, %c16, %c16, %k_view, %qf2, %s0_1) : (index, index, index, index, view<32x264xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
   %kc0_3 = index.add %dim_base, %qd3_o : index
-  %kl0_3 = vector.fragment.load<lhs> %k_view[%kb0_row, %kc0_3] shape [%c16, %c16] : view<32x264xf16> -> vector<16xf16>
-  %s0_3 = vector.mma %kl0_3, %qf3, %s0_2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %s0_3 = template.apply<@llm.platform.mma.logical.7c56142b1087>(%kb0_row, %kc0_3, %c16, %c16, %k_view, %qf3, %s0_2) : (index, index, index, index, view<32x264xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
   func.return %s0_3 : vector<8xf32>
 }
 
@@ -399,16 +398,12 @@ func.def inline @attention_h256_qk_four_fragments(%dim_base: index, %qd0_o: inde
 func.def inline @attention_h256_pv_fragment_pair(%a0: vector<8xf32>, %alpha_v: vector<8xf32>, %dim_base: index, %qd0_o: index, %vt_view: view<256x40xf16>, %kb0_row: index, %c16: index, %pt0: vector<16xf16>, %kb1_row: index, %pt1: vector<16xf16>, %a1: vector<8xf32>, %qd1_o: index) -> (vector<8xf32>, vector<8xf32>) {
   %os0 = vector.mulf %a0, %alpha_v : vector<8xf32>
   %vr0 = index.add %dim_base, %qd0_o : index
-  %vl0_0 = vector.fragment.load<lhs> %vt_view[%vr0, %kb0_row] shape [%c16, %c16] : view<256x40xf16> -> vector<16xf16>
-  %on0_0 = vector.mma %vl0_0, %pt0, %os0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %vl0_1 = vector.fragment.load<lhs> %vt_view[%vr0, %kb1_row] shape [%c16, %c16] : view<256x40xf16> -> vector<16xf16>
-  %on0 = vector.mma %vl0_1, %pt1, %on0_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %on0_0 = template.apply<@llm.platform.mma.logical.535d8b2f4dc9>(%vr0, %kb0_row, %c16, %c16, %vt_view, %pt0, %os0) : (index, index, index, index, view<256x40xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %on0 = template.apply<@llm.platform.mma.logical.535d8b2f4dc9>(%vr0, %kb1_row, %c16, %c16, %vt_view, %pt1, %on0_0) : (index, index, index, index, view<256x40xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
   %os1 = vector.mulf %a1, %alpha_v : vector<8xf32>
   %vr1 = index.add %dim_base, %qd1_o : index
-  %vl1_0 = vector.fragment.load<lhs> %vt_view[%vr1, %kb0_row] shape [%c16, %c16] : view<256x40xf16> -> vector<16xf16>
-  %on1_0 = vector.mma %vl1_0, %pt0, %os1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %vl1_1 = vector.fragment.load<lhs> %vt_view[%vr1, %kb1_row] shape [%c16, %c16] : view<256x40xf16> -> vector<16xf16>
-  %on1 = vector.mma %vl1_1, %pt1, %on1_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %on1_0 = template.apply<@llm.platform.mma.logical.535d8b2f4dc9>(%vr1, %kb0_row, %c16, %c16, %vt_view, %pt0, %os1) : (index, index, index, index, view<256x40xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %on1 = template.apply<@llm.platform.mma.logical.535d8b2f4dc9>(%vr1, %kb1_row, %c16, %c16, %vt_view, %pt1, %on1_0) : (index, index, index, index, view<256x40xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
   func.return %on0, %on1 : vector<8xf32>, vector<8xf32>
 }
 
@@ -418,13 +413,11 @@ func.def inline @attention_h256_prepare_query_pair(%dim_base: index, %tokens: in
   %qd0 = index.assume %qd0_v [range(%qd0_v, 0, 240)] : index
   %qraw0 = vector.load %q_view[%q_token, %head, %qd0] : view<[%tokens]x[%query_heads]x256xf32> -> vector<16xf32>
   %qh0 = vector.fptrunc %qraw0 : vector<16xf32> to vector<16xf16>
-  %qf0 = vector.fragment<rhs> %qh0 shape [%c16, %c16] : vector<16xf16>
   %qd1_v = index.add %dim_base, %qd1_o : index
   %qd1 = index.assume %qd1_v [range(%qd1_v, 0, 240)] : index
   %qraw1 = vector.load %q_view[%q_token, %head, %qd1] : view<[%tokens]x[%query_heads]x256xf32> -> vector<16xf32>
   %qh1 = vector.fptrunc %qraw1 : vector<16xf32> to vector<16xf16>
-  %qf1 = vector.fragment<rhs> %qh1 shape [%c16, %c16] : vector<16xf16>
-  func.return %qf0, %qf1 : vector<16xf16>, vector<16xf16>
+  func.return %qh0, %qh1 : vector<16xf16>, vector<16xf16>
 }
 
 // Each lane owns alternating keys. Interleave both lane halves for the V product.
@@ -454,8 +447,7 @@ func.def inline @attention_h256_probability_fragment(%masked0: vector<8xf32>, %m
   %odd0 = scf.select %hi_half, %p0, %partner0 : vector<8xf32>
   %pt0_f = vector.interleave<0> %even0, %odd0 : vector<8xf32>, vector<8xf32> -> vector<16xf32>
   %pt0_h = vector.fptrunc %pt0_f : vector<16xf32> to vector<16xf16>
-  %pt0 = vector.fragment<rhs> %pt0_h shape [%c16, %c16] : vector<16xf16>
-  func.return %ls0, %pt0 : f32, vector<16xf16>
+  func.return %ls0, %pt0_h : f32, vector<16xf16>
 }
 
 // Normalize and gate the transposed output fragments before publication.

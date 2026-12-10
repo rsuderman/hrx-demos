@@ -66,7 +66,7 @@ protected:
     return {"probe", nullptr, "", "", "", "", {"selected_probe"}};
   }
   PlatformProfile Platform() {
-    return {"test-only", "amdgpu", nullptr, {}, {}};
+    return {"test-only", "amdgpu", nullptr, nullptr, {}, {}};
   }
 };
 TEST_P(OperationProviderTest,

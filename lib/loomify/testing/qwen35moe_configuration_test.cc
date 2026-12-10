@@ -699,6 +699,7 @@ TEST_P(Qwen35MoeMaterialization, NonCheckpointShapeSelectsExpertDown) {
         facts.source + ::hrx::loomify_gguf::testing::StopFacts({}),
         {(root / "lib/architectures/qwen35moe" / product).string(),
          (root / "lib/platforms/amdgpu/gfx11/targets.loombc").string(),
+         (root / "lib/platforms/amdgpu/gfx11/wmma_abi.loombc").string(),
          (root / "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
              .string(),
          (root /

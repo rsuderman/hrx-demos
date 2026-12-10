@@ -224,6 +224,14 @@ bool LinkNumericalProducts(
   };
   if (library_root.empty() || !architecture.implementation || !platform.targets)
     return fail("missing numerical product or library root");
+  const bool has_mma_product = platform.mma_product && *platform.mma_product;
+  if ((platform.isa.mma == MmaAbi::kNone) == has_mma_product)
+    return fail("platform MMA ABI and provider product disagree");
+  const auto *expected_mma_product = MmaProductFor(platform.isa.mma);
+  if (has_mma_product &&
+      (!expected_mma_product ||
+       std::string_view(platform.mma_product) != expected_mma_product))
+    return fail("platform MMA ABI has no matching provider product");
   std::vector<std::string> paths;
   const auto append = [&](const char *product) {
     const auto path = (std::filesystem::path(library_root) / product).string();
@@ -232,6 +240,8 @@ bool LinkNumericalProducts(
   };
   append(architecture.implementation);
   append(platform.targets);
+  if (has_mma_product)
+    append(platform.mma_product);
   std::vector<std::string_view> visited;
   if (!platform.isa.Supports(platform.capabilities.required_isa))
     return fail("platform ISA cannot link its schedule products");

@@ -1,5 +1,7 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+template.decl @llm.platform.mma.logical.db8a0e0489ba(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<256x72xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
 target.decl @llm.platform.target.tuned_wave32
 
 template.decl @llm.platform.projection.m256_prefetch(%tag: index, %weight: buffer, %row: offset, %column: index) -> (vector<4xi32>, vector<4xi32>, i8, f16)
@@ -68,36 +70,28 @@ template.decl @llm.platform.projection.m256_accumulate_k16(%rhs_height: index, %
 
 template.def<@llm.platform.projection.m256_accumulate_k16> @llm_platform_projection_m256_accumulate_k16(%rhs_height: index, %rhs_c2: index, %rhs_c3: index, %x_stage_view: view<256x72xf16>, %w_wave_view: view<[%rhs_height]x72xf16>, %wave_row: index, %wave_row1: index, %wave_row2: index, %wave_row3: index, %k_column: index, %i0r0c0: vector<8xf32>, %i0r0c1: vector<8xf32>, %i0r0c2: vector<8xf32>, %i0r0c3: vector<8xf32>, %i0r1c0: vector<8xf32>, %i0r1c1: vector<8xf32>, %i0r1c2: vector<8xf32>, %i0r1c3: vector<8xf32>, %i0r2c0: vector<8xf32>, %i0r2c1: vector<8xf32>, %i0r2c2: vector<8xf32>, %i0r2c3: vector<8xf32>, %i0r3c0: vector<8xf32>, %i0r3c1: vector<8xf32>, %i0r3c2: vector<8xf32>, %i0r3c3: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) {
   %c16 = index.constant 16 : index
-  %l0_0 = vector.fragment.load<lhs> %x_stage_view[%wave_row, %k_column] shape [%c16, %c16] : view<256x72xf16> -> vector<16xf16>
-  %l1_0 = vector.fragment.load<lhs> %x_stage_view[%wave_row1, %k_column] shape [%c16, %c16] : view<256x72xf16> -> vector<16xf16>
-  %l2_0 = vector.fragment.load<lhs> %x_stage_view[%wave_row2, %k_column] shape [%c16, %c16] : view<256x72xf16> -> vector<16xf16>
-  %l3_0 = vector.fragment.load<lhs> %x_stage_view[%wave_row3, %k_column] shape [%c16, %c16] : view<256x72xf16> -> vector<16xf16>
   %wr00_0 = index.constant 0 : index
   %rv00_0 = vector.load %w_wave_view[%wr00_0, %k_column] : view<[%rhs_height]x72xf16> -> vector<16xf16>
-  %rf00_0 = vector.fragment<rhs> %rv00_0 shape [%c16, %c16] : vector<16xf16>
   %wr01_0 = index.constant 16 : index
   %rv01_0 = vector.load %w_wave_view[%wr01_0, %k_column] : view<[%rhs_height]x72xf16> -> vector<16xf16>
-  %rf01_0 = vector.fragment<rhs> %rv01_0 shape [%c16, %c16] : vector<16xf16>
   %rv02_0 = vector.load %w_wave_view[%rhs_c2, %k_column] : view<[%rhs_height]x72xf16> -> vector<16xf16>
-  %rf02_0 = vector.fragment<rhs> %rv02_0 shape [%c16, %c16] : vector<16xf16>
   %rv03_0 = vector.load %w_wave_view[%rhs_c3, %k_column] : view<[%rhs_height]x72xf16> -> vector<16xf16>
-  %rf03_0 = vector.fragment<rhs> %rv03_0 shape [%c16, %c16] : vector<16xf16>
-  %m0r0c0_0 = vector.mma %l0_0, %rf00_0, %i0r0c0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r1c0_0 = vector.mma %l1_0, %rf00_0, %i0r1c0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r2c0_0 = vector.mma %l2_0, %rf00_0, %i0r2c0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r3c0_0 = vector.mma %l3_0, %rf00_0, %i0r3c0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r0c1_0 = vector.mma %l0_0, %rf01_0, %i0r0c1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r1c1_0 = vector.mma %l1_0, %rf01_0, %i0r1c1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r2c1_0 = vector.mma %l2_0, %rf01_0, %i0r2c1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r3c1_0 = vector.mma %l3_0, %rf01_0, %i0r3c1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r0c2_0 = vector.mma %l0_0, %rf02_0, %i0r0c2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r1c2_0 = vector.mma %l1_0, %rf02_0, %i0r1c2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r2c2_0 = vector.mma %l2_0, %rf02_0, %i0r2c2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r3c2_0 = vector.mma %l3_0, %rf02_0, %i0r3c2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r0c3_0 = vector.mma %l0_0, %rf03_0, %i0r0c3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r1c3_0 = vector.mma %l1_0, %rf03_0, %i0r1c3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r2c3_0 = vector.mma %l2_0, %rf03_0, %i0r2c3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %m0r3c3_0 = vector.mma %l3_0, %rf03_0, %i0r3c3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %m0r0c0_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row, %k_column, %c16, %c16, %x_stage_view, %rv00_0, %i0r0c0) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r1c0_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row1, %k_column, %c16, %c16, %x_stage_view, %rv00_0, %i0r1c0) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r2c0_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row2, %k_column, %c16, %c16, %x_stage_view, %rv00_0, %i0r2c0) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r3c0_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row3, %k_column, %c16, %c16, %x_stage_view, %rv00_0, %i0r3c0) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r0c1_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row, %k_column, %c16, %c16, %x_stage_view, %rv01_0, %i0r0c1) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r1c1_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row1, %k_column, %c16, %c16, %x_stage_view, %rv01_0, %i0r1c1) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r2c1_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row2, %k_column, %c16, %c16, %x_stage_view, %rv01_0, %i0r2c1) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r3c1_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row3, %k_column, %c16, %c16, %x_stage_view, %rv01_0, %i0r3c1) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r0c2_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row, %k_column, %c16, %c16, %x_stage_view, %rv02_0, %i0r0c2) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r1c2_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row1, %k_column, %c16, %c16, %x_stage_view, %rv02_0, %i0r1c2) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r2c2_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row2, %k_column, %c16, %c16, %x_stage_view, %rv02_0, %i0r2c2) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r3c2_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row3, %k_column, %c16, %c16, %x_stage_view, %rv02_0, %i0r3c2) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r0c3_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row, %k_column, %c16, %c16, %x_stage_view, %rv03_0, %i0r0c3) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r1c3_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row1, %k_column, %c16, %c16, %x_stage_view, %rv03_0, %i0r1c3) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r2c3_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row2, %k_column, %c16, %c16, %x_stage_view, %rv03_0, %i0r2c3) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %m0r3c3_0 = template.apply<@llm.platform.mma.logical.db8a0e0489ba>(%wave_row3, %k_column, %c16, %c16, %x_stage_view, %rv03_0, %i0r3c3) : (index, index, index, index, view<256x72xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
   template.return %m0r0c0_0, %m0r0c1_0, %m0r0c2_0, %m0r0c3_0, %m0r1c0_0, %m0r1c1_0, %m0r1c2_0, %m0r1c3_0, %m0r2c0_0, %m0r2c1_0, %m0r2c2_0, %m0r2c3_0, %m0r3c0_0, %m0r3c1_0, %m0r3c2_0, %m0r3c3_0 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
 }
 

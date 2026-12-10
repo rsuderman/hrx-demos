@@ -1,0 +1,315 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// Shared operation seam for gfx11 duplicated-fragment WMMA. Kernel products
+// depend on these target-neutral operation names; only this mandatory product
+// owns the hardware MMA operations.
+func.def inline @llm_wmma_gfx11_i8_i32x8_raw(%lhs: vector<16xi8>, %rhs: vector<16xi8>, %lhs_schema: encoding<schema>, %rhs_schema: encoding<schema>, %accumulator: vector<8xi32>) -> (vector<8xi32>) {
+  %tile = index.constant 16 : index
+  %lhs_words = vector.bitcast %lhs : vector<16xi8> to vector<4xi32>
+  %rhs_words = vector.bitcast %rhs : vector<16xi8> to vector<4xi32>
+  %lhs_fragment = vector.fragment<lhs> %lhs_words shape [%tile, %tile] using {schema = %lhs_schema : encoding<schema>} : vector<4xi32>
+  %rhs_fragment = vector.fragment<rhs> %rhs_words shape [%tile, %tile] using {schema = %rhs_schema : encoding<schema>} : vector<4xi32>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<4xi32>, vector<4xi32>, vector<8xi32>
+  func.return %result : vector<8xi32>
+}
+
+template.decl @llm.platform.mma.i8_i32x8.vv2(%lhs_rows: index, %lhs_columns: index, %lhs_layout: encoding<layout>, %lhs_row: index, %lhs_column0: index, %lhs_column1: index, %lhs: view<[%lhs_rows]x[%lhs_columns]xi8, %lhs_layout>, %rhs_rows: index, %rhs_columns: index, %rhs_layout: encoding<layout>, %rhs_row0: index, %rhs_row1: index, %rhs_column: index, %rhs: view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout>, %signed_rhs: i1, %zero: vector<8xi32>) -> (vector<8xi32>)
+
+template.def<@llm.platform.mma.i8_i32x8.vv2> device @llm_wmma_gfx11_i8_i32x8_vv2(%lhs_rows: index, %lhs_columns: index, %lhs_layout: encoding<layout>, %lhs_row: index, %lhs_column0: index, %lhs_column1: index, %lhs: view<[%lhs_rows]x[%lhs_columns]xi8, %lhs_layout>, %rhs_rows: index, %rhs_columns: index, %rhs_layout: encoding<layout>, %rhs_row0: index, %rhs_row1: index, %rhs_column: index, %rhs: view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout>, %signed_rhs: i1, %zero: vector<8xi32>) -> (vector<8xi32>) {
+  %tile = index.constant 16 : index
+  %lhs_schema = encoding.define #encoding.operand<element_format=i8, payload_elements=16, payload_registers=4> : encoding<schema>
+  %signed_schema = encoding.define #encoding.operand<element_format=i8, payload_elements=16, payload_registers=4> : encoding<schema>
+  %unsigned_schema = encoding.define #encoding.operand<element_format=u8, payload_elements=16, payload_registers=4> : encoding<schema>
+  %rhs_schema = scf.select %signed_rhs, %signed_schema, %unsigned_schema : encoding<schema>
+  %lhs0 = vector.fragment.load<lhs> %lhs[%lhs_row, %lhs_column0] shape [%tile, %tile] : view<[%lhs_rows]x[%lhs_columns]xi8, %lhs_layout> -> vector<16xi8>
+  %lhs1 = vector.fragment.load<lhs> %lhs[%lhs_row, %lhs_column1] shape [%tile, %tile] : view<[%lhs_rows]x[%lhs_columns]xi8, %lhs_layout> -> vector<16xi8>
+  %rhs0 = vector.fragment.load<rhs> %rhs[%rhs_row0, %rhs_column] shape [%tile, %tile] : view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout> -> vector<16xi8>
+  %rhs1 = vector.fragment.load<rhs> %rhs[%rhs_row1, %rhs_column] shape [%tile, %tile] : view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout> -> vector<16xi8>
+  %dot0 = func.call @llm_wmma_gfx11_i8_i32x8_raw(%lhs0, %rhs0, %lhs_schema, %rhs_schema, %zero) : (vector<16xi8>, vector<16xi8>, encoding<schema>, encoding<schema>, vector<8xi32>) -> (vector<8xi32>)
+  %dot = func.call @llm_wmma_gfx11_i8_i32x8_raw(%lhs1, %rhs1, %lhs_schema, %rhs_schema, %dot0) : (vector<16xi8>, vector<16xi8>, encoding<schema>, encoding<schema>, vector<8xi32>) -> (vector<8xi32>)
+  template.return %dot : vector<8xi32>
+}
+
+template.decl @llm.platform.mma.i8_i32x8.vv2x4(%lhs_rows: index, %lhs_columns: index, %lhs_layout: encoding<layout>, %lhs_row: index, %lhs_column0: index, %lhs_column1: index, %lhs: view<[%lhs_rows]x[%lhs_columns]xi8, %lhs_layout>, %rhs_rows: index, %rhs_columns: index, %rhs_layout: encoding<layout>, %rhs_row0: index, %rhs_row1: index, %rhs_column0: index, %rhs_column1: index, %rhs_column2: index, %rhs_column3: index, %rhs: view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout>, %signed_rhs: i1, %zero: vector<8xi32>) -> (vector<8xi32>, vector<8xi32>, vector<8xi32>, vector<8xi32>)
+
+template.def<@llm.platform.mma.i8_i32x8.vv2x4> device @llm_wmma_gfx11_i8_i32x8_vv2x4(%lhs_rows: index, %lhs_columns: index, %lhs_layout: encoding<layout>, %lhs_row: index, %lhs_column0: index, %lhs_column1: index, %lhs: view<[%lhs_rows]x[%lhs_columns]xi8, %lhs_layout>, %rhs_rows: index, %rhs_columns: index, %rhs_layout: encoding<layout>, %rhs_row0: index, %rhs_row1: index, %rhs_column0: index, %rhs_column1: index, %rhs_column2: index, %rhs_column3: index, %rhs: view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout>, %signed_rhs: i1, %zero: vector<8xi32>) -> (vector<8xi32>, vector<8xi32>, vector<8xi32>, vector<8xi32>) {
+  %tile = index.constant 16 : index
+  %lhs_schema = encoding.define #encoding.operand<element_format=i8, payload_elements=16, payload_registers=4> : encoding<schema>
+  %signed_schema = encoding.define #encoding.operand<element_format=i8, payload_elements=16, payload_registers=4> : encoding<schema>
+  %unsigned_schema = encoding.define #encoding.operand<element_format=u8, payload_elements=16, payload_registers=4> : encoding<schema>
+  %rhs_schema = scf.select %signed_rhs, %signed_schema, %unsigned_schema : encoding<schema>
+  %lhs0 = vector.fragment.load<lhs> %lhs[%lhs_row, %lhs_column0] shape [%tile, %tile] : view<[%lhs_rows]x[%lhs_columns]xi8, %lhs_layout> -> vector<16xi8>
+  %lhs1 = vector.fragment.load<lhs> %lhs[%lhs_row, %lhs_column1] shape [%tile, %tile] : view<[%lhs_rows]x[%lhs_columns]xi8, %lhs_layout> -> vector<16xi8>
+  %rhs00 = vector.fragment.load<rhs> %rhs[%rhs_row0, %rhs_column0] shape [%tile, %tile] : view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout> -> vector<16xi8>
+  %rhs01 = vector.fragment.load<rhs> %rhs[%rhs_row1, %rhs_column0] shape [%tile, %tile] : view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout> -> vector<16xi8>
+  %rhs10 = vector.fragment.load<rhs> %rhs[%rhs_row0, %rhs_column1] shape [%tile, %tile] : view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout> -> vector<16xi8>
+  %rhs11 = vector.fragment.load<rhs> %rhs[%rhs_row1, %rhs_column1] shape [%tile, %tile] : view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout> -> vector<16xi8>
+  %rhs20 = vector.fragment.load<rhs> %rhs[%rhs_row0, %rhs_column2] shape [%tile, %tile] : view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout> -> vector<16xi8>
+  %rhs21 = vector.fragment.load<rhs> %rhs[%rhs_row1, %rhs_column2] shape [%tile, %tile] : view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout> -> vector<16xi8>
+  %rhs30 = vector.fragment.load<rhs> %rhs[%rhs_row0, %rhs_column3] shape [%tile, %tile] : view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout> -> vector<16xi8>
+  %rhs31 = vector.fragment.load<rhs> %rhs[%rhs_row1, %rhs_column3] shape [%tile, %tile] : view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout> -> vector<16xi8>
+  %dot00 = func.call @llm_wmma_gfx11_i8_i32x8_raw(%lhs0, %rhs00, %lhs_schema, %rhs_schema, %zero) : (vector<16xi8>, vector<16xi8>, encoding<schema>, encoding<schema>, vector<8xi32>) -> (vector<8xi32>)
+  %dot0 = func.call @llm_wmma_gfx11_i8_i32x8_raw(%lhs1, %rhs01, %lhs_schema, %rhs_schema, %dot00) : (vector<16xi8>, vector<16xi8>, encoding<schema>, encoding<schema>, vector<8xi32>) -> (vector<8xi32>)
+  %dot10 = func.call @llm_wmma_gfx11_i8_i32x8_raw(%lhs0, %rhs10, %lhs_schema, %rhs_schema, %zero) : (vector<16xi8>, vector<16xi8>, encoding<schema>, encoding<schema>, vector<8xi32>) -> (vector<8xi32>)
+  %dot1 = func.call @llm_wmma_gfx11_i8_i32x8_raw(%lhs1, %rhs11, %lhs_schema, %rhs_schema, %dot10) : (vector<16xi8>, vector<16xi8>, encoding<schema>, encoding<schema>, vector<8xi32>) -> (vector<8xi32>)
+  %dot20 = func.call @llm_wmma_gfx11_i8_i32x8_raw(%lhs0, %rhs20, %lhs_schema, %rhs_schema, %zero) : (vector<16xi8>, vector<16xi8>, encoding<schema>, encoding<schema>, vector<8xi32>) -> (vector<8xi32>)
+  %dot2 = func.call @llm_wmma_gfx11_i8_i32x8_raw(%lhs1, %rhs21, %lhs_schema, %rhs_schema, %dot20) : (vector<16xi8>, vector<16xi8>, encoding<schema>, encoding<schema>, vector<8xi32>) -> (vector<8xi32>)
+  %dot30 = func.call @llm_wmma_gfx11_i8_i32x8_raw(%lhs0, %rhs30, %lhs_schema, %rhs_schema, %zero) : (vector<16xi8>, vector<16xi8>, encoding<schema>, encoding<schema>, vector<8xi32>) -> (vector<8xi32>)
+  %dot3 = func.call @llm_wmma_gfx11_i8_i32x8_raw(%lhs1, %rhs31, %lhs_schema, %rhs_schema, %dot30) : (vector<16xi8>, vector<16xi8>, encoding<schema>, encoding<schema>, vector<8xi32>) -> (vector<8xi32>)
+  template.return %dot0, %dot1, %dot2, %dot3 : vector<8xi32>, vector<8xi32>, vector<8xi32>, vector<8xi32>
+}
+
+template.decl @llm.platform.mma.f16_f32x8.vr(%rows: index, %columns: index, %row: index, %column: index, %lhs: view<[%rows]x[%columns]xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.f16_f32x8.vr> device @llm_wmma_gfx11_f16_f32x8_vr(%rows: index, %columns: index, %row: index, %column: index, %lhs: view<[%rows]x[%columns]xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %tile = index.constant 16 : index
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%row, %column] shape [%tile, %tile] : view<[%rows]x[%columns]xf16> -> vector<16xf16>
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%tile, %tile] : vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.f16_f32x8.vrr(%rows: index, %columns: index, %row: index, %column: index, %lhs: view<[%rows]x[%columns]xf16>, %rhs0: vector<16xf16>, %rhs1: vector<16xf16>, %accumulator0: vector<8xf32>, %accumulator1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+
+template.def<@llm.platform.mma.f16_f32x8.vrr> device @llm_wmma_gfx11_f16_f32x8_vrr(%rows: index, %columns: index, %row: index, %column: index, %lhs: view<[%rows]x[%columns]xf16>, %rhs0: vector<16xf16>, %rhs1: vector<16xf16>, %accumulator0: vector<8xf32>, %accumulator1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) {
+  %tile = index.constant 16 : index
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%row, %column] shape [%tile, %tile] : view<[%rows]x[%columns]xf16> -> vector<16xf16>
+  %rhs_fragment0 = vector.fragment<rhs> %rhs0 shape [%tile, %tile] : vector<16xf16>
+  %rhs_fragment1 = vector.fragment<rhs> %rhs1 shape [%tile, %tile] : vector<16xf16>
+  %result0 = vector.mma %lhs_fragment, %rhs_fragment0, %accumulator0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %result1 = vector.mma %lhs_fragment, %rhs_fragment1, %accumulator1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+func.decl @llm.attention.flash_finite_fragment(%k: vector<16xf16>, %q: vector<16xf16>, %low: vector<16xf16>) -> (i1)
+
+template.decl @llm.platform.mma.f16_f32x8.nonnegative_vrr(%rows: index, %columns: index, %row: index, %column: index, %lhs: view<[%rows]x[%columns]xf16>, %rhs0: vector<16xf16>, %rhs1: vector<16xf16>, %accumulator0: vector<8xf32>, %accumulator1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>)
+
+template.def<@llm.platform.mma.f16_f32x8.nonnegative_vrr> device @llm_wmma_gfx11_f16_f32x8_nonnegative_vrr(%rows: index, %columns: index, %row: index, %column: index, %lhs: view<[%rows]x[%columns]xf16>, %rhs0: vector<16xf16>, %rhs1: vector<16xf16>, %accumulator0: vector<8xf32>, %accumulator1: vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) {
+  %tile = index.constant 16 : index
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%row, %column] shape [%tile, %tile] : view<[%rows]x[%columns]xf16> -> vector<16xf16>
+  %ap, %an = func.call @llm_gfx11_nonnegative_f16_parts(%lhs_fragment) : (vector<16xf16>) -> (vector<16xf16>, vector<16xf16>)
+  %b0p, %b0n = func.call @llm_gfx11_nonnegative_f16_parts(%rhs0) : (vector<16xf16>) -> (vector<16xf16>, vector<16xf16>)
+  %b1p, %b1n = func.call @llm_gfx11_nonnegative_f16_parts(%rhs1) : (vector<16xf16>) -> (vector<16xf16>, vector<16xf16>)
+  %result0 = func.call @llm_gfx11_nonnegative_mma_partial(%ap, %an, %b0p, %b0n, %accumulator0) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %result1 = func.call @llm_gfx11_nonnegative_mma_partial(%ap, %an, %b1p, %b1n, %accumulator1) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  template.return %result0, %result1 : vector<8xf32>, vector<8xf32>
+}
+
+template.decl @llm.platform.mma.f16_f32x8.precise_vrr(%lhs_rows: index, %lhs_columns: index, %lhs_row: index, %lhs_column: index, %lhs: view<[%lhs_rows]x[%lhs_columns]xf16>, %rhs: vector<16xf16>, %low_rows: index, %low_columns: index, %low_row: index, %low_column: index, %low: view<[%low_rows]x[%low_columns]xf16>, %initial: vector<8xf32>, %cancel_safe: i1) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.f16_f32x8.precise_vrr> device @llm_wmma_gfx11_f16_f32x8_precise_vrr(%lhs_rows: index, %lhs_columns: index, %lhs_row: index, %lhs_column: index, %lhs: view<[%lhs_rows]x[%lhs_columns]xf16>, %rhs: vector<16xf16>, %low_rows: index, %low_columns: index, %low_row: index, %low_column: index, %low: view<[%low_rows]x[%low_columns]xf16>, %initial: vector<8xf32>, %cancel_safe: i1) -> (vector<8xf32>) {
+  %tile = index.constant 16 : index
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_row, %lhs_column] shape [%tile, %tile] : view<[%lhs_rows]x[%lhs_columns]xf16> -> vector<16xf16>
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%tile, %tile] : vector<16xf16>
+  %low_fragment = vector.fragment.load<rhs> %low[%low_row, %low_column] shape [%tile, %tile] : view<[%low_rows]x[%low_columns]xf16> -> vector<16xf16>
+  %finite = scf.if %cancel_safe -> (i1) {
+    %ok = func.call @llm.attention.flash_finite_fragment(%lhs_fragment, %rhs_fragment, %low_fragment) : (vector<16xf16>, vector<16xf16>, vector<16xf16>) -> (i1)
+    scf.yield %ok : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  %result = scf.if %finite -> (vector<8xf32>) {
+    %kp, %kn = func.call @llm_gfx11_nonnegative_f16_parts(%lhs_fragment) : (vector<16xf16>) -> (vector<16xf16>, vector<16xf16>)
+    %qp, %qn = func.call @llm_gfx11_nonnegative_f16_parts(%rhs_fragment) : (vector<16xf16>) -> (vector<16xf16>, vector<16xf16>)
+    %high = func.call @llm_gfx11_nonnegative_mma_partial(%kp, %kn, %qp, %qn, %initial) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+    %lp, %ln = func.call @llm_gfx11_nonnegative_f16_parts(%low_fragment) : (vector<16xf16>) -> (vector<16xf16>, vector<16xf16>)
+    %both = func.call @llm_gfx11_nonnegative_mma_partial(%kp, %kn, %lp, %ln, %high) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+    scf.yield %both : vector<8xf32>
+  } else {
+    %high = vector.mma %lhs_fragment, %rhs_fragment, %initial : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    %both = vector.mma %lhs_fragment, %low_fragment, %high : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    scf.yield %both : vector<8xf32>
+  }
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.f16_f32x8.masked_vr(%row: index, %column: index, %lhs: view<512x16xf16>, %mask: vector<16xi1>, %zero: vector<16xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.f16_f32x8.masked_vr> device @llm_wmma_gfx11_f16_f32x8_masked_vr(%row: index, %column: index, %lhs: view<512x16xf16>, %mask: vector<16xi1>, %zero: vector<16xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %tile = index.constant 16 : index
+  %loaded = vector.fragment.load<lhs> %lhs[%row, %column] shape [%tile, %tile] : view<512x16xf16> -> vector<16xf16>
+  %selected = vector.select %mask, %loaded, %zero : vector<16xf16>
+  %lhs_fragment = vector.fragment<lhs> %selected shape [%tile, %tile] : vector<16xf16>
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%tile, %tile] : vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.logical.0bb19b5b4f4a(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x64xf16, %lhs_type0>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<16x256xf16>, %accumulator: vector<8xf16>) -> (vector<8xf16>)
+
+template.def<@llm.platform.mma.logical.0bb19b5b4f4a> device @llm_wmma_gfx11_0bb19b5b4f4a(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x64xf16, %lhs_type0>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<16x256xf16>, %accumulator: vector<8xf16>) -> (vector<8xf16>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<16x64xf16, %lhs_type0> -> vector<16xf16>
+  %rhs_fragment = vector.fragment.load<rhs> %rhs[%rhs_coord0, %rhs_coord1] shape [%rhs_shape0, %rhs_shape1] : view<16x256xf16> -> vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf16>
+  template.return %result : vector<8xf16>
+}
+
+template.decl @llm.platform.mma.logical.64e938c3816b(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x64xf16, %lhs_type0>, %rhs_type0: index, %rhs_type1: index, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<[%rhs_type0]x[%rhs_type1]xf16>, %accumulator: vector<8xf16>) -> (vector<8xf16>)
+
+template.def<@llm.platform.mma.logical.64e938c3816b> device @llm_wmma_gfx11_64e938c3816b(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x64xf16, %lhs_type0>, %rhs_type0: index, %rhs_type1: index, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<[%rhs_type0]x[%rhs_type1]xf16>, %accumulator: vector<8xf16>) -> (vector<8xf16>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<16x64xf16, %lhs_type0> -> vector<16xf16>
+  %rhs_fragment = vector.fragment.load<rhs> %rhs[%rhs_coord0, %rhs_coord1] shape [%rhs_shape0, %rhs_shape1] : view<[%rhs_type0]x[%rhs_type1]xf16> -> vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf16>
+  template.return %result : vector<8xf16>
+}
+
+template.decl @llm.platform.mma.logical.564b8ec2344c(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x256xf16>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<256x16xf16, %rhs_type0>, %accumulator: vector<4xf32>) -> (vector<4xf32>)
+
+template.def<@llm.platform.mma.logical.564b8ec2344c> device @llm_wmma_gfx11_564b8ec2344c(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x256xf16>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<256x16xf16, %rhs_type0>, %accumulator: vector<4xf32>) -> (vector<4xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<16x256xf16> -> vector<16xf16>
+  %rhs_fragment = vector.fragment.load<rhs> %rhs[%rhs_coord0, %rhs_coord1] shape [%rhs_shape0, %rhs_shape1] : view<256x16xf16, %rhs_type0> -> vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<4xf32>
+  template.return %result : vector<4xf32>
+}
+
+template.decl @llm.platform.mma.logical.c9903b5f38c7(%lhs_type0: index, %lhs_type1: index, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<[%lhs_type0]x[%lhs_type1]xf16>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<256x16xf16, %rhs_type0>, %accumulator: vector<4xf32>) -> (vector<4xf32>)
+
+template.def<@llm.platform.mma.logical.c9903b5f38c7> device @llm_wmma_gfx11_c9903b5f38c7(%lhs_type0: index, %lhs_type1: index, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<[%lhs_type0]x[%lhs_type1]xf16>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<256x16xf16, %rhs_type0>, %accumulator: vector<4xf32>) -> (vector<4xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<[%lhs_type0]x[%lhs_type1]xf16> -> vector<16xf16>
+  %rhs_fragment = vector.fragment.load<rhs> %rhs[%rhs_coord0, %rhs_coord1] shape [%rhs_shape0, %rhs_shape1] : view<256x16xf16, %rhs_type0> -> vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<4xf32>
+  template.return %result : vector<4xf32>
+}
+
+template.decl @llm.platform.mma.logical.ce87979505e2(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<128x40xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.logical.ce87979505e2> device @llm_wmma_gfx11_ce87979505e2(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<128x40xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<128x40xf16> -> vector<16xf16>
+  %tile = index.constant 16 : index
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%tile, %tile] : vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.logical.57dd4525ffe7(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x128xf16, %lhs_type0>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<128x16xf16, %rhs_type0>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.logical.57dd4525ffe7> device @llm_wmma_gfx11_57dd4525ffe7(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x128xf16, %lhs_type0>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<128x16xf16, %rhs_type0>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<16x128xf16, %lhs_type0> -> vector<16xf16>
+  %rhs_fragment = vector.fragment.load<rhs> %rhs[%rhs_coord0, %rhs_coord1] shape [%rhs_shape0, %rhs_shape1] : view<128x16xf16, %rhs_type0> -> vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.logical.3a69dcc0ec98(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x128xf16, %lhs_type0>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<128x16xf16, %rhs_type0>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.logical.3a69dcc0ec98> device @llm_wmma_gfx11_3a69dcc0ec98(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x128xf16, %lhs_type0>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<128x16xf16, %rhs_type0>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<16x128xf16, %lhs_type0> -> vector<16xf16>
+  %rhs_fragment = vector.fragment.load<rhs> %rhs[%rhs_coord0, %rhs_coord1] shape [%rhs_shape0, %rhs_shape1] : view<128x16xf16, %rhs_type0> -> vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.logical.b3d22f9bfb17(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x16xf16, %lhs_type0>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<16x128xf16, %rhs_type0>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.logical.b3d22f9bfb17> device @llm_wmma_gfx11_b3d22f9bfb17(%lhs_type0: encoding<layout>, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x16xf16, %lhs_type0>, %rhs_type0: encoding<layout>, %rhs_coord0: index, %rhs_coord1: index, %rhs_shape0: index, %rhs_shape1: index, %rhs: view<16x128xf16, %rhs_type0>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<16x16xf16, %lhs_type0> -> vector<16xf16>
+  %rhs_fragment = vector.fragment.load<rhs> %rhs[%rhs_coord0, %rhs_coord1] shape [%rhs_shape0, %rhs_shape1] : view<16x128xf16, %rhs_type0> -> vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.logical.273feeea888a(%lhs_type0: index, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x[%lhs_type0]xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.logical.273feeea888a> device @llm_wmma_gfx11_273feeea888a(%lhs_type0: index, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x[%lhs_type0]xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<16x[%lhs_type0]xf16> -> vector<16xf16>
+  %tile = index.constant 16 : index
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%tile, %tile] : vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.logical.a7ad7a2b5f71(%lhs_type0: index, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x[%lhs_type0]xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.logical.a7ad7a2b5f71> device @llm_wmma_gfx11_a7ad7a2b5f71(%lhs_type0: index, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x[%lhs_type0]xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<16x[%lhs_type0]xf16> -> vector<16xf16>
+  %tile = index.constant 16 : index
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%tile, %tile] : vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.logical.535d8b2f4dc9(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<256x40xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.logical.535d8b2f4dc9> device @llm_wmma_gfx11_535d8b2f4dc9(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<256x40xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<256x40xf16> -> vector<16xf16>
+  %tile = index.constant 16 : index
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%tile, %tile] : vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.logical.db8a0e0489ba(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<256x72xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.logical.db8a0e0489ba> device @llm_wmma_gfx11_db8a0e0489ba(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<256x72xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<256x72xf16> -> vector<16xf16>
+  %tile = index.constant 16 : index
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%tile, %tile] : vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.logical.7c56142b1087(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<32x264xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.logical.7c56142b1087> device @llm_wmma_gfx11_7c56142b1087(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<32x264xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<32x264xf16> -> vector<16xf16>
+  %tile = index.constant 16 : index
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%tile, %tile] : vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.logical.71a2181f47d0(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<512x16xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.logical.71a2181f47d0> device @llm_wmma_gfx11_71a2181f47d0(%lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<512x16xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<512x16xf16> -> vector<16xf16>
+  %tile = index.constant 16 : index
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%tile, %tile] : vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.logical.f871e895bd56(%lhs_type0: index, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<[%lhs_type0]x24xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.logical.f871e895bd56> device @llm_wmma_gfx11_f871e895bd56(%lhs_type0: index, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<[%lhs_type0]x24xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %lhs_fragment = vector.fragment.load<lhs> %lhs[%lhs_coord0, %lhs_coord1] shape [%lhs_shape0, %lhs_shape1] : view<[%lhs_type0]x24xf16> -> vector<16xf16>
+  %tile = index.constant 16 : index
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%tile, %tile] : vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+template.decl @llm.platform.mma.logical.acfba6679be0(%lhs: vector<16xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.def<@llm.platform.mma.logical.acfba6679be0> device @llm_wmma_gfx11_acfba6679be0(%lhs: vector<16xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+  %tile = index.constant 16 : index
+  %lhs_fragment = vector.fragment<lhs> %lhs shape [%tile, %tile] : vector<16xf16>
+  %rhs_fragment = vector.fragment<rhs> %rhs shape [%tile, %tile] : vector<16xf16>
+  %result = vector.mma %lhs_fragment, %rhs_fragment, %accumulator : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  template.return %result : vector<8xf32>
+}
+
+func.def inline @llm_gfx11_nonnegative_f16_parts(%v: vector<16xf16>) -> (vector<16xf16>, vector<16xf16>) {
+  %z = vector.splatf 0.0 : vector<16xf16>
+  %m = vector.absf %v : vector<16xf16>
+  %negative = vector.cmpf olt, %v, %z : vector<16xf16> -> vector<16xi1>
+  %p = vector.select %negative, %z, %m : vector<16xf16>
+  %n = vector.select %negative, %m, %z : vector<16xf16>
+  func.return %p, %n : vector<16xf16>, vector<16xf16>
+}
+
+func.def inline @llm_gfx11_nonnegative_mma_partial(%ap: vector<16xf16>, %an: vector<16xf16>, %bp: vector<16xf16>, %bn: vector<16xf16>, %initial: vector<8xf32>) -> (vector<8xf32>) {
+  %c16 = index.constant 16 : index
+  %z = vector.splatf 0.0 : vector<8xf32>
+  %zero = vector.fragment<init> %z shape [%c16, %c16] : vector<8xf32>
+  %pp = template.apply<@llm.platform.mma.logical.acfba6679be0>(%ap, %bp, %zero) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %pn = template.apply<@llm.platform.mma.logical.acfba6679be0>(%ap, %bn, %zero) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %np = template.apply<@llm.platform.mma.logical.acfba6679be0>(%an, %bp, %zero) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %nn = template.apply<@llm.platform.mma.logical.acfba6679be0>(%an, %bn, %zero) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %positive = vector.addf %pp, %nn : vector<8xf32>
+  %negative = vector.addf %pn, %np : vector<8xf32>
+  %contribution = vector.subf %positive, %negative : vector<8xf32>
+  %next = vector.addf %initial, %contribution : vector<8xf32>
+  func.return %next : vector<8xf32>
+}

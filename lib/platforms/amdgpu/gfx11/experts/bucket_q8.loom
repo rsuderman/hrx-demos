@@ -1,5 +1,7 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+template.decl @llm.platform.mma.logical.acfba6679be0(%lhs: vector<16xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
 // Four waves contract 16 rows by 64 output channels per workgroup. Convert
 // each Q8 block to F16 and carry F32 accumulators across the reduction.
 target.decl @llm.platform.target.wave32
@@ -50,13 +52,9 @@ func.def inline @llm.q8_bucket.wmma_k32(%input_lo: vector<16xf16>, %input_hi: ve
   %packed = vector.mulf %wide, %scales : vector<32xf16>
   %lo = vector.slice %packed[0] : vector<32xf16> -> vector<16xf16>
   %hi = vector.slice %packed[16] : vector<32xf16> -> vector<16xf16>
-  %a_lo = vector.fragment<lhs> %input_lo shape [%tile, %tile] : vector<16xf16>
-  %a_hi = vector.fragment<lhs> %input_hi shape [%tile, %tile] : vector<16xf16>
-  %b_lo = vector.fragment<rhs> %lo shape [%tile, %tile] : vector<16xf16>
-  %b_hi = vector.fragment<rhs> %hi shape [%tile, %tile] : vector<16xf16>
   %seed = vector.fragment<init> %initial shape [%tile, %tile] : vector<8xf32>
-  %first = vector.mma %a_lo, %b_lo, %seed : vector<16xf16>, vector<16xf16>, vector<8xf32>
-  %result = vector.mma %a_hi, %b_hi, %first : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %first = template.apply<@llm.platform.mma.logical.acfba6679be0>(%input_lo, %lo, %seed) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+  %result = template.apply<@llm.platform.mma.logical.acfba6679be0>(%input_hi, %hi, %first) : (vector<16xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
   func.return %result : vector<8xf32>
 }
 

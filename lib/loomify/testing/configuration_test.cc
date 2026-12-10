@@ -60,6 +60,11 @@ TEST(ConfigurationFactsTest, PlatformProductsHaveOneOrderedOwner) {
   for (size_t i = 0; i < expected.size(); ++i)
     EXPECT_STREQ(p->products[i], expected[i]);
   EXPECT_STREQ(p->targets, resources::kGfx11Targets);
+  EXPECT_STREQ(p->mma_product, resources::kWmmaGfx11);
+  const auto *tuned = SelectPlatform("amdgpu:gfx1151");
+  ASSERT_NE(tuned, nullptr);
+  EXPECT_STREQ(tuned->targets, resources::kGfx1151Targets);
+  EXPECT_STREQ(tuned->mma_product, resources::kWmmaGfx11);
 }
 TEST(PlatformMaterialization, llama_and_qwen35) {
   ::hrx::loomify_gguf::testing::CheckPlatformMaterialization(

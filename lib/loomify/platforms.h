@@ -18,6 +18,10 @@ struct EarlyScheduleBinding {
 
 enum class MmaAbi { kNone, kWmmaGfx11, kWmmaGfx12, kMfmaGfx942, kMfmaGfx950 };
 
+// Returns the mandatory numerical provider for an implemented MMA ABI.
+// Unsupported and kNone ABIs have no provider.
+const char *MmaProductFor(MmaAbi abi);
+
 struct PlatformIsa {
   bool wave32 = false;
   bool wave64 = false;
@@ -61,6 +65,9 @@ struct PlatformProfile {
   const char *selector;
   const char *backend;
   const char *targets;
+  // Mandatory hardware-fragment implementation for non-kNone MMA profiles.
+  // This product is part of the numerical ABI and is never schedule-pruned.
+  const char *mma_product;
   std::vector<const char *> products;
   PlatformCapabilities capabilities;
   PlatformIsa isa;

@@ -106,6 +106,8 @@ _PRODUCTS = {
     "//lib/architectures/qwen35:dflash_implementation": "kQwen35DFlash",
     "//lib/architectures/qwen35:dflash_preparation": "kQwen35DFlashPreparation",
     "//lib/architectures/qwen35:dflash_execution": "kQwen35DFlashExecution",
+    "//lib/platforms/amdgpu/gfx11:targets_gfx1151": "kGfx1151Targets",
+    "//lib/platforms/amdgpu/gfx11:wmma_abi": "kWmmaGfx11",
     ":greedy": "kGreedy",
     ":greedy_sampling": "kGreedySampling",
     ":weights.loom": "kWeights",

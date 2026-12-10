@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: MIT
 // Adapted from the pinned ggml-hrx integer-WMMA projection donor. The public
 // kernels below specialize raw Q8_0 and Q5_K formats at their call sites.
-template.decl @ggml.matmul.integer_k32.accumulate_f32(%signed_rhs: i1, %lhs0: vector<4xi32>, %lhs1: vector<4xi32>, %rhs0: vector<4xi32>, %rhs1: vector<4xi32>, %zero: vector<8xi32>, %activation_scale: vector<8xf32>, %weight_scale: vector<8xf32>, %activation_sum: vector<8xf32>, %weight_correction: vector<8xf32>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+template.decl @ggml.matmul.integer_k32.finish_f32(%signed_rhs: i1, %dot: vector<8xi32>, %activation_scale: vector<8xf32>, %weight_scale: vector<8xf32>, %activation_sum: vector<8xf32>, %weight_correction: vector<8xf32>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.decl @llm.platform.mma.i8_i32x8.vv2(%lhs_rows: index, %lhs_columns: index, %lhs_layout: encoding<layout>, %lhs_row: index, %lhs_column0: index, %lhs_column1: index, %lhs: view<[%lhs_rows]x[%lhs_columns]xi8, %lhs_layout>, %rhs_rows: index, %rhs_columns: index, %rhs_layout: encoding<layout>, %rhs_row0: index, %rhs_row1: index, %rhs_column: index, %rhs: view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout>, %signed_rhs: i1, %zero: vector<8xi32>) -> (vector<8xi32>)
+
+template.decl @llm.platform.mma.i8_i32x8.vv2x4(%lhs_rows: index, %lhs_columns: index, %lhs_layout: encoding<layout>, %lhs_row: index, %lhs_column0: index, %lhs_column1: index, %lhs: view<[%lhs_rows]x[%lhs_columns]xi8, %lhs_layout>, %rhs_rows: index, %rhs_columns: index, %rhs_layout: encoding<layout>, %rhs_row0: index, %rhs_row1: index, %rhs_column0: index, %rhs_column1: index, %rhs_column2: index, %rhs_column3: index, %rhs: view<[%rhs_rows]x[%rhs_columns]xi8, %rhs_layout>, %signed_rhs: i1, %zero: vector<8xi32>) -> (vector<8xi32>, vector<8xi32>, vector<8xi32>, vector<8xi32>)
 
 template.decl @ggml.mul_mat_q8_1_x4.entry(%weight_format: index, %token_count: index, %paired_weights: i1, %accumulate: i1, %q8_input: buffer, %weight: buffer, %peer_weight: buffer, %output: buffer, %input_size: index, %output_size: index)
 
@@ -270,20 +274,6 @@ func.def inline @ggml_q5_plane_dense_q8_wmmai8_stage_metadata(%token256: i1, %sc
   func.return
 }
 
-func.def inline @ggml_q5_plane_dense_q8_wmmai8_load_lhs(%token256: i1, %scratch: buffer, %base: offset, %row: index, %column: index, %c16: index) -> (vector<16xi8>) {
-  %lhs_layout = encoding.layout.strided [80, 1] : encoding<layout>
-  %result = scf.if %token256 -> (vector<16xi8>) {
-    %al_view = buffer.view %scratch[%base] : buffer -> view<256x64xi8, %lhs_layout>
-    %values = vector.fragment.load<lhs> %al_view[%row, %column] shape [%c16, %c16] : view<256x64xi8, %lhs_layout> -> vector<16xi8>
-    scf.yield %values : vector<16xi8>
-  } else {
-    %al_view = buffer.view %scratch[%base] : buffer -> view<128x64xi8, %lhs_layout>
-    %values = vector.fragment.load<lhs> %al_view[%row, %column] shape [%c16, %c16] : view<128x64xi8, %lhs_layout> -> vector<16xi8>
-    scf.yield %values : vector<16xi8>
-  }
-  func.return %result : vector<16xi8>
-}
-
 func.def inline @ggml_q5_plane_dense_q8_wmmai8_load_metadata(%token256: i1, %scratch: buffer, %as_off: offset, %asum_off: offset, %index: index) -> (vector<8xf32>, vector<8xf32>) {
   %scale, %sum = scf.if %token256 -> (vector<8xf32>, vector<8xf32>) {
     %scale_view = buffer.view %scratch[%as_off] : buffer -> view<512xf32>
@@ -305,14 +295,15 @@ func.def inline @ggml_q5_plane_dense_q8_wmmai8_load_metadata(%token256: i1, %scr
 
 // Raw Q5_K x packed-Q8_1_x4 IU8 WMMA using the existing Loom activation layout.
 // Keep one weighted K32 fragment live while updating the paired projection tile.
-func.def inline @ggml_q8_1_x4_affine_rhs_tile(%signed_rhs: i1, %scratch: buffer, %weight_offset: offset, %scale_offset: offset, %correction_offset: offset, %block: index, %column: index, %lane: index, %lhs0: vector<4xi32>, %lhs1: vector<4xi32>, %zero: vector<8xi32>, %activation_scale: vector<8xf32>, %activation_sum: vector<8xf32>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
+func.def inline @ggml_q8_1_x4_affine_rhs_tile(%signed_rhs: i1, %token256: i1, %scratch: buffer, %lhs_offset: offset, %weight_offset: offset, %scale_offset: offset, %correction_offset: offset, %lhs_row: index, %block: index, %column: index, %lane: index, %zero: vector<8xi32>, %activation_scale: vector<8xf32>, %activation_sum: vector<8xf32>, %accumulator: vector<8xf32>) -> (vector<8xf32>) {
   %c2 = index.constant 2 : index
   %c16 = index.constant 16 : index
   %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %c128 = index.constant 128 : index
+  %c256 = index.constant 256 : index
+  %lhs_layout = encoding.layout.strided [80, 1] : encoding<layout>
   %row_layout = encoding.layout.strided [1, 80] : encoding<layout>
-  %signed_schema = encoding.define #encoding.operand<element_format=i8, payload_elements=16, payload_registers=4> : encoding<schema>
-  %unsigned_schema = encoding.define #encoding.operand<element_format=u8, payload_elements=16, payload_registers=4> : encoding<schema>
-  %rhs_schema = scf.select %signed_rhs, %signed_schema, %unsigned_schema : encoding<schema>
   %weight = buffer.view %scratch[%weight_offset] : buffer -> view<64x128xi8, %row_layout>
   %scales = buffer.view %scratch[%scale_offset] : buffer -> view<256xf32>
   %corrections = buffer.view %scratch[%correction_offset] : buffer -> view<256xf32>
@@ -326,13 +317,16 @@ func.def inline @ggml_q8_1_x4_affine_rhs_tile(%signed_rhs: i1, %scratch: buffer,
   %correction_vector = vector.splat %correction : vector<8xf32>
   %k0 = index.mul %block, %c32 : index
   %k1 = index.add %k0, %c16 : index
-  %rhs0_raw = vector.fragment.load<rhs> %weight[%k0, %column] shape [%c16, %c16] : view<64x128xi8, %row_layout> -> vector<16xi8>
-  %rhs0_words = vector.bitcast %rhs0_raw : vector<16xi8> to vector<4xi32>
-  %rhs0 = vector.fragment<rhs> %rhs0_words shape [%c16, %c16] using {schema = %rhs_schema : encoding<schema>} : vector<4xi32>
-  %rhs1_raw = vector.fragment.load<rhs> %weight[%k1, %column] shape [%c16, %c16] : view<64x128xi8, %row_layout> -> vector<16xi8>
-  %rhs1_words = vector.bitcast %rhs1_raw : vector<16xi8> to vector<4xi32>
-  %rhs1 = vector.fragment<rhs> %rhs1_words shape [%c16, %c16] using {schema = %rhs_schema : encoding<schema>} : vector<4xi32>
-  %result = template.apply<@ggml.matmul.integer_k32.accumulate_f32>(%signed_rhs, %lhs0, %lhs1, %rhs0, %rhs1, %zero, %activation_scale, %scale_vector, %activation_sum, %correction_vector, %accumulator) : (i1, vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+  %dot = scf.if %token256 -> (vector<8xi32>) {
+    %lhs = buffer.view %scratch[%lhs_offset] : buffer -> view<256x64xi8, %lhs_layout>
+    %value = template.apply<@llm.platform.mma.i8_i32x8.vv2>(%c256, %c64, %lhs_layout, %lhs_row, %k0, %k1, %lhs, %c64, %c128, %row_layout, %k0, %k1, %column, %weight, %signed_rhs, %zero) : (index, index, encoding<layout>, index, index, index, view<256x64xi8, %lhs_layout>, index, index, encoding<layout>, index, index, index, view<64x128xi8, %row_layout>, i1, vector<8xi32>) -> (vector<8xi32>)
+    scf.yield %value : vector<8xi32>
+  } else {
+    %lhs = buffer.view %scratch[%lhs_offset] : buffer -> view<128x64xi8, %lhs_layout>
+    %value = template.apply<@llm.platform.mma.i8_i32x8.vv2>(%c128, %c64, %lhs_layout, %lhs_row, %k0, %k1, %lhs, %c64, %c128, %row_layout, %k0, %k1, %column, %weight, %signed_rhs, %zero) : (index, index, encoding<layout>, index, index, index, view<128x64xi8, %lhs_layout>, index, index, encoding<layout>, index, index, index, view<64x128xi8, %row_layout>, i1, vector<8xi32>) -> (vector<8xi32>)
+    scf.yield %value : vector<8xi32>
+  }
+  %result = template.apply<@ggml.matmul.integer_k32.finish_f32>(%signed_rhs, %dot, %activation_scale, %scale_vector, %activation_sum, %correction_vector, %accumulator) : (i1, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
   func.return %result : vector<8xf32>
 }
 
@@ -380,13 +374,10 @@ template.def<@ggml.mul_mat_q5_k_q8_plane.wmmai8.body> device @ggml_mul_mat_q5_k_
 
   // Waves share the staged weight tile across their token rows.
   %scratch = buffer.alloca<workgroup> align(16) %lds_bytes : buffer
-  %i8_schema = encoding.define #encoding.operand<element_format=i8, payload_elements=16, payload_registers=4> : encoding<schema>
   // Compile-time formats select unsigned Q5_K or signed IQ4_XS/I5 operands.
-  %signed_rhs_schema = encoding.define #encoding.operand<element_format=i8, payload_elements=16, payload_registers=4> : encoding<schema>
-  %unsigned_rhs_schema = encoding.define #encoding.operand<element_format=u8, payload_elements=16, payload_registers=4> : encoding<schema>
   %is_signed_other = scalar.ori %is_iq4xs, %is_symi5 : i1
   %is_signed_rhs = scalar.ori %is_signed_other, %is_q8 : i1
-  %u8_schema = scf.select %is_signed_rhs, %signed_rhs_schema, %unsigned_rhs_schema : encoding<schema>
+  %lhs_layout = encoding.layout.strided [80, 1] : encoding<layout>
   %rhs_layout = encoding.layout.strided [1, 80] : encoding<layout>
   %wl_view = buffer.view %scratch[%w_off] : buffer -> view<64x[%k_n]xi8, %rhs_layout>
   %wl_flat = buffer.view %scratch[%w_off] : buffer -> view<[%weight_elements]xi8>
@@ -851,40 +842,34 @@ template.def<@ggml.mul_mat_q5_k_q8_plane.wmmai8.body> device @ggml_mul_mat_q5_k_
         %bk = index.mul %block, %c32 : index
         %bkh = index.add %bk, %c16 : index
         %iz = vector.fragment<init> %izero shape [%c16, %c16] : vector<8xi32>
-        %lhs_0_raw = func.call @ggml_q5_plane_dense_q8_wmmai8_load_lhs(%token256, %scratch, %base, %lm0, %bk, %c16) : (i1, buffer, offset, index, index, index) -> (vector<16xi8>)
-        %lhs_0_words = vector.bitcast %lhs_0_raw : vector<16xi8> to vector<4xi32>
-        %lhs_0 = vector.fragment<lhs> %lhs_0_words shape [%c16, %c16] using {schema = %i8_schema : encoding<schema>} : vector<4xi32>
-        %lhs_1_raw = func.call @ggml_q5_plane_dense_q8_wmmai8_load_lhs(%token256, %scratch, %base, %lm0, %bkh, %c16) : (i1, buffer, offset, index, index, index) -> (vector<16xi8>)
-        %lhs_1_words = vector.bitcast %lhs_1_raw : vector<16xi8> to vector<4xi32>
-        %lhs_1 = vector.fragment<lhs> %lhs_1_words shape [%c16, %c16] using {schema = %i8_schema : encoding<schema>} : vector<4xi32>
         %asi_0 = index.add %asb0, %block : index
         %asi_1 = index.mul %asi_0, %c2 : index
         %asi_2 = index.add %asi_1, %lane_hi : index
         %asi_3 = index.mul %asi_2, %c8 : index
         %asv, %auv = func.call @ggml_q5_plane_dense_q8_wmmai8_load_metadata(%token256, %scratch, %as_off, %asum_off, %asi_3) : (i1, buffer, offset, offset, index) -> (vector<8xf32>, vector<8xf32>)
         %column0 = index.constant 0 : index
-        %next_tile0 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %scratch, %w_off, %ws_off, %wc_off, %block, %column0, %lane_lo, %lhs_0, %lhs_1, %iz, %asv, %auv, %paired0_0) : (i1, buffer, offset, offset, offset, index, index, index, vector<4xi32>, vector<4xi32>, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+        %next_tile0 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %token256, %scratch, %base, %w_off, %ws_off, %wc_off, %lm0, %block, %column0, %lane_lo, %iz, %asv, %auv, %paired0_0) : (i1, i1, buffer, offset, offset, offset, offset, index, index, index, index, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
         scf.schedule.fence
         %column1 = index.constant 16 : index
-        %next_tile1 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %scratch, %w_off, %ws_off, %wc_off, %block, %column1, %lane_lo, %lhs_0, %lhs_1, %iz, %asv, %auv, %paired0_1) : (i1, buffer, offset, offset, offset, index, index, index, vector<4xi32>, vector<4xi32>, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+        %next_tile1 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %token256, %scratch, %base, %w_off, %ws_off, %wc_off, %lm0, %block, %column1, %lane_lo, %iz, %asv, %auv, %paired0_1) : (i1, i1, buffer, offset, offset, offset, offset, index, index, index, index, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
         scf.schedule.fence
         %column2 = index.constant 32 : index
-        %next_tile2 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %scratch, %w_off, %ws_off, %wc_off, %block, %column2, %lane_lo, %lhs_0, %lhs_1, %iz, %asv, %auv, %paired0_2) : (i1, buffer, offset, offset, offset, index, index, index, vector<4xi32>, vector<4xi32>, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+        %next_tile2 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %token256, %scratch, %base, %w_off, %ws_off, %wc_off, %lm0, %block, %column2, %lane_lo, %iz, %asv, %auv, %paired0_2) : (i1, i1, buffer, offset, offset, offset, offset, index, index, index, index, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
         scf.schedule.fence
         %column3 = index.constant 48 : index
-        %next_tile3 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %scratch, %w_off, %ws_off, %wc_off, %block, %column3, %lane_lo, %lhs_0, %lhs_1, %iz, %asv, %auv, %paired0_3) : (i1, buffer, offset, offset, offset, index, index, index, vector<4xi32>, vector<4xi32>, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+        %next_tile3 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %token256, %scratch, %base, %w_off, %ws_off, %wc_off, %lm0, %block, %column3, %lane_lo, %iz, %asv, %auv, %paired0_3) : (i1, i1, buffer, offset, offset, offset, offset, index, index, index, index, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
         scf.schedule.fence
         %column4 = index.constant 64 : index
-        %next_tile4 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %scratch, %w_off, %ws_off, %wc_off, %block, %column4, %lane_lo, %lhs_0, %lhs_1, %iz, %asv, %auv, %paired1_0) : (i1, buffer, offset, offset, offset, index, index, index, vector<4xi32>, vector<4xi32>, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+        %next_tile4 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %token256, %scratch, %base, %w_off, %ws_off, %wc_off, %lm0, %block, %column4, %lane_lo, %iz, %asv, %auv, %paired1_0) : (i1, i1, buffer, offset, offset, offset, offset, index, index, index, index, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
         scf.schedule.fence
         %column5 = index.constant 80 : index
-        %next_tile5 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %scratch, %w_off, %ws_off, %wc_off, %block, %column5, %lane_lo, %lhs_0, %lhs_1, %iz, %asv, %auv, %paired1_1) : (i1, buffer, offset, offset, offset, index, index, index, vector<4xi32>, vector<4xi32>, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+        %next_tile5 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %token256, %scratch, %base, %w_off, %ws_off, %wc_off, %lm0, %block, %column5, %lane_lo, %iz, %asv, %auv, %paired1_1) : (i1, i1, buffer, offset, offset, offset, offset, index, index, index, index, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
         scf.schedule.fence
         %column6 = index.constant 96 : index
-        %next_tile6 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %scratch, %w_off, %ws_off, %wc_off, %block, %column6, %lane_lo, %lhs_0, %lhs_1, %iz, %asv, %auv, %paired1_2) : (i1, buffer, offset, offset, offset, index, index, index, vector<4xi32>, vector<4xi32>, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+        %next_tile6 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %token256, %scratch, %base, %w_off, %ws_off, %wc_off, %lm0, %block, %column6, %lane_lo, %iz, %asv, %auv, %paired1_2) : (i1, i1, buffer, offset, offset, offset, offset, index, index, index, index, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
         scf.schedule.fence
         %column7 = index.constant 112 : index
-        %next_tile7 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %scratch, %w_off, %ws_off, %wc_off, %block, %column7, %lane_lo, %lhs_0, %lhs_1, %iz, %asv, %auv, %paired1_3) : (i1, buffer, offset, offset, offset, index, index, index, vector<4xi32>, vector<4xi32>, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+        %next_tile7 = func.call @ggml_q8_1_x4_affine_rhs_tile(%is_signed_rhs, %token256, %scratch, %base, %w_off, %ws_off, %wc_off, %lm0, %block, %column7, %lane_lo, %iz, %asv, %auv, %paired1_3) : (i1, i1, buffer, offset, offset, offset, offset, index, index, index, index, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
         scf.schedule.fence
         scf.yield %next_tile0, %next_tile1, %next_tile2, %next_tile3, %next_tile4, %next_tile5, %next_tile6, %next_tile7 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
       }
@@ -904,8 +889,6 @@ template.def<@ggml.mul_mat_q5_k_q8_plane.wmmai8.body> device @ggml_mul_mat_q5_k_
       %bank7 = vector.insert %fc1_3 into %bank6[7] : vector<8xf32>, vector<8x8xf32>
       // Two K32 groups, two token tiles, and four output-channel tiles.
       %metadata_empty = vector.splat %bank_zero : vector<4x8xf32>
-      %word_zero = scalar.constant 0 : i32
-      %rhs_empty = vector.splat %word_zero : vector<4x4xi32>
       %dense_bank = scf.for %block = [%c0 to %c2 step %c1](%block_bank = %bank7 : vector<8x8xf32>) -> (vector<8x8xf32>) unroll {
         %bk = index.mul %block, %c32 : index
         %bkh = index.add %bk, %c16 : index
@@ -928,12 +911,6 @@ template.def<@ggml.mul_mat_q5_k_q8_plane.wmmai8.body> device @ggml_mul_mat_q5_k_
         %next_block_bank = scf.for %token = [%c0 to %c2 step %c1](%token_bank = %block_bank : vector<8x8xf32>) -> (vector<8x8xf32>) unroll {
           %token_offset = index.mul %token, %c16 : index
           %lm = index.add %wm_off, %token_offset : index
-          %lhs0_raw = func.call @ggml_q5_plane_dense_q8_wmmai8_load_lhs(%token256, %scratch, %base, %lm, %bk, %c16) : (i1, buffer, offset, index, index, index) -> (vector<16xi8>)
-          %lhs0_words = vector.bitcast %lhs0_raw : vector<16xi8> to vector<4xi32>
-          %lhs0 = vector.fragment<lhs> %lhs0_words shape [%c16, %c16] using {schema = %i8_schema : encoding<schema>} : vector<4xi32>
-          %lhs1_raw = func.call @ggml_q5_plane_dense_q8_wmmai8_load_lhs(%token256, %scratch, %base, %lm, %bkh, %c16) : (i1, buffer, offset, index, index, index) -> (vector<16xi8>)
-          %lhs1_words = vector.bitcast %lhs1_raw : vector<16xi8> to vector<4xi32>
-          %lhs1 = vector.fragment<lhs> %lhs1_words shape [%c16, %c16] using {schema = %i8_schema : encoding<schema>} : vector<4xi32>
           %as_tile = index.div %lm, %c16 : index
           %as_base = index.mul %as_tile, %k_blocks : index
           %asi0 = index.add %as_base, %block : index
@@ -941,29 +918,33 @@ template.def<@ggml.mul_mat_q5_k_q8_plane.wmmai8.body> device @ggml_mul_mat_q5_k_
           %asi2 = index.add %asi1, %lane_hi : index
           %asi3 = index.mul %asi2, %c8 : index
           %asv, %auv = func.call @ggml_q5_plane_dense_q8_wmmai8_load_metadata(%token256, %scratch, %as_off, %asum_off, %asi3) : (i1, buffer, offset, offset, index) -> (vector<8xf32>, vector<8xf32>)
-          // Issue all independent RHS fragments before consuming the first pair.
-          %rhs0, %rhs1 = scf.for %channel = [%c0 to %c4 step %c1](%rhs0_bank = %rhs_empty : vector<4x4xi32>, %rhs1_bank = %rhs_empty : vector<4x4xi32>) -> (vector<4x4xi32>, vector<4x4xi32>) unroll {
-            %column_offset = index.mul %channel, %c16 : index
-            %column = index.add %wn_off, %column_offset : index
-            %raw0 = vector.fragment.load<rhs> %wl_view[%bk, %column] shape [%c16, %c16] : view<64x[%k_n]xi8, %rhs_layout> -> vector<16xi8>
-            %words0 = vector.bitcast %raw0 : vector<16xi8> to vector<4xi32>
-            %fragment0 = vector.fragment<rhs> %words0 shape [%c16, %c16] using {schema = %u8_schema : encoding<schema>} : vector<4xi32>
-            %raw1 = vector.fragment.load<rhs> %wl_view[%bkh, %column] shape [%c16, %c16] : view<64x[%k_n]xi8, %rhs_layout> -> vector<16xi8>
-            %words1 = vector.bitcast %raw1 : vector<16xi8> to vector<4xi32>
-            %fragment1 = vector.fragment<rhs> %words1 shape [%c16, %c16] using {schema = %u8_schema : encoding<schema>} : vector<4xi32>
-            %next_rhs0 = vector.insert %fragment0 into %rhs0_bank[%channel] : vector<4xi32>, vector<4x4xi32>
-            %next_rhs1 = vector.insert %fragment1 into %rhs1_bank[%channel] : vector<4xi32>, vector<4x4xi32>
-            scf.yield %next_rhs0, %next_rhs1 : vector<4x4xi32>, vector<4x4xi32>
+          %column1 = index.add %wn_off, %c16 : index
+          %c48 = index.constant 48 : index
+          %column2 = index.add %wn_off, %c32 : index
+          %column3 = index.add %wn_off, %c48 : index
+          %dot0, %dot1, %dot2, %dot3 = scf.if %token256 -> (vector<8xi32>, vector<8xi32>, vector<8xi32>, vector<8xi32>) {
+            %lhs = buffer.view %scratch[%base] : buffer -> view<256x64xi8, %lhs_layout>
+            %d0, %d1, %d2, %d3 = template.apply<@llm.platform.mma.i8_i32x8.vv2x4>(%k_m, %k_kc, %lhs_layout, %lm, %bk, %bkh, %lhs, %k_kc, %k_n, %rhs_layout, %bk, %bkh, %wn_off, %column1, %column2, %column3, %wl_view, %is_signed_rhs, %iz) : (index, index, encoding<layout>, index, index, index, view<256x64xi8, %lhs_layout>, index, index, encoding<layout>, index, index, index, index, index, index, view<64x[%k_n]xi8, %rhs_layout>, i1, vector<8xi32>) -> (vector<8xi32>, vector<8xi32>, vector<8xi32>, vector<8xi32>)
+            scf.yield %d0, %d1, %d2, %d3 : vector<8xi32>, vector<8xi32>, vector<8xi32>, vector<8xi32>
+          } else {
+            %lhs = buffer.view %scratch[%base] : buffer -> view<128x64xi8, %lhs_layout>
+            %d0, %d1, %d2, %d3 = template.apply<@llm.platform.mma.i8_i32x8.vv2x4>(%k_m, %k_kc, %lhs_layout, %lm, %bk, %bkh, %lhs, %k_kc, %k_n, %rhs_layout, %bk, %bkh, %wn_off, %column1, %column2, %column3, %wl_view, %is_signed_rhs, %iz) : (index, index, encoding<layout>, index, index, index, view<128x64xi8, %lhs_layout>, index, index, encoding<layout>, index, index, index, index, index, index, view<64x[%k_n]xi8, %rhs_layout>, i1, vector<8xi32>) -> (vector<8xi32>, vector<8xi32>, vector<8xi32>, vector<8xi32>)
+            scf.yield %d0, %d1, %d2, %d3 : vector<8xi32>, vector<8xi32>, vector<8xi32>, vector<8xi32>
           }
+          %dot_zero = scalar.constant 0 : i32
+          %dot_empty = vector.splat %dot_zero : vector<4x8xi32>
+          %dot_bank0 = vector.insert %dot0 into %dot_empty[0] : vector<8xi32>, vector<4x8xi32>
+          %dot_bank1 = vector.insert %dot1 into %dot_bank0[1] : vector<8xi32>, vector<4x8xi32>
+          %dot_bank2 = vector.insert %dot2 into %dot_bank1[2] : vector<8xi32>, vector<4x8xi32>
+          %dot_bank = vector.insert %dot3 into %dot_bank2[3] : vector<8xi32>, vector<4x8xi32>
           %next_token_bank = scf.for %channel = [%c0 to %c4 step %c1](%channel_bank = %token_bank : vector<8x8xf32>) -> (vector<8x8xf32>) unroll {
             %tile_base = index.mul %token, %c4 : index
             %tile = index.add %tile_base, %channel : index
             %acc = vector.extract %channel_bank[%tile] : vector<8x8xf32> -> vector<8xf32>
-            %rf0 = vector.extract %rhs0[%channel] : vector<4x4xi32> -> vector<4xi32>
-            %rf1 = vector.extract %rhs1[%channel] : vector<4x4xi32> -> vector<4xi32>
+            %dot = vector.extract %dot_bank[%channel] : vector<4x8xi32> -> vector<8xi32>
             %wsv = vector.extract %scales[%channel] : vector<4x8xf32> -> vector<8xf32>
             %wcv = vector.extract %corrections[%channel] : vector<4x8xf32> -> vector<8xf32>
-            %next = template.apply<@ggml.matmul.integer_k32.accumulate_f32>(%is_signed_rhs, %lhs0, %lhs1, %rf0, %rf1, %iz, %asv, %wsv, %auv, %wcv, %acc) : (i1, vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+            %next = template.apply<@ggml.matmul.integer_k32.finish_f32>(%is_signed_rhs, %dot, %asv, %wsv, %auv, %wcv, %acc) : (i1, vector<8xi32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
             // Preserve the fences between updates, excluding the final one.
             %block_base = index.mul %block, %c8 : index
             %update = index.add %block_base, %tile : index

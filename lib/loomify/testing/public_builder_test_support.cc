@@ -149,6 +149,7 @@ void RunRealModuleLifecycle(const char *asset_environment,
   for (
       const char *product :
       {"lib/platforms/amdgpu/gfx11/targets.loombc",
+       "lib/platforms/amdgpu/gfx11/wmma_abi.loombc",
        "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
        "lib/platforms/amdgpu/gfx11/projection/implementation.loombc",
        "lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",

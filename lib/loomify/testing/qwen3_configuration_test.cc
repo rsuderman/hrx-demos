@@ -188,6 +188,7 @@ TEST(Qwen3ModelRoot, TiedAndIndependentHeadsUseTheirActualParameter) {
             context.get(), workspace.get(), configuration,
             {product.string(),
              (root / "lib/platforms/amdgpu/gfx11/targets.loom").string(),
+             (root / "lib/platforms/amdgpu/gfx11/wmma_abi.loombc").string(),
              (root /
               "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
                  .string()},

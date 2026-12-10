@@ -1,5 +1,9 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+template.decl @llm.platform.mma.logical.a7ad7a2b5f71(%lhs_type0: index, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<16x[%lhs_type0]xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
+template.decl @llm.platform.mma.logical.f871e895bd56(%lhs_type0: index, %lhs_coord0: index, %lhs_coord1: index, %lhs_shape0: index, %lhs_shape1: index, %lhs: view<[%lhs_type0]x24xf16>, %rhs: vector<16xf16>, %accumulator: vector<8xf32>) -> (vector<8xf32>)
+
 // Sixteen-query/16-key online attention, adapted from loom-fun Gemma D512.
 // The shared H256/H512 body assigns128channels per wave32 partition.
 // Public H512 wrappers retain their four-wave geometry and cache/page ABI.
@@ -21,8 +25,7 @@ template.def<@llm.platform.attention.prepare_query_fragment> device @llm_platfor
   } else {
     scf.yield %zero16h : vector<16xf16>
   }
-  %qf = vector.fragment<rhs> %qh shape [%c16, %c16] : vector<16xf16>
-  template.return %qf : vector<16xf16>
+  template.return %qh : vector<16xf16>
 }
 
 // Store one fragment within the caller's admitted logical row.
@@ -261,22 +264,14 @@ func.def inline @llm.platform.attention.padded_tiled_body(%group_heads: index, %
         }
       }
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-      %kf0 = vector.fragment.load<lhs> %ks[%c0, %dim0] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
-      %s0 = vector.mma %kf0, %qf0, %init : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf1 = vector.fragment.load<lhs> %ks[%c0, %dim1] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
-      %s1 = vector.mma %kf1, %qf1, %s0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf2 = vector.fragment.load<lhs> %ks[%c0, %dim2] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
-      %s2 = vector.mma %kf2, %qf2, %s1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf3 = vector.fragment.load<lhs> %ks[%c0, %dim3] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
-      %s3 = vector.mma %kf3, %qf3, %s2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf4 = vector.fragment.load<lhs> %ks[%c0, %dim4] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
-      %s4 = vector.mma %kf4, %qf4, %s3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf5 = vector.fragment.load<lhs> %ks[%c0, %dim5] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
-      %s5 = vector.mma %kf5, %qf5, %s4 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf6 = vector.fragment.load<lhs> %ks[%c0, %dim6] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
-      %s6 = vector.mma %kf6, %qf6, %s5 : vector<16xf16>, vector<16xf16>, vector<8xf32>
-      %kf7 = vector.fragment.load<lhs> %ks[%c0, %dim7] shape [%c16, %c16] : view<16x[%kstride]xf16> -> vector<16xf16>
-      %s7 = vector.mma %kf7, %qf7, %s6 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %s0 = template.apply<@llm.platform.mma.logical.a7ad7a2b5f71>(%kstride, %c0, %dim0, %c16, %c16, %ks, %qf0, %init) : (index, index, index, index, index, view<16x[%kstride]xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+      %s1 = template.apply<@llm.platform.mma.logical.a7ad7a2b5f71>(%kstride, %c0, %dim1, %c16, %c16, %ks, %qf1, %s0) : (index, index, index, index, index, view<16x[%kstride]xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+      %s2 = template.apply<@llm.platform.mma.logical.a7ad7a2b5f71>(%kstride, %c0, %dim2, %c16, %c16, %ks, %qf2, %s1) : (index, index, index, index, index, view<16x[%kstride]xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+      %s3 = template.apply<@llm.platform.mma.logical.a7ad7a2b5f71>(%kstride, %c0, %dim3, %c16, %c16, %ks, %qf3, %s2) : (index, index, index, index, index, view<16x[%kstride]xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+      %s4 = template.apply<@llm.platform.mma.logical.a7ad7a2b5f71>(%kstride, %c0, %dim4, %c16, %c16, %ks, %qf4, %s3) : (index, index, index, index, index, view<16x[%kstride]xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+      %s5 = template.apply<@llm.platform.mma.logical.a7ad7a2b5f71>(%kstride, %c0, %dim5, %c16, %c16, %ks, %qf5, %s4) : (index, index, index, index, index, view<16x[%kstride]xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+      %s6 = template.apply<@llm.platform.mma.logical.a7ad7a2b5f71>(%kstride, %c0, %dim6, %c16, %c16, %ks, %qf6, %s5) : (index, index, index, index, index, view<16x[%kstride]xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
+      %s7 = template.apply<@llm.platform.mma.logical.a7ad7a2b5f71>(%kstride, %c0, %dim7, %c16, %c16, %ks, %qf7, %s6) : (index, index, index, index, index, view<16x[%kstride]xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
       vector.fragment.store<result> %s7, %ss[%my_score, %c0] shape [%c16, %c16] : vector<8xf32>, view<[%score_rows]x16xf32>
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
       %sp0 = vector.fragment.load<result> %ss[%head_score, %c0] shape [%c16, %c16] : view<[%score_rows]x16xf32> -> vector<8xf32>
@@ -353,32 +348,23 @@ func.def inline @llm.platform.attention.padded_tiled_body(%group_heads: index, %
       %odd = scf.select %hi, %prob, %partner : vector<8xf32>
       %interleaved = vector.interleave<0> %even, %odd : vector<8xf32>, vector<8xf32> -> vector<16xf32>
       %prob_half = vector.fptrunc %interleaved : vector<16xf32> to vector<16xf16>
-      %pf = vector.fragment<rhs> %prob_half shape [%c16, %c16] : vector<16xf16>
       %alpha_v = vector.splat %alpha : vector<8xf32>
       %scaled_a0 = vector.mulf %a0, %alpha_v : vector<8xf32>
-      %vf0 = vector.fragment.load<lhs> %vs[%dim0, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
-      %new_a0 = vector.mma %vf0, %pf, %scaled_a0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %new_a0 = template.apply<@llm.platform.mma.logical.f871e895bd56>(%H, %dim0, %c0, %c16, %c16, %vs, %prob_half, %scaled_a0) : (index, index, index, index, index, view<[%H]x24xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
       %scaled_a1 = vector.mulf %a1, %alpha_v : vector<8xf32>
-      %vf1 = vector.fragment.load<lhs> %vs[%dim1, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
-      %new_a1 = vector.mma %vf1, %pf, %scaled_a1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %new_a1 = template.apply<@llm.platform.mma.logical.f871e895bd56>(%H, %dim1, %c0, %c16, %c16, %vs, %prob_half, %scaled_a1) : (index, index, index, index, index, view<[%H]x24xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
       %scaled_a2 = vector.mulf %a2, %alpha_v : vector<8xf32>
-      %vf2 = vector.fragment.load<lhs> %vs[%dim2, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
-      %new_a2 = vector.mma %vf2, %pf, %scaled_a2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %new_a2 = template.apply<@llm.platform.mma.logical.f871e895bd56>(%H, %dim2, %c0, %c16, %c16, %vs, %prob_half, %scaled_a2) : (index, index, index, index, index, view<[%H]x24xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
       %scaled_a3 = vector.mulf %a3, %alpha_v : vector<8xf32>
-      %vf3 = vector.fragment.load<lhs> %vs[%dim3, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
-      %new_a3 = vector.mma %vf3, %pf, %scaled_a3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %new_a3 = template.apply<@llm.platform.mma.logical.f871e895bd56>(%H, %dim3, %c0, %c16, %c16, %vs, %prob_half, %scaled_a3) : (index, index, index, index, index, view<[%H]x24xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
       %scaled_a4 = vector.mulf %a4, %alpha_v : vector<8xf32>
-      %vf4 = vector.fragment.load<lhs> %vs[%dim4, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
-      %new_a4 = vector.mma %vf4, %pf, %scaled_a4 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %new_a4 = template.apply<@llm.platform.mma.logical.f871e895bd56>(%H, %dim4, %c0, %c16, %c16, %vs, %prob_half, %scaled_a4) : (index, index, index, index, index, view<[%H]x24xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
       %scaled_a5 = vector.mulf %a5, %alpha_v : vector<8xf32>
-      %vf5 = vector.fragment.load<lhs> %vs[%dim5, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
-      %new_a5 = vector.mma %vf5, %pf, %scaled_a5 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %new_a5 = template.apply<@llm.platform.mma.logical.f871e895bd56>(%H, %dim5, %c0, %c16, %c16, %vs, %prob_half, %scaled_a5) : (index, index, index, index, index, view<[%H]x24xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
       %scaled_a6 = vector.mulf %a6, %alpha_v : vector<8xf32>
-      %vf6 = vector.fragment.load<lhs> %vs[%dim6, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
-      %new_a6 = vector.mma %vf6, %pf, %scaled_a6 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %new_a6 = template.apply<@llm.platform.mma.logical.f871e895bd56>(%H, %dim6, %c0, %c16, %c16, %vs, %prob_half, %scaled_a6) : (index, index, index, index, index, view<[%H]x24xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
       %scaled_a7 = vector.mulf %a7, %alpha_v : vector<8xf32>
-      %vf7 = vector.fragment.load<lhs> %vs[%dim7, %c0] shape [%c16, %c16] : view<[%H]x24xf16> -> vector<16xf16>
-      %new_a7 = vector.mma %vf7, %pf, %scaled_a7 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %new_a7 = template.apply<@llm.platform.mma.logical.f871e895bd56>(%H, %dim7, %c0, %c16, %c16, %vs, %prob_half, %scaled_a7) : (index, index, index, index, index, view<[%H]x24xf16>, vector<16xf16>, vector<8xf32>) -> (vector<8xf32>)
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
       scf.yield %new_m, %new_l, %new_a0, %new_a1, %new_a2, %new_a3, %new_a4, %new_a5, %new_a6, %new_a7 : f32, f32, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
     }
