@@ -7,7 +7,9 @@ template.decl @llm.attention.rope_neox_factor_value(%head_size: index, %half: in
 
 template.decl @llm.attention.prepare_factored_qk_row(%origin: offset, %rows: index, %width: index, %row: index, %element: index, %h: index, %lane: index, %epsilon: f32, %position: index, %use_factors: i1, %rope_log_step: f32, %projection: buffer, %gamma: buffer, %factors: buffer, %out: view<[%rows]x[%width]xf32>)
 
-template.def<@llm.attention.prepare_factored_qk_row> device @llm_attention_prepare_factored_qk_row(%origin: offset, %rows: index, %width: index, %row: index, %element: index, %h: index, %lane: index, %epsilon: f32, %position: index, %use_factors: i1, %rope_log_step: f32, %projection: buffer, %gamma: buffer, %factors: buffer, %out: view<[%rows]x[%width]xf32>) {
+template.decl @llm.attention.prepare_factored_prefix_qk_row(%origin: offset, %rows: index, %width: index, %row: index, %element: index, %h: index, %rotary: index, %lane: index, %epsilon: f32, %position: index, %use_factors: i1, %rope_log_step: f32, %projection: buffer, %gamma: buffer, %factors: buffer, %out: view<[%rows]x[%width]xf32>)
+
+template.def<@llm.attention.prepare_factored_prefix_qk_row> device @llm_attention_prepare_factored_prefix_qk_row(%origin: offset, %rows: index, %width: index, %row: index, %element: index, %h: index, %rotary: index, %lane: index, %epsilon: f32, %position: index, %use_factors: i1, %rope_log_step: f32, %projection: buffer, %gamma: buffer, %factors: buffer, %out: view<[%rows]x[%width]xf32>) {
   %input = buffer.view %projection[%origin] : buffer -> view<[%rows]x[%width]xf32>
   %raw = view.load %input[%row, %element] : view<[%rows]x[%width]xf32> -> f32
   %h32 = index.cast %h : index to i32
@@ -20,11 +22,14 @@ template.def<@llm.attention.prepare_factored_qk_row> device @llm_attention_prepa
   view.store %normal, %normalized[%lane] : f32, view<[%h]xf32>
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %two = index.constant 2 : index
-  %half = index.div %h, %two : index
+  %rope = index.assume %rotary [range(%rotary, 2, 128), multiple_of(%rotary, 2), le(%rotary, %h)] : index
+  %half = index.div %rope, %two : index
   %position32 = index.cast %position : index to i32
   %pair0 = index.rem %lane, %half : index
   %pair = index.assume %pair0 [range(%pair0, 0, 63)] : index
-  %factor = scf.if %use_factors -> (f32) {
+  %rotates = index.cmp ult, %lane, %rope : index
+  %uses_divisor = scalar.andi %rotates, %use_factors : i1
+  %factor = scf.if %uses_divisor -> (f32) {
     %divisors = buffer.view %factors[%origin] : buffer -> view<64xf32>
     %value = view.load %divisors[%pair] : view<64xf32> -> f32
     scf.yield %value : f32
@@ -32,7 +37,12 @@ template.def<@llm.attention.prepare_factored_qk_row> device @llm_attention_prepa
     %unit = scalar.constant 1.0 : f32
     scf.yield %unit : f32
   }
-  %rotated = template.apply<@llm.attention.rope_neox_factor_value>(%h, %half, %h, %rope_log_step, %position32, %lane, %factor, %scratch) : (index, index, index, f32, i32, index, f32, buffer) -> (f32)
+  %rotated = template.apply<@llm.attention.rope_neox_factor_value>(%h, %half, %rope, %rope_log_step, %position32, %lane, %factor, %scratch) : (index, index, index, f32, i32, index, f32, buffer) -> (f32)
   view.store %rotated, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  template.return
+}
+
+template.def<@llm.attention.prepare_factored_qk_row> device @llm_attention_prepare_factored_qk_row(%origin: offset, %rows: index, %width: index, %row: index, %element: index, %h: index, %lane: index, %epsilon: f32, %position: index, %use_factors: i1, %rope_log_step: f32, %projection: buffer, %gamma: buffer, %factors: buffer, %out: view<[%rows]x[%width]xf32>) {
+  template.apply<@llm.attention.prepare_factored_prefix_qk_row>(%origin, %rows, %width, %row, %element, %h, %h, %lane, %epsilon, %position, %use_factors, %rope_log_step, %projection, %gamma, %factors, %out) : (offset, index, index, index, index, index, index, index, f32, index, i1, f32, buffer, buffer, buffer, view<[%rows]x[%width]xf32>)
   template.return
 }

@@ -12,7 +12,21 @@ func.decl @qwen38_kv_position(%logical_capacity: index, %map: buffer, %map_origi
 
 template.decl @llm.attention.row_window_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %scale: f32, %position: i32, %head: index, %lane: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer)
 
-template.decl @llm.attention.prepare_factored_qk_row(%origin: offset, %rows: index, %width: index, %row: index, %element: index, %h: index, %lane: index, %epsilon: f32, %position: index, %use_factors: i1, %rope_log_step: f32, %projection: buffer, %gamma: buffer, %factors: buffer, %out: view<[%rows]x[%width]xf32>)
+template.decl @llm.attention.prepare_factored_prefix_qk_row(%origin: offset, %rows: index, %width: index, %row: index, %element: index, %h: index, %rotary: index, %lane: index, %epsilon: f32, %position: index, %use_factors: i1, %rope_log_step: f32, %projection: buffer, %gamma: buffer, %factors: buffer, %out: view<[%rows]x[%width]xf32>)
+
+template.decl @llm.attention.prepare_factored_prefix_qk_rows(%logical_capacity: index, %epsilon: f32, %rope_log_step: f32, %use_factors: i1, %rotary: index, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %factors: buffer, %output: buffer)
+
+template.def<@llm.attention.prepare_factored_prefix_qk_rows> device @llm_attention_prepare_factored_prefix_qk_rows(%logical_capacity: index, %epsilon: f32, %rope_log_step: f32, %use_factors: i1, %rotary: index, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %factors: buffer, %output: buffer) {
+  %rows, %row, %h, %lane, %valid, %position, %origin, %width, %element = template.apply<@llm.decoder.head_row_geometry>(%logical_capacity, %control_origin, %epoch) : (index, offset, buffer) -> (index, index, index, index, i1, index, offset, index, index)
+  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  scf.if %valid {
+    template.apply<@llm.attention.prepare_factored_prefix_qk_row>(%origin, %rows, %width, %row, %element, %h, %rotary, %lane, %epsilon, %position, %use_factors, %rope_log_step, %projection, %gamma, %factors, %out) : (offset, index, index, index, index, index, index, index, f32, index, i1, f32, buffer, buffer, buffer, view<[%rows]x[%width]xf32>)
+  } else {
+    %zero = scalar.constant 0.0 : f32
+    view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  }
+  template.return
+}
 
 kernel.def @llm.attention.prepare_qk_factored_h128(%rows0: index, %heads0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
@@ -21,14 +35,19 @@ kernel.def @llm.attention.prepare_qk_factored_h128(%rows0: index, %heads0: index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%head_size, %one, %one) : index
 } launch(%logical_capacity: index, %epsilon: f32, %rope_log_step: f32, %use_factors: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %factors: buffer, %output: buffer) {
-  %rows, %row, %h, %lane, %valid, %position, %origin, %width, %element = template.apply<@llm.decoder.head_row_geometry>(%logical_capacity, %control_origin, %epoch) : (index, offset, buffer) -> (index, index, index, index, i1, index, offset, index, index)
-  %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
-  scf.if %valid {
-    template.apply<@llm.attention.prepare_factored_qk_row>(%origin, %rows, %width, %row, %element, %h, %lane, %epsilon, %position, %use_factors, %rope_log_step, %projection, %gamma, %factors, %out) : (offset, index, index, index, index, index, index, f32, index, i1, f32, buffer, buffer, buffer, view<[%rows]x[%width]xf32>)
-  } else {
-    %zero = scalar.constant 0.0 : f32
-    view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
-  }
+  %rotary = index.constant 128 : index
+  template.apply<@llm.attention.prepare_factored_prefix_qk_rows>(%logical_capacity, %epsilon, %rope_log_step, %use_factors, %rotary, %control_origin, %epoch, %projection, %gamma, %factors, %output) : (index, f32, f32, i1, index, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.attention.prepare_qk_factored_prefix_h128(%rows0: index, %heads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %head_size = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%head_size, %one, %one) : index
+} launch(%logical_capacity: index, %epsilon: f32, %rope_log_step: f32, %use_factors: i1, %rotary: index, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %factors: buffer, %output: buffer) {
+  template.apply<@llm.attention.prepare_factored_prefix_qk_rows>(%logical_capacity, %epsilon, %rope_log_step, %use_factors, %rotary, %control_origin, %epoch, %projection, %gamma, %factors, %output) : (index, f32, f32, i1, index, offset, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 

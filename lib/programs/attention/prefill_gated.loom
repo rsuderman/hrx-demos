@@ -15,24 +15,39 @@ kernel.decl @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk(%C$80: 
 
 kernel.decl @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_window_bulk(%C$80: index, %launch_kh: index) launch(%C$82: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %go: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer, %window: index)
 
+kernel.decl @llm.platform.attention.flash_prefill_h128_gqa8_sigmoid_bulk(%C$80: index, %launch_kh: index) launch(%C$82: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %go: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer, %window: index)
+
+kernel.decl @llm.platform.attention.flash_prefill_h128_gqa12_sigmoid_bulk(%C$80: index, %launch_kh: index) launch(%C$82: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %go: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer, %window: index)
+
 template.def<@llm.attention.decode_gated_rows> priority(30) @llm_attention_prefill_head_sigmoid(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer) where [eq(%kind, 0), eq(%H, 128), range(%rows, 17, 512), range(%qh, 1, 128), range(%kh, 1, 32)] {
   %minimum = index.constant 17 : index
   %zero = index.constant 0 : index
   %two = index.constant 2 : index
   %four = index.constant 4 : index
+  %eight = index.constant 8 : index
+  %twelve = index.constant 12 : index
+  %max_window = index.constant 262144 : index
   %half = index.constant 2 : offset
   %origin = index.constant 0 : offset
   %kv = index.mul %kh, %H : index
   %stride = index.scale %kv, %half : index, offset -> offset
   %four_kh = index.mul %kh, %four : index
   %gqa4 = index.cmp eq, %qh, %four_kh : index
+  %eight_kh = index.mul %kh, %eight : index
+  %twelve_kh = index.mul %kh, %twelve : index
+  %gqa8 = index.cmp eq, %qh, %eight_kh : index
+  %gqa12 = index.cmp eq, %qh, %twelve_kh : index
+  %wide = scalar.ori %gqa8, %gqa12 : i1
+  %window_ok = index.cmp ule, %window, %max_window : index
+  %wide_ok = scalar.andi %wide, %window_ok : i1
+  %groups = scalar.ori %gqa4, %wide_ok : i1
   %global = index.cmp eq, %window, %zero : index
   %geometry = func.call pure @llm.attention.descriptor_cache_geometry(%rows, %qh, %kh, %H, %capacity, %pool, %stride) : (index, index, index, index, index, index, offset) -> (i1)
   %dense = index.cmp eq, %pool, %zero : index
   %enough_pool = index.cmp uge, %pool, %capacity : index
   %pool_ok = scalar.ori %dense, %enough_pool : i1
   %enough_capacity = index.cmp uge, %capacity, %minimum : index
-  %shape = scalar.andi %geometry, %gqa4 : i1
+  %shape = scalar.andi %geometry, %groups : i1
   %storage = scalar.andi %pool_ok, %enough_capacity : i1
   %eligible = scalar.andi %shape, %storage : i1
   scf.if %eligible {
@@ -44,10 +59,18 @@ template.def<@llm.attention.decode_gated_rows> priority(30) @llm_attention_prefi
     %ko = index.add %cache_base, %key_delta : offset
     %vo = index.add %ko, %plane : offset
     template.apply<@llm.attention.decode_gated_scalar_rows>(%kind, %H, %native_rows, %qh, %kh, %layer, %layers, %capacity, %window, %pool, %scale, %cache_base, %co, %mo, %control, %map, %query, %gate, %cache, %out) : (index, index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
-    scf.if %global {
-      kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk[%rows, %bulk_heads](%rows, %kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %origin, %origin, %origin, %control, %map, %query, %gate, %cache, %out) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %gqa4 {
+      scf.if %global {
+        kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_bulk[%rows, %bulk_heads](%rows, %kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %origin, %origin, %origin, %control, %map, %query, %gate, %cache, %out) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+      } else {
+        kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_window_bulk[%rows, %bulk_heads](%rows, %kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %origin, %origin, %origin, %control, %map, %query, %gate, %cache, %out, %window) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, index)
+      }
     } else {
-      kernel.launch @llm.platform.attention.flash_prefill_h128_gqa4_sigmoid_window_bulk[%rows, %bulk_heads](%rows, %kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %origin, %origin, %origin, %control, %map, %query, %gate, %cache, %out, %window) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, index)
+      scf.if %gqa8 {
+        kernel.launch @llm.platform.attention.flash_prefill_h128_gqa8_sigmoid_bulk[%rows, %bulk_heads](%rows, %kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %origin, %origin, %origin, %control, %map, %query, %gate, %cache, %out, %window) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, index)
+      } else {
+        kernel.launch @llm.platform.attention.flash_prefill_h128_gqa12_sigmoid_bulk[%rows, %bulk_heads](%rows, %kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %origin, %origin, %origin, %control, %map, %query, %gate, %cache, %out, %window) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, index)
+      }
     }
   } else {
     template.apply<@llm.attention.decode_gated_scalar_rows>(%kind, %H, %rows, %qh, %kh, %layer, %layers, %capacity, %window, %pool, %scale, %cache_base, %co, %mo, %control, %map, %query, %gate, %cache, %out) : (index, index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)

@@ -1182,6 +1182,51 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_pre
   kernel.return
 }
 
+template.decl @llm.platform.attention.flash_h128_wide_sigmoid_body(%C: index, %KH: index, %group: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %go: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer, %window: index)
+
+template.def<@llm.platform.attention.flash_h128_wide_sigmoid_body> device @llm_flash_h128_wide_sigmoid_body(%C: index, %KH: index, %group: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %go: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer, %window: index) {
+  %bounded_kh = index.assume %KH [range(%KH, 1, 16)] : index
+  %precise = scalar.constant true : i1
+  %prefix_limit = index.constant 0 : index
+  %h = index.constant 128 : index
+  %head_sigmoid = index.constant 1 : index
+  %no_sink = scalar.constant false : i1
+  %no_sink_origin = index.constant 0 : offset
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %head_sigmoid, %go, %gate, %window, %no_sink, %no_sink_origin, %query) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, index, offset, buffer, index, i1, offset, buffer)
+  template.return
+}
+
+// Each shard assigns a wave to each of its query heads.
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa8_sigmoid_bulk(%C: index, %launch_kh: index) {
+  %one = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%tiles, %launch_kh, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %go: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer, %window: index) {
+  %group = index.constant 8 : index
+  template.apply<@llm.platform.attention.flash_h128_wide_sigmoid_body>(%C, %KH, %group, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %go, %control, %map, %query, %gate, %cache, %output, %window) : (index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, index)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa12_sigmoid_bulk(%C: index, %launch_kh: index) {
+  %one = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  %two = index.constant 2 : index
+  %sharded_kh = index.mul %launch_kh, %two : index
+  %threads = index.constant 192 : index
+  kernel.launch.config workgroups(%tiles, %sharded_kh, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %go: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer, %window: index) {
+  %group = index.constant 12 : index
+  template.apply<@llm.platform.attention.flash_h128_wide_sigmoid_body>(%C, %KH, %group, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %go, %control, %map, %query, %gate, %cache, %output, %window) : (index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, index)
+  kernel.return
+}
+
 // Muse prepared per-element sigmoid factors, shared global/window evaluator.
 kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa16_element_window_bulk(%C: index, %launch_kh: index) {
   %one = index.constant 1 : index
