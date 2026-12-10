@@ -55,6 +55,7 @@ loom_merge(
 )
 
 exports_files([
+    "bucket_q8.loom",
     "grouped_generic.loom",
     "grouped_matrix.loom",
 ])
@@ -93,6 +94,7 @@ filegroup(
     name = "grouped_generic_sources",
     srcs = [
         "grouped_generic.loom",
+        "bucket_q8.loom",
         ":grouped_half_sources",
     ],
 )

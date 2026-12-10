@@ -54,6 +54,7 @@ const std::array<PlatformProfile, 2> &RegisteredPlatforms() {
         {"llm.platform.normalization.fused_q8_prefill"},
         {"llm.platform.embedding.rms_q8_prefill"},
         {"llm.platform.routing.parallel_softmax_top8"},
+        {"llm.platform.experts.bucket_q8_wmma_enabled"},
         {"llm.platform.projection.cooperative_raw_singleton"},
         {"llm.platform.projection.decode_rows_enabled"},
         {"llm.platform.projection.checked_gated_prefill", 512},

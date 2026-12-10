@@ -480,6 +480,7 @@ genrule(
     srcs = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/ffn:bf16_routed_sources",
+        "//lib/platforms/amdgpu/gfx11/experts:bucket_q8.loom",
         "bf16_ffn_config.loom",
     ],
     output_format = format,

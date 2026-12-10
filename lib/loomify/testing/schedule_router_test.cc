@@ -28,6 +28,7 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
       "llm.platform.normalization.fused_q8_prefill",
       "llm.platform.embedding.rms_q8_prefill",
       "llm.platform.routing.parallel_softmax_top8",
+      "llm.platform.experts.bucket_q8_wmma_enabled",
       "llm.platform.projection.cooperative_raw_singleton",
       "llm.platform.projection.decode_rows_enabled",
       "llm.platform.normalization.post_add",
@@ -60,7 +61,7 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
                   "llm.platform.attention.wide_split_rows"}));
   }
   auto full = shared;
-  full.insert(full.begin() + 6,
+  full.insert(full.begin() + 7,
               {"llm.platform.projection.checked_gated_prefill",
                "llm.platform.projection.donor_q4_prefill_shapes",
                "llm.platform.projection.m256"});

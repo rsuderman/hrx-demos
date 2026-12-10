@@ -10,6 +10,8 @@ config.decl @llm.experts.bf16.expert_count : index
 
 config.decl @llm.experts.bf16.active_experts : index
 
+config.def @llm.platform.experts.bucket_q8_wmma_enabled = 0 : index
+
 kernel.decl @llm.experts.bf16_router(%capacity: index) launch(%capacity_arg: index, %count: buffer, %input: buffer, %router: buffer, %shared_weight: buffer, %logits: buffer, %shared_gate: buffer)
 
 kernel.decl @llm.routing.softmax_top10(%capacity: index) launch(%capacity_arg: index, %count: buffer, %logits: buffer, %ids: buffer, %weights: buffer)
@@ -29,6 +31,14 @@ kernel.decl @llm.experts.group64_offsets_large(%M: index, %G: index, %minimum: i
 kernel.decl @llm.experts.group64_pack_large(%M: index, %G: index, %X$202: index, %minimum: index, %selection_count: view<3xi32>) launch(%M_arg: index, %G_arg: index, %X$207: index, %T: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer)
 
 kernel.decl @llm.experts.bf16_q8_bucket(%rows: index, %gated: i1, %occupied: view<1xi32>, %capacity$95: index, %minimum: index, %selection_count: view<3xi32>) launch(%capacity$98: index, %rows_arg: index, %gated_arg: i1, %map: buffer, %tiles: buffer, %input: buffer, %gate_weight: buffer, %up_weight: buffer, %output: buffer)
+
+kernel.decl @llm.experts.group16_counts_large(%M: index, %X$177: index, %minimum: index, %selection_count: view<3xi32>) launch(%M_arg: index, %X$181: index, %T: index, %count: buffer, %ids: buffer, %counts: buffer)
+
+kernel.decl @llm.experts.group16_offsets_large(%M: index, %G: index, %minimum: index, %selection_count: view<3xi32>) launch(%M_arg: index, %G_arg: index, %X: index, %T: index, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer, %occupied: buffer)
+
+kernel.decl @llm.experts.group16_pack_large(%M: index, %G: index, %X$202: index, %minimum: index, %selection_count: view<3xi32>) launch(%M_arg: index, %G_arg: index, %X$207: index, %T: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer)
+
+kernel.decl @llm.platform.experts.bucket_q8_wmma(%rows: index, %gated: i1, %shared: i1, %occupied: view<1xi32>, %capacity$95: index, %minimum: index, %selection_count: view<3xi32>) launch(%capacity$98: index, %rows_arg: index, %gated_arg: i1, %shared_arg: i1, %map: buffer, %tiles: buffer, %input: buffer, %gate_weight: buffer, %up_weight: buffer, %output: buffer)
 
 template.decl @llm.experts.bf16_extent(%actual: index, %expected: index)
 
@@ -132,10 +142,21 @@ template.def<@llm.ffn.bf16_routed> @llm_ffn_bf16_routed(%allow_grouped: i1, %C: 
   %grouped_codec = scalar.andi %routing, %qgud : i1
   %eligible = scalar.andi %large, %grouped_codec : i1
   %grouped = scalar.andi %allow_grouped, %eligible : i1
+  %rows16 = index.constant 16 : index
+  %k32 = index.constant 32 : index
+  %hidden_tail = index.rem %E, %k32 : index
+  %expert_tail = index.rem %F, %k32 : index
+  %hidden_aligned = index.cmp eq, %hidden_tail, %zero : index
+  %expert_aligned = index.cmp eq, %expert_tail, %zero : index
+  %shape = scalar.andi %hidden_aligned, %expert_aligned : i1
+  %enabled = config.get @llm.platform.experts.bucket_q8_wmma_enabled : index
+  %platform = index.cmp ne, %enabled, %zero : index
+  %tiled = scalar.andi %platform, %shape : i1
   scf.if %grouped {
     %origin = index.constant 0 : offset
     %word_bytes = index.constant 4 : offset
-    %tile_size = index.constant 64 : index
+    %rows64 = index.constant 64 : index
+    %tile_size = scf.select %tiled, %rows16, %rows64 : index
     %group_rows = func.call pure @llm.experts.group_capacity_for(%C, %N, %top, %tile_size) : (index, index, index, index) -> (index)
     %tile_count = index.div %group_rows, %tile_size : index
     %assignments = index.mul %C, %top : index
@@ -151,18 +172,41 @@ template.def<@llm.ffn.bf16_routed> @llm_ffn_bf16_routed(%allow_grouped: i1, %C: 
     %occupied = buffer.alloca<global> align(16) %word_bytes : buffer
     %occupied_view = buffer.view %occupied[%origin] : buffer -> view<1xi32>
     %id_view = buffer.view %ids[%origin] : buffer -> view<[%C]x[%top]xi32>
-    kernel.launch @llm.experts.group64_counts_large[%C, %N, %minimum_batch, %count](%C, %N, %top, %count, %id_view, %counts) : [index, index, index, view<3xi32>](index, index, index, view<3xi32>, view<[%C]x[%top]xi32>, buffer)
-    kernel.launch @llm.experts.group64_offsets_large[%C, %group_rows, %minimum_batch, %count](%C, %group_rows, %N, %top, %counts, %offsets, %inverse, %forward, %tiles, %occupied) : [index, index, index, view<3xi32>](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
-    kernel.launch @llm.experts.group64_pack_large[%C, %group_rows, %N, %minimum_batch, %count](%C, %group_rows, %N, %top, %count, %id_view, %counts, %offsets, %inverse, %forward, %tiles) : [index, index, index, index, view<3xi32>](index, index, index, index, view<3xi32>, view<[%C]x[%top]xi32>, buffer, buffer, buffer, buffer, buffer)
-    kernel.launch @llm.experts.bf16_q8_bucket[%group_rows, %yes, %occupied_view, %C, %minimum_batch, %count](%C, %group_rows, %yes, %inverse, %tiles, %input, %gate, %up, %hidden) : [index, i1, view<1xi32>, index, index, view<3xi32>](index, index, i1, buffer, buffer, view<[%C]x[%E]xbf16>, view<[%G]xi8>, view<[%U]xi8>, buffer)
-    kernel.launch @llm.experts.bf16_q8_bucket[%group_rows, %no, %occupied_view, %C, %minimum_batch, %count](%C, %group_rows, %no, %inverse, %tiles, %hidden, %down, %down, %down_values) : [index, i1, view<1xi32>, index, index, view<3xi32>](index, index, i1, buffer, buffer, buffer, view<[%D]xi8>, view<[%D]xi8>, buffer)
+    scf.if %tiled {
+      kernel.launch @llm.experts.group16_counts_large[%C, %N, %minimum_batch, %count](%C, %N, %top, %count, %id_view, %counts) : [index, index, index, view<3xi32>](index, index, index, view<3xi32>, view<[%C]x[%top]xi32>, buffer)
+      kernel.launch @llm.experts.group16_offsets_large[%C, %group_rows, %minimum_batch, %count](%C, %group_rows, %N, %top, %counts, %offsets, %inverse, %forward, %tiles, %occupied) : [index, index, index, view<3xi32>](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+      kernel.launch @llm.experts.group16_pack_large[%C, %group_rows, %N, %minimum_batch, %count](%C, %group_rows, %N, %top, %count, %id_view, %counts, %offsets, %inverse, %forward, %tiles) : [index, index, index, index, view<3xi32>](index, index, index, index, view<3xi32>, view<[%C]x[%top]xi32>, buffer, buffer, buffer, buffer, buffer)
+      kernel.launch @llm.platform.experts.bucket_q8_wmma[%group_rows, %yes, %no, %occupied_view, %C, %minimum_batch, %count](%C, %group_rows, %yes, %no, %inverse, %tiles, %input, %gate, %up, %hidden) : [index, i1, i1, view<1xi32>, index, index, view<3xi32>](index, index, i1, i1, buffer, buffer, view<[%C]x[%E]xbf16>, view<[%G]xi8>, view<[%U]xi8>, buffer)
+      kernel.launch @llm.platform.experts.bucket_q8_wmma[%group_rows, %no, %no, %occupied_view, %C, %minimum_batch, %count](%C, %group_rows, %no, %no, %inverse, %tiles, %hidden, %down, %down, %down_values) : [index, i1, i1, view<1xi32>, index, index, view<3xi32>](index, index, i1, i1, buffer, buffer, buffer, view<[%D]xi8>, view<[%D]xi8>, buffer)
+    } else {
+      kernel.launch @llm.experts.group64_counts_large[%C, %N, %minimum_batch, %count](%C, %N, %top, %count, %id_view, %counts) : [index, index, index, view<3xi32>](index, index, index, view<3xi32>, view<[%C]x[%top]xi32>, buffer)
+      kernel.launch @llm.experts.group64_offsets_large[%C, %group_rows, %minimum_batch, %count](%C, %group_rows, %N, %top, %counts, %offsets, %inverse, %forward, %tiles, %occupied) : [index, index, index, view<3xi32>](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+      kernel.launch @llm.experts.group64_pack_large[%C, %group_rows, %N, %minimum_batch, %count](%C, %group_rows, %N, %top, %count, %id_view, %counts, %offsets, %inverse, %forward, %tiles) : [index, index, index, index, view<3xi32>](index, index, index, index, view<3xi32>, view<[%C]x[%top]xi32>, buffer, buffer, buffer, buffer, buffer)
+      kernel.launch @llm.experts.bf16_q8_bucket[%group_rows, %yes, %occupied_view, %C, %minimum_batch, %count](%C, %group_rows, %yes, %inverse, %tiles, %input, %gate, %up, %hidden) : [index, i1, view<1xi32>, index, index, view<3xi32>](index, index, i1, buffer, buffer, view<[%C]x[%E]xbf16>, view<[%G]xi8>, view<[%U]xi8>, buffer)
+      kernel.launch @llm.experts.bf16_q8_bucket[%group_rows, %no, %occupied_view, %C, %minimum_batch, %count](%C, %group_rows, %no, %inverse, %tiles, %hidden, %down, %down, %down_values) : [index, i1, view<1xi32>, index, index, view<3xi32>](index, index, i1, buffer, buffer, buffer, view<[%D]xi8>, view<[%D]xi8>, buffer)
+    }
   }
   %singleton = scalar.xori %allow_grouped, %yes : i1
   %direct_minimum = scf.select %grouped, %minimum_batch, %zero : index
   kernel.launch @llm.experts.bf16_project[%C, %gate_tag, %up_tag, %yes, %no, %count, %direct_minimum, %singleton](%C, %gate_tag, %up_tag, %yes, %no, %count, %input, %ids, %gate, %up, %hidden) : [index, index, index, i1, i1, view<3xi32>, index, i1](index, index, index, i1, i1, view<3xi32>, view<[%C]x[%E]xbf16>, buffer, view<[%G]xi8>, view<[%U]xi8>, buffer)
   kernel.launch @llm.experts.bf16_project[%C, %down_tag, %down_tag, %no, %no, %count, %direct_minimum, %singleton](%C, %down_tag, %down_tag, %no, %no, %count, %hidden, %ids, %down, %down, %down_values) : [index, index, index, i1, i1, view<3xi32>, index, i1](index, index, index, i1, i1, view<3xi32>, buffer, buffer, view<[%D]xi8>, view<[%D]xi8>, buffer)
-  kernel.launch @llm.experts.bf16_project[%C, %q8, %q8, %yes, %yes, %count, %zero, %singleton](%C, %q8, %q8, %yes, %yes, %count, %input, %ids, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index, index, index, i1, i1, view<3xi32>, index, i1](index, index, index, i1, i1, view<3xi32>, view<[%C]x[%E]xbf16>, buffer, view<[%F]x[%EB]x34xi8>, view<[%F]x[%EB]x34xi8>, buffer)
-  kernel.launch @llm.experts.bf16_project[%C, %q8, %q8, %no, %yes, %count, %zero, %singleton](%C, %q8, %q8, %no, %yes, %count, %shared_hidden, %ids, %shared_down_weight, %shared_down_weight, %shared_values) : [index, index, index, i1, i1, view<3xi32>, index, i1](index, index, index, i1, i1, view<3xi32>, buffer, buffer, view<[%E]x[%FB]x34xi8>, view<[%E]x[%FB]x34xi8>, buffer)
+  // The shared expert uses contiguous rows. Only complete prefill chunks
+  // use its tiled path, leaving short tails and fixed decode grids unchanged.
+  %row_tail = index.rem %C, %rows16 : index
+  %row_aligned = index.cmp eq, %row_tail, %zero : index
+  %shared_shape = scalar.andi %tiled, %row_aligned : i1
+  %prefill = scalar.andi %allow_grouped, %large : i1
+  %shared_tiled = scalar.andi %prefill, %shared_shape : i1
+  %shared_minimum = scf.select %shared_tiled, %C, %zero : index
+  scf.if %shared_tiled {
+    // The contiguous path never reads the occupancy, inverse or expert maps.
+    %origin = index.constant 0 : offset
+    %unused_occupancy = buffer.view %ids[%origin] : buffer -> view<1xi32>
+    kernel.launch @llm.platform.experts.bucket_q8_wmma[%C, %yes, %yes, %unused_occupancy, %C, %C, %count](%C, %C, %yes, %yes, %ids, %ids, %input, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index, i1, i1, view<1xi32>, index, index, view<3xi32>](index, index, i1, i1, buffer, buffer, view<[%C]x[%E]xbf16>, view<[%F]x[%EB]x34xi8>, view<[%F]x[%EB]x34xi8>, buffer)
+    kernel.launch @llm.platform.experts.bucket_q8_wmma[%C, %no, %yes, %unused_occupancy, %C, %C, %count](%C, %C, %no, %yes, %ids, %ids, %shared_hidden, %shared_down_weight, %shared_down_weight, %shared_values) : [index, i1, i1, view<1xi32>, index, index, view<3xi32>](index, index, i1, i1, buffer, buffer, buffer, view<[%E]x[%FB]x34xi8>, view<[%E]x[%FB]x34xi8>, buffer)
+  }
+  kernel.launch @llm.experts.bf16_project[%C, %q8, %q8, %yes, %yes, %count, %shared_minimum, %singleton](%C, %q8, %q8, %yes, %yes, %count, %input, %ids, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index, index, index, i1, i1, view<3xi32>, index, i1](index, index, index, i1, i1, view<3xi32>, view<[%C]x[%E]xbf16>, buffer, view<[%F]x[%EB]x34xi8>, view<[%F]x[%EB]x34xi8>, buffer)
+  kernel.launch @llm.experts.bf16_project[%C, %q8, %q8, %no, %yes, %count, %shared_minimum, %singleton](%C, %q8, %q8, %no, %yes, %count, %shared_hidden, %ids, %shared_down_weight, %shared_down_weight, %shared_values) : [index, index, index, i1, i1, view<3xi32>, index, i1](index, index, index, i1, i1, view<3xi32>, buffer, buffer, view<[%E]x[%FB]x34xi8>, view<[%E]x[%FB]x34xi8>, buffer)
   kernel.launch @llm.experts.bf16_combine[%C](%C, %count, %down_values, %weights, %shared_values, %shared_gate_values, %output) : [index](index, view<3xi32>, buffer, buffer, buffer, buffer, view<[%C]x[%E]xbf16>)
   template.return
 }
