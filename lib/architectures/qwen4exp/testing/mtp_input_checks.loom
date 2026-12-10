@@ -1,0 +1,118 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+
+config.def @loomify.model.token_capacity = 2 : index
+
+config.def @loomify.model.hidden_size = 32 : index
+
+config.def @loomify.model.vocabulary_size = 256 : index
+
+kernel.decl @qwen4exp_mtp_embedding() launch(%epoch: buffer, %ids: buffer, %weight: buffer, %output: buffer)
+
+command.def @mtp_embedding_rows() launch(%epoch: buffer, %ids: buffer, %weight: buffer, %output: buffer) {
+  kernel.launch @qwen4exp_mtp_embedding(%epoch, %ids, %weight, %output) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @mtp_embedding_reference(%epoch: buffer, %ids: buffer, %weight: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  // Two Q8_0 rows with F16 scales 0x3d3c and 0x5f5e and different codes.
+  %rows = buffer.view %output[%origin] : buffer -> view<2x32xbf16>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %width = index.constant 32 : index
+  %base0 = scalar.constant 62.0 : f32
+  %base1 = scalar.constant 96.0 : f32
+  %scale0 = scalar.constant 1.30859375 : f32
+  %scale1 = scalar.constant 471.5 : f32
+  scf.for %channel = [%zero to %width step %one] {
+    %column = index.cast %channel : index to i32
+    %offset = scalar.uitofp %column : i32 to f32
+    %code0 = scalar.addf %base0, %offset : f32
+    %code1 = scalar.addf %base1, %offset : f32
+    %decoded0 = scalar.mulf %scale0, %code0 : f32
+    %decoded1 = scalar.mulf %scale1, %code1 : f32
+    %bf0 = scalar.fptrunc %decoded0 : f32 to bf16
+    %bf1 = scalar.fptrunc %decoded1 : f32 to bf16
+    view.store %bf0, %rows[0, %channel] : bf16, view<2x32xbf16>
+    view.store %bf1, %rows[1, %channel] : bf16, view<2x32xbf16>
+  }
+  func.return
+}
+
+check.scenario @mtp_embedding_packs_one_stream_per_token {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(2) : tensor<3xi32>
+    %ids = check.generate.iota offset(0) step(1) : tensor<2xi32>
+    %weight = check.generate.iota offset(60) step(1) : tensor<68xi8>
+    %output = check.generate.fill value(-1.0) : tensor<2x32xbf16>
+    check.compare<@mtp_embedding_rows, @mtp_embedding_reference>(%epoch, %ids, %weight, %output) : (tensor<3xi32>, tensor<2xi32>, tensor<68xi8>, tensor<2x32xbf16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x32xbf16>
+    }
+  }
+  check.return
+}
+
+kernel.decl @qwen4exp_verify_vocabulary_pair() launch(%count0: buffer, %count1: buffer, %mixed0: buffer, %mixed1: buffer, %weight: buffer, %logits0: buffer, %logits1: buffer)
+
+command.def @mtp_verify_head_pair() launch(%count0: buffer, %count1: buffer, %mixed0: buffer, %mixed1: buffer, %weight: buffer, %logits0: buffer, %logits1: buffer) {
+  kernel.launch @qwen4exp_verify_vocabulary_pair(%count0, %count1, %mixed0, %mixed1, %weight, %logits0, %logits1) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @mtp_verify_head_reference(%count0: buffer, %count1: buffer, %mixed0: buffer, %mixed1: buffer, %weight: buffer, %logits0: buffer, %logits1: buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 1024 : offset
+  %zero = scalar.constant 0 : i32
+  %flags0 = buffer.view %count0[%origin] : buffer -> view<3xi32>
+  %flags1 = buffer.view %count1[%origin] : buffer -> view<3xi32>
+  %flag0 = view.load %flags0[0] : view<3xi32> -> i32
+  %flag1 = view.load %flags1[0] : view<3xi32> -> i32
+  %live0 = scalar.cmpi sgt, %flag0, %zero : i32
+  %live1 = scalar.cmpi sgt, %flag1, %zero : i32
+  // Every Q8 row contains 32 copies of code 60 with scale 0x3c3c.
+  // The F32 products 2032.5 and -4065 round to these BF16 values.
+  scf.if %live0 {
+    %score = scalar.constant 2032.0 : f32
+    buffer.fill %score, %logits0[%origin], %bytes : f32
+  }
+  scf.if %live1 {
+    %score = scalar.constant -4064.0 : f32
+    buffer.fill %score, %logits1[%origin], %bytes : f32
+  }
+  func.return
+}
+
+check.scenario @mtp_verify_paired_vocabulary_has_exact_logits {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %count0 = check.generate.fill value(1) : tensor<3xi32>
+    %count1 = check.generate.fill value(1) : tensor<3xi32>
+    %mixed0 = check.generate.fill value(1.0) : tensor<32xbf16>
+    %mixed1 = check.generate.fill value(-2.0) : tensor<32xbf16>
+    %weights = check.generate.fill value(60) : tensor<8704xi8>
+    %logits0 = check.generate.fill value(-1.0) : tensor<256xf32>
+    %logits1 = check.generate.fill value(-1.0) : tensor<256xf32>
+    check.compare<@mtp_verify_head_pair, @mtp_verify_head_reference>(%count0, %count1, %mixed0, %mixed1, %weights, %logits0, %logits1) : (tensor<3xi32>, tensor<3xi32>, tensor<32xbf16>, tensor<32xbf16>, tensor<8704xi8>, tensor<256xf32>, tensor<256xf32>) -> () {
+      check.expect.bitwise actual(%logits0) expected(%logits0) : tensor<256xf32>
+      check.expect.bitwise actual(%logits1) expected(%logits1) : tensor<256xf32>
+    }
+  }
+  check.return
+}
+
+check.scenario @mtp_verify_paired_vocabulary_skips_inactive_row {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %count0 = check.generate.fill value(0) : tensor<3xi32>
+    %count1 = check.generate.fill value(1) : tensor<3xi32>
+    %unused = check.generate.fill value(0.0) : tensor<1xbf16>
+    %mixed = check.generate.fill value(-2.0) : tensor<32xbf16>
+    %weights = check.generate.fill value(60) : tensor<8704xi8>
+    %untouched = check.generate.fill value(-1.0) : tensor<1xf32>
+    %logits = check.generate.fill value(-1.0) : tensor<256xf32>
+    check.compare<@mtp_verify_head_pair, @mtp_verify_head_reference>(%count0, %count1, %unused, %mixed, %weights, %untouched, %logits) : (tensor<3xi32>, tensor<3xi32>, tensor<1xbf16>, tensor<32xbf16>, tensor<8704xi8>, tensor<1xf32>, tensor<256xf32>) -> () {
+      check.expect.bitwise actual(%untouched) expected(%untouched) : tensor<1xf32>
+      check.expect.bitwise actual(%logits) expected(%logits) : tensor<256xf32>
+    }
+  }
+  check.return
+}

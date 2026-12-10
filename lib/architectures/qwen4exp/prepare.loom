@@ -478,21 +478,25 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
         %selected = scf.select %initial, %stage, %first : i32
         scf.yield %selected : i32
       }
+      // Proposal packets compact one input per live span.
       %proposal_root = global.load @proposal_root : buffer
       %proposal_levels = index.constant 9 : index
       %proposal_first = scf.for %i = [%zero to %proposal_levels step %one](%first = %zero32 : i32) -> (i32) {
         %shift = index.cast %i : index to i64
         %shape = scalar.shli %one64, %shift : i64
-        %stage = func.call @declare_stage(%proposal_root, %shape, %weights, %three32, %prefill, %shape, %packet_capacity, %zero64, %shadow_origin, %depth) : (buffer, i64, buffer, i32, i64, i64, i64, i64, i64, i64) -> (i32)
+        %tokens = scalar.minui %shape, %prefill : i64
+        %stage = func.call @declare_stage(%proposal_root, %shape, %weights, %three32, %tokens, %shape, %packet_capacity, %zero64, %shadow_origin, %depth) : (buffer, i64, buffer, i32, i64, i64, i64, i64, i64, i64) -> (i32)
         %initial = index.cmp eq, %i, %zero : index
         %selected = scf.select %initial, %stage, %first : i32
         scf.yield %selected : i32
       }
+      // Catch-up reads only the accepted prefix of the target shape.
       %warm_root = global.load @warm_root : buffer
       %warm_first = scf.for %i = [%zero to %shape_count step %one](%first = %zero32 : i32) -> (i32) {
         %shift = index.cast %i : index to i64
         %shape = scalar.shli %two64, %shift : i64
-        %stage = func.call @declare_stage(%warm_root, %shape, %weights, %two32, %prefill, %shape, %packet_capacity, %zero64, %shadow_origin, %zero64) : (buffer, i64, buffer, i32, i64, i64, i64, i64, i64, i64) -> (i32)
+        %tokens = scalar.minui %shape, %prefill : i64
+        %stage = func.call @declare_stage(%warm_root, %shape, %weights, %two32, %tokens, %shape, %packet_capacity, %zero64, %shadow_origin, %zero64) : (buffer, i64, buffer, i32, i64, i64, i64, i64, i64, i64) -> (i32)
         %initial = index.cmp eq, %i, %zero : index
         %selected = scf.select %initial, %stage, %first : i32
         scf.yield %selected : i32

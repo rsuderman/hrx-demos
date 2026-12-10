@@ -301,6 +301,18 @@ TEST(FlashPreparation, DeclaresMtpCatalogAndTransactionalStorage) {
     EXPECT_EQ(out.stages[19].root, "qwen4exp_mtp_warm");
     EXPECT_EQ(out.stages[27].root, "qwen4exp_verify");
     EXPECT_EQ(out.stages[35].root, "qwen4exp_continue");
+    size_t predictor_capacities = 0;
+    for (const auto &config : out.configurations) {
+      if (config.key != "loomify.model.token_capacity")
+        continue;
+      const auto &stage = out.stages.at(config.stage - 101);
+      if (stage.root == "qwen4exp_mtp_propose" ||
+          stage.root == "qwen4exp_mtp_warm") {
+        EXPECT_EQ(config.value, std::min(stage.tag, int64_t{8}));
+        ++predictor_capacities;
+      }
+    }
+    EXPECT_EQ(predictor_capacities, 17u);
     size_t parameter = 10;
     for (size_t stage = 10; stage < 19; ++stage) {
       for (int binding = 0; binding < 3; ++binding, ++parameter) {

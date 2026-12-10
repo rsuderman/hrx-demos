@@ -80,7 +80,7 @@ func.decl pure @qwen4exp.config.expert_up(%layer: index) -> (index, index)
 
 func.decl pure @qwen4exp.config.expert_down(%layer: index) -> (index, index)
 
-kernel.decl @qwen4exp_embedding() launch(%epoch: buffer, %ids: buffer, %weight: buffer, %output: buffer)
+kernel.decl @qwen4exp_mtp_embedding() launch(%epoch: buffer, %ids: buffer, %weight: buffer, %output: buffer)
 
 kernel.decl @qwen4exp_hc_normalize(%enabled: i1, %rows: index) launch(%capacity: index, %count: buffer, %residual: buffer, %gamma: buffer, %normalized: buffer)
 
@@ -103,9 +103,8 @@ command.decl @qwen4exp_head() launch(%epoch: buffer, %residual: buffer, %gamma: 
 // Declare the proposal parameter subset in the same order in target roots.
 // One byte from each tensor is folded into private scratch so the compiler
 // cannot discard a binding; model state is untouched.
-// GGUF folded 1+gamma into both predictor norms. Embedding normalization reads
-// one of the four identical embedding streams; hidden normalization consumes
-// the complete four-stream row.
+// GGUF folded 1+gamma into both predictor norms. Embeddings have one stream
+// per token. Hidden normalization consumes the complete four-stream row.
 template.decl @qwen4exp.mtp_normalize_row(%width: index, %capacity: index, %token: index, %input: buffer, %weight: buffer, %output: buffer)
 
 template.def<@qwen4exp.mtp_normalize_row> device @qwen4exp_mtp_normalize_row(%width: index, %capacity: index, %token: index, %input: buffer, %weight: buffer, %output: buffer) {
@@ -158,7 +157,7 @@ kernel.def @qwen4exp_mtp_normalize() {
   %token = kernel.workgroup.id<x> : index
   %active = index.cmp ult, %token, %end : index
   scf.if %active {
-    %width = index.assume %width_value [range(%width_value, 2048, 8192), multiple_of(%width_value, 256)] : index
+    %width = index.assume %width_value [range(%width_value, 2048, 10240), multiple_of(%width_value, 256)] : index
     template.apply<@qwen4exp.mtp_normalize_row>(%width, %T, %token, %input, %weight, %output) : (index, index, index, buffer, buffer, buffer)
   }
   kernel.return
@@ -251,7 +250,7 @@ command.def public @qwen4exp_mtp_input() launch(%embedding_parameters: buffer, %
   %projection_tag, %projection_bytes = func.call pure @qwen4exp.config.nextn_projection(%layer) : (index) -> (index, index)
   %projection = command.parameter %predictor_parameters, "blk.{}.nextn.eh_proj.weight"[%layer] : view<[%projection_bytes]xi8>
   %projection_base = command.parameter.base %projection : view<[%projection_bytes]xi8> -> buffer
-  kernel.launch @qwen4exp_embedding(%epoch, %ids, %embedding_weight_base, %embedding) : (buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_mtp_embedding(%epoch, %ids, %embedding_weight_base, %embedding) : (buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_mtp_normalize(%E, %epoch, %embedding, %en_base, %normalized_embedding) : (index, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_mtp_normalize(%R, %epoch, %hidden, %hn_base, %normalized_hidden) : (index, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_mtp_fuse(%epoch, %normalized_embedding, %normalized_hidden, %projection_base, %residual) : (buffer, buffer, buffer, buffer, buffer)

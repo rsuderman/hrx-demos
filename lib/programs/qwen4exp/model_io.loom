@@ -22,6 +22,8 @@ kernel.decl @qwen4exp_hc_up_mix(%enabled: i1, %rows: index) launch(%capacity: in
 
 kernel.decl @qwen4exp_vocabulary() launch(%count: buffer, %mixed: buffer, %weight: buffer, %logits: buffer)
 
+kernel.decl @qwen4exp_verify_vocabulary_pair() launch(%count0: buffer, %count1: buffer, %mixed0: buffer, %mixed1: buffer, %weight: buffer, %logits0: buffer, %logits1: buffer)
+
 kernel.decl @qwen4exp_greedy() launch(%count: buffer, %logits: buffer, %ids: buffer)
 
 command.def public @qwen4exp_head() launch(%epoch: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %weight: buffer, %ids: buffer) {
@@ -37,6 +39,50 @@ command.def public @qwen4exp_head() launch(%epoch: buffer, %residual: buffer, %g
 }
 
 command.def public @qwen4exp_verify_head() launch(%epoch: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %weight: buffer, %predictions: buffer) {
+  %width = config.get @qwen4exp.model.verification_width : index
+  %two = index.constant 2 : index
+  %paired = index.cmp eq, %width, %two : index
+  scf.if %paired {
+    command.launch @qwen4exp_verify_head_pair(%epoch, %residual, %gamma, %down, %up, %weight, %predictions) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    command.launch @qwen4exp_verify_head_serial(%epoch, %residual, %gamma, %down, %up, %weight, %predictions) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  command.return
+}
+
+command.def @qwen4exp_verify_head_pair() launch(%epoch: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %weight: buffer, %predictions: buffer) {
+  %E = config.get @loomify.model.hidden_size : index
+  %V = config.get @loomify.model.vocabulary_size : index
+  %stream_bytes = index.constant 8 : offset
+  %bf16_bytes = index.constant 2 : offset
+  %wide = index.scale %E, %stream_bytes : index, offset -> offset
+  %narrow = index.scale %E, %bf16_bytes : index, offset -> offset
+  %count_size = index.constant 12 : offset
+  %word_bytes = index.constant 4 : offset
+  %logits_size = index.scale %V, %word_bytes : index, offset -> offset
+  %selected = buffer.alloca<global> align(256) %wide : buffer
+  %count0 = buffer.alloca<global> align(256) %count_size : buffer
+  %count1 = buffer.alloca<global> align(256) %count_size : buffer
+  %mixed0 = buffer.alloca<global> align(256) %narrow : buffer
+  %mixed1 = buffer.alloca<global> align(256) %narrow : buffer
+  %logits0 = buffer.alloca<global> align(256) %logits_size : buffer
+  %logits1 = buffer.alloca<global> align(256) %logits_size : buffer
+  %id = buffer.alloca<global> align(256) %word_bytes : buffer
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  kernel.launch @qwen4exp_select_verify_head_row(%zero, %epoch, %residual, %count0, %selected) : (index, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_head_mix(%count0, %selected, %gamma, %down, %up, %mixed0) : (buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_select_verify_head_row(%one, %epoch, %residual, %count1, %selected) : (index, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_head_mix(%count1, %selected, %gamma, %down, %up, %mixed1) : (buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_verify_vocabulary_pair(%count0, %count1, %mixed0, %mixed1, %weight, %logits0, %logits1) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_greedy(%count0, %logits0, %id) : (buffer, buffer, buffer)
+  kernel.launch @qwen4exp_publish_verify_head(%zero, %count0, %id, %predictions) : (index, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_greedy(%count1, %logits1, %id) : (buffer, buffer, buffer)
+  kernel.launch @qwen4exp_publish_verify_head(%one, %count1, %id, %predictions) : (index, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @qwen4exp_verify_head_serial() launch(%epoch: buffer, %residual: buffer, %gamma: buffer, %down: buffer, %up: buffer, %weight: buffer, %predictions: buffer) {
   %E = config.get @loomify.model.hidden_size : index
   %stream_bytes = index.constant 8 : offset
   %wide = index.scale %E, %stream_bytes : index, offset -> offset
@@ -56,26 +102,33 @@ command.def public @qwen4exp_verify_head() launch(%epoch: buffer, %residual: buf
   command.return
 }
 
-command.def @qwen4exp_head_selected() launch(%count: buffer, %selected: buffer, %gamma: buffer, %down: buffer, %up: buffer, %weight: buffer, %ids: buffer) {
+command.def @qwen4exp_head_mix() launch(%count: buffer, %selected: buffer, %gamma: buffer, %down: buffer, %up: buffer, %mixed: buffer) {
   %E = config.get @loomify.model.hidden_size : index
   %R = config.get @qwen4exp.model.hyperconnection_rank : index
   %stream_bytes = index.constant 8 : offset
   %bf16_bytes = index.constant 2 : offset
   %wide = index.scale %E, %stream_bytes : index, offset -> offset
   %rank = index.scale %R, %bf16_bytes : index, offset -> offset
-  %narrow = index.scale %E, %bf16_bytes : index, offset -> offset
-  %four = index.constant 4 : offset
-  %V = config.get @loomify.model.vocabulary_size : index
-  %logits_size = index.scale %V, %four : index, offset -> offset
   %normalized = buffer.alloca<global> align(256) %wide : buffer
   %lowrank = buffer.alloca<global> align(256) %rank : buffer
-  %mixed = buffer.alloca<global> align(256) %narrow : buffer
-  %logits = buffer.alloca<global> align(256) %logits_size : buffer
   %one = index.constant 1 : index
   %yes = scalar.constant true : i1
   kernel.launch @qwen4exp_hc_normalize[%yes, %one](%one, %count, %selected, %gamma, %normalized) : [i1, index](index, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_hc_down[%one](%one, %count, %normalized, %down, %lowrank) : [index](index, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_hc_up_mix[%yes, %one](%one, %count, %normalized, %lowrank, %up, %mixed) : [i1, index](index, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @qwen4exp_head_selected() launch(%count: buffer, %selected: buffer, %gamma: buffer, %down: buffer, %up: buffer, %weight: buffer, %ids: buffer) {
+  %E = config.get @loomify.model.hidden_size : index
+  %V = config.get @loomify.model.vocabulary_size : index
+  %bf16_bytes = index.constant 2 : offset
+  %word_bytes = index.constant 4 : offset
+  %narrow = index.scale %E, %bf16_bytes : index, offset -> offset
+  %logits_size = index.scale %V, %word_bytes : index, offset -> offset
+  %mixed = buffer.alloca<global> align(256) %narrow : buffer
+  %logits = buffer.alloca<global> align(256) %logits_size : buffer
+  command.launch @qwen4exp_head_mix(%count, %selected, %gamma, %down, %up, %mixed) : (buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_vocabulary(%count, %mixed, %weight, %logits) : (buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_greedy(%count, %logits, %ids) : (buffer, buffer, buffer)
   command.return
