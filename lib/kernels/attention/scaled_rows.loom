@@ -4,16 +4,15 @@
 // publication and projections remain in the architecture-owned caller.
 func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
 
-template.decl @llm.attention.row_padded_window_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %row_stride: offset, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer)
+template.decl @llm.attention.row_padded_window_capped_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %row_stride: offset, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %initial_max: f32, %initial_sum: f32, %cap: f32)
 
-func.def inline @llm.attention.scaled_h256_body(%C: index, %heads: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %strict_count: i1, %head_gate: i1, %gate_origin: offset, %gate: buffer) {
+func.def inline @llm.attention.scaled_head_body(%H: index, %logit_cap: f32, %C: index, %heads: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %strict_count: i1, %head_gate: i1, %gate_origin: offset, %gate: buffer) {
   %r = kernel.workgroup.id<y> : index
   %g = kernel.workgroup.id<x> : index
   %l = kernel.workitem.id<x> : index
   %row = index.assume %r [range(%r, 0, 511), lt(%r, %C)] : index
   %head = index.assume %g [range(%g, 0, 127), lt(%g, %heads)] : index
   %lane = index.assume %l [range(%l, 0, 255)] : index
-  %H = index.constant 256 : index
   %max_count = index.constant 2147483647 : index
   %admission_rows = scf.select %strict_count, %C, %max_count : index
   %valid, %position = func.call @llm.decoder.position(%row, %admission_rows, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
@@ -31,7 +30,9 @@ func.def inline @llm.attention.scaled_h256_body(%C: index, %heads: index, %kh: i
   scf.if %valid {
     %p32 = index.cast %position : index to i32
     %no_gate = scalar.constant false : i1
-    template.apply<@llm.attention.row_padded_window_f32>(%heads, %kh, %H, %qwidth, %kvwidth, %stride, %capacity, %window, %pool, %mo, %query_at, %output_at, %ko, %vo, %map, %scale, %p32, %head, %lane, %no_gate, %query, %query, %cache, %cache, %output) : (index, index, index, index, index, offset, index, index, index, offset, offset, offset, offset, offset, buffer, f32, i32, index, index, i1, buffer, buffer, buffer, buffer, buffer)
+    %initial_max = scalar.constant -3.4028234663852886e+38 : f32
+    %initial_sum = scalar.constant 0.0 : f32
+    template.apply<@llm.attention.row_padded_window_capped_f32>(%heads, %kh, %H, %qwidth, %kvwidth, %stride, %capacity, %window, %pool, %mo, %query_at, %output_at, %ko, %vo, %map, %scale, %p32, %head, %lane, %no_gate, %query, %query, %cache, %cache, %output, %initial_max, %initial_sum, %logit_cap) : (index, index, index, index, index, offset, index, index, index, offset, offset, offset, offset, offset, buffer, f32, i32, index, index, i1, buffer, buffer, buffer, buffer, buffer, f32, f32, f32)
     scf.if %head_gate {
       %gates = buffer.view %gate[%gate_origin] : buffer -> view<[%C]x[%heads]xf32>
       %logit = view.load %gates[%row, %head] : view<[%C]x[%heads]xf32> -> f32
@@ -58,7 +59,9 @@ kernel.def @llm.attention.attend_h256_scaled_rows(%C0: index, %heads0: index) {
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%heads, %C, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%C: index, %heads: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %strict_count: i1, %head_gate: i1, %gate_origin: offset, %gate: buffer) {
-  func.call @llm.attention.scaled_h256_body(%C, %heads, %kh, %capacity, %window, %scale, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %strict_count, %head_gate, %gate_origin, %gate) : (index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
+  %h = index.constant 256 : index
+  %no_cap = scalar.constant 0.0 : f32
+  func.call @llm.attention.scaled_head_body(%h, %no_cap, %C, %heads, %kh, %capacity, %window, %scale, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %strict_count, %head_gate, %gate_origin, %gate) : (index, f32, index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
   kernel.return
 }
 
@@ -74,7 +77,21 @@ kernel.def @llm.attention.attend_h256_scaled_small(%C0: index, %heads0: index) {
   %sixteen = scalar.constant 16 : i32
   %small = scalar.cmpi sle, %count, %sixteen : i32
   scf.if %small {
-    func.call @llm.attention.scaled_h256_body(%C, %heads, %kh, %capacity, %window, %scale, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %strict_count, %head_gate, %gate_origin, %gate) : (index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
+    %h = index.constant 256 : index
+    %no_cap = scalar.constant 0.0 : f32
+    func.call @llm.attention.scaled_head_body(%h, %no_cap, %C, %heads, %kh, %capacity, %window, %scale, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %strict_count, %head_gate, %gate_origin, %gate) : (index, f32, index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
   }
+  kernel.return
+}
+
+kernel.def @llm.attention.attend_scaled_rows_with_softcap(%C0: index, %heads0: index) {
+  %C = index.assume %C0 [range(%C0, 1, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
+  %one = index.constant 1 : index
+  %threads = config.get @loomify.model.head_size : index
+  kernel.launch.config workgroups(%heads, %C, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%cap: f32, %C: index, %heads: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %strict_count: i1, %head_gate: i1, %gate_origin: offset, %gate: buffer) {
+  %h = config.get @loomify.model.head_size : index
+  func.call @llm.attention.scaled_head_body(%h, %cap, %C, %heads, %kh, %capacity, %window, %scale, %pool, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %strict_count, %head_gate, %gate_origin, %gate) : (index, f32, index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
   kernel.return
 }

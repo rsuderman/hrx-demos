@@ -63,15 +63,74 @@ kernel.def @gemma3_prepare_qk(%rows0: index, %heads0: index) {
   kernel.return
 }
 
+template.decl @llm.attention.rope_neox_sincos(%pair: index, %step: f32, %position: i32, %factor: f32) -> (f32, f32)
+
+template.decl @llm.attention.rope_neox_rotate(%raw: f32, %partner: f32, %sine: f32, %cosine: f32, %lower: i1) -> (f32)
+
+kernel.def @llm.gemma.prepare_plain_qk(%rows0: index, %heads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 32)] : index
+  %one = index.constant 1 : index
+  %threads = config.get @loomify.model.head_size : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%scale: f32, %layer0: index, %control_origin: offset, %epoch: buffer, %projection: buffer, %output: buffer) {
+  %h = config.get @loomify.model.head_size : index
+  %layer_count = config.get @loomify.model.layer_count : index
+  %layer = index.assume %layer0 [range(%layer0, 0, 63), lt(%layer0, %layer_count)] : index
+  %head = kernel.workgroup.id<x> : index
+  %row = kernel.workgroup.id<y> : index
+  %heads = kernel.workgroup.count<x> : index
+  %rows = kernel.workgroup.count<y> : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255), lt(%lane0, %h)] : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %strict_count = scalar.constant false : i1
+  %valid, %position = func.call @llm.decoder.position_policy(%strict_count, %row, %rows, %capacity, %control_origin, %epoch) : (i1, index, index, index, offset, buffer) -> (i1, index)
+  scf.if %valid {
+    %two = index.constant 2 : index
+    %half = index.div %h, %two : index
+    %origin = index.constant 0 : offset
+    %width = index.mul %heads, %h : index
+    %head_base = index.mul %head, %h : index
+    %element = index.add %head_base, %lane : index
+    %input = buffer.view %projection[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    %raw = view.load %input[%row, %element] : view<[%rows]x[%width]xf32> -> f32
+    %window, %local = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index, index)
+    %zero = index.constant 0 : index
+    %is_local = index.cmp ne, %local, %zero : index
+    %local_step = config.get @loomify.model.rope_log_step_local : f32
+    %global_step = config.get @loomify.model.rope_log_step_global : f32
+    %step = scf.select %is_local, %local_step, %global_step : f32
+    %unit_factor = scalar.constant 1.0 : f32
+    %global_factor = config.get @loomify.model.rope_factor_global : f32
+    %factor = scf.select %is_local, %unit_factor, %global_factor : f32
+    %position32 = index.cast %position : index to i32
+    %lower = index.cmp ult, %lane, %half : index
+    %subtract = index.sub %lane, %half : index
+    %pair = scf.select %lower, %lane, %subtract : index
+    %upper = index.add %pair, %half : index
+    %partner_lane = scf.select %lower, %upper, %pair : index
+    %bounded_partner = index.assume %partner_lane [range(%partner_lane, 0, 255), lt(%partner_lane, %h)] : index
+    %partner_element = index.add %head_base, %bounded_partner : index
+    %partner = view.load %input[%row, %partner_element] : view<[%rows]x[%width]xf32> -> f32
+    %sine, %cosine = template.apply<@llm.attention.rope_neox_sincos>(%pair, %step, %position32, %factor) : (index, f32, i32, f32) -> (f32, f32)
+    %rotated = template.apply<@llm.attention.rope_neox_rotate>(%raw, %partner, %sine, %cosine, %lower) : (f32, f32, f32, f32, i1) -> (f32)
+    %scaled = scalar.mulf %rotated, %scale : f32
+    view.store %scaled, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}
+
 // Bind model geometry before JIT lowering; row writing remains in the shared body.
 kernel.def @gemma3_publish_kv(%rows0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
   %heads = config.get @loomify.model.kv_heads : index
   %one = index.constant 1 : index
-  %threads = index.constant 256 : index
+  %threads = config.get @loomify.model.head_size : index
   kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%layer0: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer) {
-  %h = index.constant 256 : index
+  %h = config.get @loomify.model.head_size : index
   %heads = config.get @loomify.model.kv_heads : index
   %layers = config.get @loomify.model.layer_count : index
   %capacity = config.get @loomify.attention.cache_capacity : index

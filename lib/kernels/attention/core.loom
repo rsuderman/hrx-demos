@@ -65,8 +65,21 @@ func.decl @qwen38_kv_position(%logical_capacity: index, %map: buffer, %map_origi
 // an empty interval. Callers compute bounds and consume the raw state.
 template.decl @llm.attention.scan_f32(%begin: index, %end: index, %logical_capacity: index, %pool_capacity: index, %physical_capacity: index, %pooled: i1, %map: buffer, %map_origin: offset, %cache_width: index, %row_stride: offset, %key_head_base: index, %lane: index, %key_cache: buffer, %key_origin: offset, %value_cache: buffer, %value_origin: offset, %query_value: f32, %attention_scale: f32, %initial_max: f32, %initial_sum: f32, %initial_acc: f32) -> (f32, f32, f32)
 
+template.decl @llm.attention.scan_f32.capped(%begin: index, %end: index, %logical_capacity: index, %pool_capacity: index, %physical_capacity: index, %pooled: i1, %map: buffer, %map_origin: offset, %cache_width: index, %row_stride: offset, %key_head_base: index, %lane: index, %key_cache: buffer, %key_origin: offset, %value_cache: buffer, %value_origin: offset, %query_value: f32, %attention_scale: f32, %initial_max: f32, %initial_sum: f32, %initial_acc: f32, %cap: f32) -> (f32, f32, f32)
+
 template.def<@llm.attention.scan_f32> device @llm_attention_scan_f32(%begin: index, %end: index, %logical_capacity: index, %pool_capacity: index, %physical_capacity: index, %pooled: i1, %map: buffer, %map_origin: offset, %cache_width: index, %row_stride: offset, %key_head_base: index, %lane: index, %key_cache: buffer, %key_origin: offset, %value_cache: buffer, %value_origin: offset, %query_value: f32, %attention_scale: f32, %initial_max: f32, %initial_sum: f32, %initial_acc: f32) -> (f32, f32, f32) {
+  %no_cap = scalar.constant 0.0 : f32
+  %m, %l, %acc = template.apply<@llm.attention.scan_f32.capped>(%begin, %end, %logical_capacity, %pool_capacity, %physical_capacity, %pooled, %map, %map_origin, %cache_width, %row_stride, %key_head_base, %lane, %key_cache, %key_origin, %value_cache, %value_origin, %query_value, %attention_scale, %initial_max, %initial_sum, %initial_acc, %no_cap) : (index, index, index, index, index, i1, buffer, offset, index, offset, index, index, buffer, offset, buffer, offset, f32, f32, f32, f32, f32, f32) -> (f32, f32, f32)
+  template.return %m, %l, %acc : f32, f32, f32
+}
+
+template.def<@llm.attention.scan_f32.capped> device @llm_attention_scan_f32_capped(%begin: index, %end: index, %logical_capacity: index, %pool_capacity: index, %physical_capacity: index, %pooled: i1, %map: buffer, %map_origin: offset, %cache_width: index, %row_stride: offset, %key_head_base: index, %lane: index, %key_cache: buffer, %key_origin: offset, %value_cache: buffer, %value_origin: offset, %query_value: f32, %attention_scale: f32, %initial_max: f32, %initial_sum: f32, %initial_acc: f32, %cap: f32) -> (f32, f32, f32) {
   %c1 = index.constant 1 : index
+  %zero_cap = scalar.constant 0.0 : f32
+  %capped = scalar.cmpf ogt, %cap, %zero_cap : f32
+  %one = scalar.constant 1.0 : f32
+  %denominator = scf.select %capped, %cap, %one : f32
+  %inverse_cap = scalar.divf %one, %denominator : f32
   %final_max, %final_sum, %final_acc = scf.for %token = [%begin to %end step %c1](%old_max = %initial_max : f32, %old_sum = %initial_sum : f32, %old_acc = %initial_acc : f32) -> (f32, f32, f32) {
     %logical_token = index.assume %token [range(%token, 0, 262143), lt(%token, %logical_capacity)] : index
     %physical0 = scf.if %pooled -> (index) {
@@ -89,7 +102,15 @@ template.def<@llm.attention.scan_f32> device @llm_attention_scan_f32(%begin: ind
     %value = scalar.extf %value_f16 : f16 to f32
     %dot_part0 = scalar.mulf<reassoc|nnan|ninf|nsz|contract> %query_value, %key : f32
     %dot_part = scalar.mulf<reassoc|nnan|ninf|nsz> %dot_part0, %attention_scale : f32
-    %score = kernel.workgroup.reduce<addf> %dot_part : f32
+    %dot = kernel.workgroup.reduce<addf> %dot_part : f32
+    %score = scf.if %capped -> (f32) {
+      %input = scalar.mulf %dot, %inverse_cap : f32
+      %bounded = scalar.tanhf<afn> %input : f32
+      %logit = scalar.mulf %bounded, %cap : f32
+      scf.yield %logit : f32
+    } else {
+      scf.yield %dot : f32
+    }
     %new_max, %new_sum, %new_acc = func.call @llm_attention_online_softmax_update(%old_max, %old_sum, %old_acc, %score, %value) : (f32, f32, f32, f32, f32) -> (f32, f32, f32)
     scf.yield %new_max, %new_sum, %new_acc : f32, f32, f32
   }
@@ -137,7 +158,15 @@ template.def<@llm.attention.row_padded_window_sink_f32> device @llm_attention_ro
   template.return
 }
 
+template.decl @llm.attention.row_padded_window_capped_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %row_stride: offset, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %initial_max: f32, %initial_sum: f32, %cap: f32)
+
 template.def<@llm.attention.row_padded_window_initial_f32> device @llm_attention_row_padded_window_initial_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %row_stride: offset, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %initial_max: f32, %initial_sum: f32) {
+  %no_cap = scalar.constant 0.0 : f32
+  template.apply<@llm.attention.row_padded_window_capped_f32>(%query_heads, %key_heads, %head_size, %query_width, %cache_width, %row_stride, %logical_capacity, %window, %pool_capacity, %map_origin, %query_origin, %output_origin, %key_origin, %value_origin, %map, %attention_scale, %position_i32, %head0, %lane0, %has_gate, %query, %gate, %key_cache, %value_cache, %output, %initial_max, %initial_sum, %no_cap) : (index, index, index, index, index, offset, index, index, index, offset, offset, offset, offset, offset, buffer, f32, i32, index, index, i1, buffer, buffer, buffer, buffer, buffer, f32, f32, f32)
+  template.return
+}
+
+template.def<@llm.attention.row_padded_window_capped_f32> device @llm_attention_row_padded_window_capped_f32(%query_heads: index, %key_heads: index, %head_size: index, %query_width: index, %cache_width: index, %row_stride: offset, %logical_capacity: index, %window: index, %pool_capacity: index, %map_origin: offset, %query_origin: offset, %output_origin: offset, %key_origin: offset, %value_origin: offset, %map: buffer, %attention_scale: f32, %position_i32: i32, %head0: index, %lane0: index, %has_gate: i1, %query: buffer, %gate: buffer, %key_cache: buffer, %value_cache: buffer, %output: buffer, %initial_max: f32, %initial_sum: f32, %cap: f32) {
   %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %query_heads)] : index
   %lane = index.assume %lane0 [range(%lane0, 0, 511), lt(%lane0, %head_size)] : index
   %c0 = index.constant 0 : index
@@ -169,7 +198,7 @@ template.def<@llm.attention.row_padded_window_initial_f32> device @llm_attention
   %key_head = index.div %head, %queries_per_kv : index
   %key_head_base = index.mul %key_head, %head_size : index
   %query_value = view.load %query_view[%element] : view<[%query_width]xf32> -> f32
-  %final_max, %final_sum, %final_acc = template.apply<@llm.attention.scan_f32>(%key_begin, %context_count, %logical_capacity, %pool_capacity, %physical_capacity, %pooled, %map, %map_origin, %cache_width, %row_stride, %key_head_base, %lane, %key_cache, %key_origin, %value_cache, %value_origin, %query_value, %attention_scale, %initial_max, %initial_sum, %c0_f32) : (index, index, index, index, index, i1, buffer, offset, index, offset, index, index, buffer, offset, buffer, offset, f32, f32, f32, f32, f32) -> (f32, f32, f32)
+  %final_max, %final_sum, %final_acc = template.apply<@llm.attention.scan_f32.capped>(%key_begin, %context_count, %logical_capacity, %pool_capacity, %physical_capacity, %pooled, %map, %map_origin, %cache_width, %row_stride, %key_head_base, %lane, %key_cache, %key_origin, %value_cache, %value_origin, %query_value, %attention_scale, %initial_max, %initial_sum, %c0_f32, %cap) : (index, index, index, index, index, i1, buffer, offset, index, offset, index, index, buffer, offset, buffer, offset, f32, f32, f32, f32, f32, f32) -> (f32, f32, f32)
   %attention_value = scalar.divf<nnan|ninf|nsz|arcp> %final_acc, %final_sum : f32
   %gated = scf.if %has_gate -> (f32) {
     %gate_view = buffer.view %gate[%query_origin] : buffer -> view<[%query_width]xf32>

@@ -26,7 +26,15 @@ func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index,
 
 kernel.decl @gemma3_geglu(%rows: index, %width$46: index) launch(%width$47: index, %count: buffer, %gate: buffer, %up: buffer, %output: buffer)
 
+template.decl @llm.gemma.geglu(%layer: index, %phase: index, %rows: index, %branch_norm: i1, %parameters: buffer, %residual: buffer, %count: buffer)
+
 command.def @loomify.gemma3.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+  %normalize = scalar.constant true : i1
+  template.apply<@llm.gemma.geglu>(%layer, %phase, %rows, %normalize, %parameters, %residual, %count) : (index, index, index, i1, buffer, buffer, buffer)
+  command.return
+}
+
+template.def<@llm.gemma.geglu> @llm_gemma_geglu(%layer: index, %phase: index, %rows: index, %branch_norm: i1, %parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %zero = index.constant 0 : index
   %policy = index.constant 1 : index
@@ -40,7 +48,6 @@ command.def @loomify.gemma3.ffn(%layer: index, %phase: index, %rows: index) laun
   %packed_block = index.constant 144 : offset
   %f, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
   %pregamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
-  %postgamma = command.parameter %parameters, "blk.{}.post_ffw_norm.weight"[%layer] : view<[%hidden]xf32>
   %gw = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
   %uw = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
   %dw = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
@@ -59,9 +66,6 @@ command.def @loomify.gemma3.ffn(%layer: index, %phase: index, %rows: index) laun
   %down_elements = index.mul %physical, %hidden : index
   %down_bytes = index.scale %down_elements, %word : index, offset -> offset
   %down = buffer.alloca<global> align(256) %down_bytes : buffer
-  %post_elements = index.mul %rows, %hidden : index
-  %post_bytes = index.scale %post_elements, %word : index, offset -> offset
-  %post = buffer.alloca<global> align(256) %post_bytes : buffer
   %gate_regular = func.call pure @llm.projection.regular_eligible(%rows, %hidden, %f, %gt) : (index, index, index, index) -> (i1)
   %up_regular = func.call pure @llm.projection.regular_eligible(%rows, %hidden, %f, %ut) : (index, index, index, index) -> (i1)
   %down_regular = func.call pure @llm.projection.regular_eligible(%rows, %f, %hidden, %dt) : (index, index, index, index) -> (i1)
@@ -109,7 +113,14 @@ command.def @loomify.gemma3.ffn(%layer: index, %phase: index, %rows: index) laun
   } else {
     template.apply<@llm.projection.policy_rows>(%policy, %rows, %f, %hidden, %dt, %db, %count, %activated, %dw, %down) : (index, index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
   }
-  kernel.launch @gemma3_rmsnorm_active_f32[%rows](%rows, %zero, %origin, %consumer_count, %down, %postgamma, %post) : [index](index, index, offset, buffer, buffer, view<[%hidden]xf32>, buffer)
-  kernel.launch @gemma3_residual[%rows](%consumer_count, %post, %residual) : [index](buffer, buffer, buffer)
-  command.return
+  %result = scf.if %branch_norm -> (buffer) {
+    %postgamma = command.parameter %parameters, "blk.{}.post_ffw_norm.weight"[%layer] : view<[%hidden]xf32>
+    %post = buffer.alloca<global> align(256) %normal_bytes : buffer
+    kernel.launch @gemma3_rmsnorm_active_f32[%rows](%rows, %zero, %origin, %consumer_count, %down, %postgamma, %post) : [index](index, index, offset, buffer, buffer, view<[%hidden]xf32>, buffer)
+    scf.yield %post : buffer
+  } else {
+    scf.yield %down : buffer
+  }
+  kernel.launch @gemma3_residual[%rows](%consumer_count, %result, %residual) : [index](buffer, buffer, buffer)
+  template.return
 }

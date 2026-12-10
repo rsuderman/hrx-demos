@@ -26,6 +26,78 @@ void SetInteger(model::GgufCatalog &c, const char *key, uint64_t value) {
     }
   Integer(c, key, value);
 }
+TEST(ClassicGemmaConfiguration, ReadsSandwichNormAndSourceWindowPolicy) {
+  model::GgufCatalog catalog;
+  catalog.architecture = "gemma2";
+  for (const auto &[key, value] :
+       std::vector<std::pair<const char *, uint64_t>>{
+           {"block_count", 2},
+           {"embedding_length", 768},
+           {"context_length", 512},
+           {"vocab_size", 512},
+           {"feed_forward_length", 1024},
+           {"attention.head_count", 2},
+           {"attention.head_count_kv", 1},
+           {"attention.key_length", 256},
+           {"attention.value_length", 256},
+           {"attention.sliding_window", 8}})
+    Integer(catalog, key, value);
+  Real(catalog, "attention.layer_norm_rms_epsilon", 1e-6);
+  Real(catalog, "attn_logit_softcapping", 50);
+  Real(catalog, "final_logit_softcapping", 30);
+  for (auto &field : catalog.metadata)
+    field.key.replace(0, 6, "gemma2");
+  const auto tensor = [&](const std::string &name, uint64_t width,
+                          uint64_t columns, uint32_t tag) {
+    testing::gemma3::Tensor(catalog, name, width, columns, tag);
+  };
+  tensor("token_embd.weight", 768, 512, 14);
+  tensor("output_norm.weight", 768, 1, 0);
+  for (int layer = 0; layer < 2; ++layer) {
+    const auto prefix = "blk." + std::to_string(layer) + ".";
+    for (const char *norm : {"attn_norm.weight", "post_attention_norm.weight",
+                             "ffn_norm.weight", "post_ffw_norm.weight"})
+      tensor(prefix + norm, 768, 1, 0);
+    tensor(prefix + "attn_q.weight", 768, 512, 12);
+    tensor(prefix + "attn_k.weight", 768, 256, 12);
+    tensor(prefix + "attn_v.weight", 768, 256, 14);
+    tensor(prefix + "attn_output.weight", 512, 768, 12);
+    tensor(prefix + "ffn_gate.weight", 768, 1024, 12);
+    tensor(prefix + "ffn_up.weight", 768, 1024, 12);
+    tensor(prefix + "ffn_down.weight", 1024, 768, 14);
+  }
+
+  model::ModelDescriptor descriptor;
+  std::string error;
+  ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
+      << error;
+  ASSERT_EQ(descriptor.layers.size(), 2);
+  EXPECT_TRUE(descriptor.output_tied_to_embedding);
+  EXPECT_EQ(descriptor.layers[0].attention_window, 8);
+  EXPECT_EQ(descriptor.layers[1].attention_window, 0);
+  EXPECT_EQ(descriptor.attention_logit_softcap, 50);
+  EXPECT_EQ(descriptor.final_logit_softcap, 30);
+  std::string ir;
+  testing::CheckPlatformMaterialization(catalog, &ir);
+  EXPECT_NE(
+      ir.find("kernel.launch @llm.attention.attend_scaled_rows_with_softcap["),
+      std::string::npos);
+  EXPECT_NE(ir.find("kernel.launch @llm.output.softcap["), std::string::npos);
+  EXPECT_EQ(ir.find("kernel.launch @gemma3_prepare_qk["), std::string::npos);
+
+  catalog.metadata.erase(
+      std::remove_if(catalog.metadata.begin(), catalog.metadata.end(),
+                     [](const auto &field) {
+                       return field.key == "gemma2.attn_logit_softcapping" ||
+                              field.key == "gemma2.final_logit_softcapping";
+                     }),
+      catalog.metadata.end());
+  ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
+      << error;
+  EXPECT_EQ(descriptor.attention_logit_softcap, 50);
+  EXPECT_EQ(descriptor.final_logit_softcap, 30);
+}
+
 TEST(PlatformMaterialization, gemma3) {
   for (const auto &catalog :
        {testing::gemma3::Catalog(), testing::gemma3::LargeCatalog()}) {

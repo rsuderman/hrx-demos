@@ -658,6 +658,22 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
     p.Real("llm.decoder.layer_residual_scale",
            float(m.decoder_scales->residual));
   }
+  if (std::string_view(spec.backbone) == "gemma") {
+    const auto divisor = m.family == "gemma2" && m.stored_layer_count == 46
+                             ? E / m.layers.front().query_heads
+                             : H;
+    p.Real("loomify.model.query_scale", 1.0f / std::sqrt(float(divisor)));
+    p.Real("loomify.model.attention_logit_cap",
+           float(m.attention_logit_softcap));
+    p.Real("loomify.model.logit_cap", float(m.final_logit_softcap));
+    p.Index("loomify.model.gemma_post_norm", layout.norm.sandwich);
+    p.Real("loomify.model.rope_log_step_global",
+           float(-2 * std::log(m.rope.base) / H));
+    p.Real("loomify.model.rope_factor_global", 1);
+    if (!local_bases)
+      p.Real("loomify.model.rope_log_step_local",
+             float(-2 * std::log(m.rope.base) / H));
+  }
   if (spec.sqrt_embedding)
     p.Real("loomify.model.embedding_scale", float(std::sqrt(double(E))));
   if (local_bases) {
@@ -1130,7 +1146,7 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   }
   if (partial && !bind_ffn())
     return false;
-  if (periodic || local_bases)
+  if (periodic || local_bases || std::string_view(spec.backbone) == "gemma")
     layers.windows.push_back(
         {l.attention_window, local_bases ? (l.attention_window ? 1u : 0u)
                              : enabled   ? 1u

@@ -21,8 +21,23 @@ package(default_visibility = ["//visibility:public"])
     output_format = format,
 ) for tag in [
     14,
+    12,
     8,
 ] for format in [
+    "text",
+    "bc",
+]]
+
+[loom_test(
+    name = "gather_q12_" + format + "_test",
+    srcs = [
+        "gather_q12_checks.loom",
+        ":gather_q12_provider_" + format,
+    ],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    tags = ["manual"] if format == "text" else [],
+) for format in [
     "text",
     "bc",
 ]]

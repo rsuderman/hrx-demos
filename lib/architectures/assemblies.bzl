@@ -50,6 +50,24 @@ _CENTERED_PARALLEL_DECODER = [
     "//lib/kernels/publication:epoch_two_stops.loom",
 ]
 
+_LEGACY_GEMMA_PROGRAMS = [
+    "//lib/programs/projection:matrix_sources",
+    "//lib/programs/decoder:scaled_attention_sources",
+    "//lib/architectures/gemma3:model.loom",
+    "//lib/programs/gemma3:attention.loom",
+    "//lib/programs/gemma3:ffn.loom",
+    "//lib/programs/gemma3:legacy_layer.loom",
+    "//lib/programs/decoder:attention_workspace.loom",
+    "//lib/programs/output:last_greedy.loom",
+    "//lib/programs/output:configured_norm.loom",
+]
+
+_LEGACY_GEMMA_KERNELS = [
+    "//lib/kernels/gemma3:implementation_sources",
+    "//lib/kernels/selection:softcap.loom",
+    "//lib/kernels/publication:epoch_two_stops.loom",
+]
+
 ASSEMBLIES = [
     ordinary_assembly(
         family = "command-r",
@@ -443,6 +461,19 @@ ASSEMBLIES = [
             "//lib/kernels/publication:two_stops.loom",
             "//lib/kernels/publication:epoch_two_stops.loom",
         ],
+    ),
+    ordinary_assembly(
+        family = "gemma",
+        resource_stem = "Gemma1",
+        unsupported = "Gemma requires the ordinary tied text decoder",
+        architecture_srcs = _LEGACY_GEMMA_PROGRAMS,
+        implementation_srcs = _LEGACY_GEMMA_KERNELS,
+    ),
+    ordinary_assembly(
+        family = "gemma2",
+        resource_stem = "Gemma2",
+        unsupported = "Gemma 2 requires the ordinary tied text decoder with post-branch normalization",
+        execution_backbone = "gemma",
     ),
     ordinary_assembly(
         family = "gemma3",

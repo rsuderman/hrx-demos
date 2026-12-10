@@ -21,6 +21,12 @@ template.def<@llm.output.scratch_shape> @llm_output_scratch_shape(%hidden: index
   template.return
 }
 
+template.decl @llm.output.transform_logits(%vocab: index, %logits: buffer)
+
+template.def<@llm.output.transform_logits> @llm_output_identity_logits(%vocab: index, %logits: buffer) {
+  template.return
+}
+
 template.decl @llm.output.last_greedy(%capacity: index, %begin: index, %origin: offset, %hidden: index, %vocab: index, %weight_bytes: index, %policy: index, %weight_tag: index, %input: buffer, %control: buffer, %gamma: view<[%hidden]xf32>, %weight: view<[%weight_bytes]xi8>, %token: buffer)
 
 template.def<@llm.output.last_greedy> @llm_output_last_greedy(%capacity: index, %begin: index, %origin: offset, %hidden: index, %vocab: index, %weight_bytes: index, %policy: index, %weight_tag: index, %input: buffer, %control: buffer, %gamma: view<[%hidden]xf32>, %weight: view<[%weight_bytes]xi8>, %token: buffer) {
@@ -55,6 +61,7 @@ template.def<@llm.output.last_greedy> @llm_output_last_greedy(%capacity: index, 
     scf.yield %storage : buffer
   }
   template.apply<@llm.projection.project_prepared>(%policy, %one, %one, %hidden, %vocab, %weight_tag, %weight_bytes, %one32, %origin0, %control, %normalized, %packed, %weight, %logits) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  template.apply<@llm.output.transform_logits>(%vocab, %logits) : (index, buffer)
   kernel.launch @qwen38_greedy_argmax_partial_rows_f32[%one, %vocab](%one, %vocab, %logits, %partial_logits, %partial_ids) : [index, index](index, index, buffer, buffer, buffer)
   kernel.launch @qwen38_greedy_argmax_reduce_rows_f32[%one, %vocab](%one, %vocab, %partial_logits, %partial_ids, %token) : [index, index](index, index, buffer, buffer, buffer)
   template.return

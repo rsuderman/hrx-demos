@@ -22,3 +22,10 @@ command.def @loomify.gemma3.layer(%layer: index, %phase: index, %rows: index, %c
   command.launch @loomify.gemma3.ffn[%layer, %phase, %rows](%parameters, %residual, %count) : [index, index, index](buffer, buffer, buffer)
   command.return
 }
+
+template.decl @llm.gemma.layer(%layer: index, %phase: index, %rows: index, %origin: offset, %parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer)
+
+template.def<@llm.gemma.layer> @llm_gemma3_layer(%layer: index, %phase: index, %rows: index, %origin: offset, %parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer) {
+  command.launch @loomify.gemma3.layer[%layer, %phase, %rows, %origin](%parameters, %residual, %epoch, %map, %cache, %count) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}

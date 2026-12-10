@@ -1,0 +1,28 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+kernel.def @llm.output.softcap(%vocab: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %tail = index.constant 255 : index
+  %rounded = index.add %vocab, %tail : index
+  %groups = index.div %rounded, %threads : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%vocab: index, %cap: f32, %logits: buffer) {
+  %origin = index.constant 0 : offset
+  %threads = index.constant 256 : index
+  %tile = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %id = index.madd %tile, %threads, %lane : index
+  %active = index.cmp ult, %id, %vocab : index
+  scf.if %active {
+    %view = buffer.view %logits[%origin] : buffer -> view<[%vocab]xf32>
+    %value = view.load %view[%id] : view<[%vocab]xf32> -> f32
+    %one = scalar.constant 1.0 : f32
+    %inverse = scalar.divf %one, %cap : f32
+    %scaled = scalar.mulf %value, %inverse : f32
+    %bounded = scalar.tanhf<afn> %scaled : f32
+    %result = scalar.mulf %bounded, %cap : f32
+    view.store %result, %view[%id] : f32, view<[%vocab]xf32>
+  }
+  kernel.return
+}

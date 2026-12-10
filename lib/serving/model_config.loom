@@ -116,3 +116,9 @@ config.decl @loomify.model.value_head_size : index
 config.decl @loomify.model.token_capacity : index
 
 config.decl @loomify.model.context_capacity : index
+
+config.decl @loomify.model.query_scale : f32
+
+config.decl @loomify.model.attention_logit_cap : f32
+
+config.decl @loomify.model.gemma_post_norm : index

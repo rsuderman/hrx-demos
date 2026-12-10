@@ -189,6 +189,7 @@ struct ModelDescriptor {
   std::optional<DecoderScales> decoder_scales;
   // Optional query-only, absolute-position attention temperature coefficient.
   double attention_temperature_scale = 0;
+  double attention_logit_softcap = 0;
   double final_logit_softcap = 0;
   // Optional per-layer input and producer-cache reuse facts (zero when absent).
   uint64_t layer_input_width = 0;

@@ -41,7 +41,26 @@ kernel.def @gemma3_token_embedding_epoch_q8_f32(%token_count0: index) {
     %scale = config.get @loomify.model.embedding_scale : f32
     %tag = config.get @loomify.model.embedding_tag : index
     template.apply<@llm.embedding.decode_f32_row>(%hidden_size, %tag, %bounded_id, %output_origin, %weight, %output) : (index, index, i32, offset, buffer, buffer)
-    // Each thread rescales exactly the packets it decoded, in F32.
+    // Codecs with a four-value traversal already write the scale loop's lanes.
+    // Other traversal widths can hand off decoded values between waves.
+    %q5_0_tag = index.constant 6 : index
+    %q5_1_tag = index.constant 7 : index
+    %q8_0_tag = index.constant 8 : index
+    %q6_k_tag = index.constant 14 : index
+    %q5_0 = index.cmp eq, %tag, %q5_0_tag : index
+    %q5_1 = index.cmp eq, %tag, %q5_1_tag : index
+    %q8_0 = index.cmp eq, %tag, %q8_0_tag : index
+    %q6_k = index.cmp eq, %tag, %q6_k_tag : index
+    %q5 = scalar.ori %q5_0, %q5_1 : i1
+    %q8_or_q6 = scalar.ori %q8_0, %q6_k : i1
+    %same_lane = scalar.ori %q5, %q8_or_q6 : i1
+    %false = scalar.constant false : i1
+    %exchange = scalar.cmpi eq, %same_lane, %false : i1
+    scf.if %exchange {
+      kernel.barrier<global> scope(workgroup) ordering(release)
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      kernel.barrier<global> scope(workgroup) ordering(acquire)
+    }
     %thread = kernel.workitem.id<x> : index
     %four = index.constant 4 : index
     %threads = index.constant 256 : index

@@ -1,0 +1,43 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+kernel.decl @gemma3_rmsnorm_active_f32(%rows: index) launch(%capacity: index, %begin: index, %origin: offset, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+template.decl @llm.gemma.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset, %head_norm: i1, %branch_norm: i1, %query_scale: f32, %cap: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer)
+
+template.decl @llm.gemma.geglu(%layer: index, %phase: index, %rows: index, %branch_norm: i1, %parameters: buffer, %residual: buffer, %count: buffer)
+
+template.decl @llm.gemma.layer(%layer: index, %phase: index, %rows: index, %control_origin: offset, %parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer)
+
+template.def<@llm.gemma.layer> @llm_gemma_legacy_layer(%layer: index, %phase: index, %rows: index, %control_origin: offset, %parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer) {
+  %hidden = config.get @loomify.model.hidden_size : index
+  %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %word = index.constant 4 : offset
+  %size = index.mul %rows, %hidden : index
+  %bytes = index.scale %size, %word : index, offset -> offset
+  %normalized = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @gemma3_rmsnorm_active_f32[%rows](%rows, %zero, %origin, %count, %residual, %gamma, %normalized) : [index](index, index, offset, buffer, buffer, view<[%hidden]xf32>, buffer)
+  %post = config.get @loomify.model.gemma_post_norm : index
+  %branch_norm = index.cmp ne, %post, %zero : index
+  %head_norm = scalar.constant false : i1
+  %query_scale = config.get @loomify.model.query_scale : f32
+  %cap = config.get @loomify.model.attention_logit_cap : f32
+  template.apply<@llm.gemma.attention>(%layer, %phase, %rows, %control_origin, %head_norm, %branch_norm, %query_scale, %cap, %parameters, %normalized, %residual, %count, %epoch, %map, %cache) : (index, index, index, offset, i1, i1, f32, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.apply<@llm.gemma.geglu>(%layer, %phase, %rows, %branch_norm, %parameters, %residual, %count) : (index, index, index, i1, buffer, buffer, buffer)
+  template.return
+}
+
+kernel.decl @llm.output.softcap(%vocab$124: index) launch(%vocab$125: index, %cap: f32, %logits: buffer)
+
+template.decl @llm.output.transform_logits(%vocab: index, %logits: buffer)
+
+template.def<@llm.output.transform_logits> priority(10) @llm_gemma_transform_logits(%vocab: index, %logits: buffer) {
+  %cap = config.get @loomify.model.logit_cap : f32
+  %zero = scalar.constant 0.0 : f32
+  %enabled = scalar.cmpf ogt, %cap, %zero : f32
+  scf.if %enabled {
+    kernel.launch @llm.output.softcap[%vocab](%vocab, %cap, %logits) : [index](index, f32, buffer)
+  }
+  template.return
+}

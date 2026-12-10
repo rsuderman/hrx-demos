@@ -145,6 +145,21 @@ constexpr ArchitectureSpec PaddedDecoder() {
   s.output.arithmetic = ArithmeticMode::kCanonicalQ8;
   return s;
 }
+constexpr ArchitectureSpec GemmaDecoder(const char *family, bool sandwich) {
+  ArchitectureSpec s{
+      family, "gemma", {}, DecoderRotary::kPlain, TextVision::kNone, 10000};
+  s.publication = SourcePublication::kEosAndTurn;
+  s.tied_output_required = true;
+  s.layout.norm.sandwich = sandwich;
+  s.window = sandwich ? WindowSchedule{WindowPattern::kLayerMap, 2, true}
+                      : WindowSchedule{};
+  s.rope_schedule.layers = LayerRope::kLocalBase;
+  s.geometry = {128, 256, 256, 128, 262208, 32};
+  s.output.arithmetic = ArithmeticMode::kCanonicalQ8;
+  s.sqrt_embedding = true;
+  return s;
+}
+
 constexpr ArchitectureSpec Gemma3nDecoder() {
   auto s = PaddedDecoder();
   s.family = "gemma3n";
@@ -276,6 +291,8 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
         return s;
       }(),
       PaddedDecoder(),
+      GemmaDecoder("gemma", false),
+      GemmaDecoder("gemma2", true),
       Gemma3nDecoder(),
       {"gpt-oss",
        "gpt-oss",
@@ -1011,14 +1028,24 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
        l.Real("final_logit_softcapping") != spec.output.cap ||
        m.rope.scaling_factor != 1))
     l.Fail("unsupported decoder output scalar policy");
+  const bool gemma2 = std::string_view(spec.family) == "gemma2";
+  if (gemma2) {
+    m.attention_logit_softcap = l.Real("attn_logit_softcapping", 50, false);
+    m.final_logit_softcap = l.Real("final_logit_softcapping", 30, false);
+    if (!std::isfinite(m.attention_logit_softcap) ||
+        m.attention_logit_softcap < 0 ||
+        !std::isfinite(m.final_logit_softcap) || m.final_logit_softcap < 0)
+      l.Fail("invalid Gemma2 logit softcap");
+  }
   const bool scout = spec.routing.dispatch == RoutingDispatch::kPreweightedTop1;
   const auto window =
       spec.window.pattern == WindowPattern::kNone
           ? 0
           : l.Int("attention.sliding_window",
-                  spec.required_window
-                      ? std::nullopt
-                      : std::optional<uint64_t>(scout ? 8192 : 0),
+                  spec.required_window ? std::nullopt
+                                       : std::optional<uint64_t>(scout    ? 8192
+                                                                 : gemma2 ? 4096
+                                                                          : 0),
                   spec.required_window);
   if (scout && window != 8192)
     l.Fail("unsupported Llama 4 Scout chunk width");
@@ -1036,8 +1063,13 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
        spec.rope_schedule.layers == LayerRope::kLocalBase);
   const bool partial = spec.rope_schedule.layers == LayerRope::kPartial;
   const bool alternating = spec.window.pattern == WindowPattern::kAlternating;
+  const auto *gemma_pattern =
+      gemma2 ? l.Field("attention.sliding_window_pattern") : nullptr;
+  const bool gemma_array = gemma_pattern && gemma_pattern->source_type == 9;
   const auto period =
-      (periodic_rope || partial)
+      gemma2 && !gemma_array
+          ? l.Int("attention.sliding_window_pattern", spec.window.period, false)
+      : (periodic_rope || partial)
           ? l.Int("attention.sliding_window_pattern", spec.window.period, false)
       : alternating
           ? l.Int("attention.sliding_window_pattern", spec.window.period)
@@ -1050,13 +1082,13 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   const bool array = pattern && pattern->source_type == 9;
   if ((window_map || periodic || independent) &&
       ((!pattern && !scout && !spec.window.use_default) ||
-       ((window_map || independent) && !array) ||
+       ((window_map || independent) && !array && !gemma2) ||
        (array &&
         (pattern->element_type != 7 || pattern->elements_omitted ||
          pattern->element_count !=
              (factored_partial ? m.stored_layer_count : m.layers.size()) ||
          pattern->elements.size() != pattern->element_count)) ||
-       (pattern && !array &&
+       (pattern && !array && !gemma2 &&
         l.Int("attention.sliding_window_pattern") !=
             spec.rope_schedule.disabled_every)))
     l.Fail("invalid decoder per-layer window schedule");
@@ -1069,9 +1101,11 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
        rope_pattern->elements.size() != m.layers.size()))
     l.Fail("invalid decoder independent rotary schedule");
   const auto localbase =
-      (periodic_rope || factored_partial) ? l.Real("rope.freq_base_swa", 10000)
-      : (window_map || partial)           ? l.Real("rope.freq_base_swa")
-                                          : m.rope.base;
+      gemma2 ? l.Real("rope.freq_base_swa", m.rope.base, false)
+      : (periodic_rope || factored_partial)
+          ? l.Real("rope.freq_base_swa", 10000)
+      : (window_map || partial) ? l.Real("rope.freq_base_swa")
+                                : m.rope.base;
   const auto localwidth =
       factored_partial ? l.Int("rope.dimension_count_swa", stored_rotary_width)
       : (boolean_map || partial) ? l.Int("rope.dimension_count_swa")
@@ -1118,7 +1152,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
         l.Fail("nonboolean decoder rotary flag");
       scheduled = *flag;
     }
-    bool local = periodic && scheduled;
+    bool local = gemma2 ? (!period || d.index % period < period - 1)
+                        : periodic && scheduled;
     if (partial)
       local = d.index % period != 0;
     if (periodic_rope)

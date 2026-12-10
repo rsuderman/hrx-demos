@@ -20,7 +20,21 @@ kernel.decl @gemma3_publish_kv(%rows: index) launch(%layer: index, %cache_base: 
 
 template.decl @llm.attention.attend_h256(%C: index, %heads: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %strict_count: i1, %head_gate: i1, %gate_origin: offset, %gate: buffer)
 
+kernel.decl @llm.gemma.prepare_plain_qk(%rows: index, %heads: index) launch(%scale: f32, %layer: index, %origin: offset, %epoch: buffer, %projection: buffer, %output: buffer)
+
+kernel.decl @llm.attention.attend_scaled_rows_with_softcap(%rows: index, %heads: index) launch(%cap: f32, %C: index, %qh: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %strict_count: i1, %head_gate: i1, %gate_origin: offset, %gate: buffer)
+
+template.decl @llm.gemma.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset, %head_norm: i1, %branch_norm: i1, %query_scale: f32, %cap: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer)
+
 command.def @loomify.gemma3.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+  %yes = scalar.constant true : i1
+  %one = scalar.constant 1.0 : f32
+  %zero = scalar.constant 0.0 : f32
+  template.apply<@llm.gemma.attention>(%layer, %phase, %rows, %control_origin, %yes, %yes, %one, %zero, %parameters, %normalized, %residual, %count, %control, %map, %cache) : (index, index, index, offset, i1, i1, f32, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+template.def<@llm.gemma.attention> @llm_gemma_attention(%layer: index, %phase: index, %rows: index, %control_origin: offset, %head_norm: i1, %branch_norm: i1, %query_scale: f32, %cap: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %zero = index.constant 0 : index
   %policy = index.constant 1 : index
@@ -38,19 +52,21 @@ command.def @loomify.gemma3.attention(%layer: index, %phase: index, %rows: index
   %kw = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<[%kb]xi8>
   %vw = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<[%vb]xi8>
   %ow = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%ob]xi8>
-  %qnorm = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%h]xf32>
-  %knorm = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%h]xf32>
-  %postgamma = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden]xf32>
   %q, %k, %v, %query, %rotated_key, %attended = template.apply<@llm.attention.f32_workspace>(%rows, %qwidth, %kv, %word) : (index, index, index, offset) -> (buffer, buffer, buffer, buffer, buffer, buffer)
   %projected_elements = index.mul %rows, %hidden : index
   %projected_bytes = index.scale %projected_elements, %word : index, offset -> offset
   %projected = buffer.alloca<global> align(256) %projected_bytes : buffer
-  %post_elements = index.mul %rows, %hidden : index
-  %post_bytes = index.scale %post_elements, %word : index, offset -> offset
-  %post = buffer.alloca<global> align(256) %post_bytes : buffer
   template.apply<@llm.projection.policy_qkv>(%policy, %rows, %hidden, %qwidth, %kv, %qt, %kt, %vt, %qb, %kb, %vb, %count, %normalized, %qw, %kw, %vw, %q, %k, %v) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, buffer, buffer, buffer)
-  kernel.launch @gemma3_prepare_qk[%rows, %qh](%layer, %control_origin, %control, %q, %qnorm, %query) : [index, index](index, offset, buffer, buffer, view<[%h]xf32>, buffer)
-  kernel.launch @gemma3_prepare_qk[%rows, %kh](%layer, %control_origin, %control, %k, %knorm, %rotated_key) : [index, index](index, offset, buffer, buffer, view<[%h]xf32>, buffer)
+  %unit = scalar.constant 1.0 : f32
+  scf.if %head_norm {
+    %qnorm = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%h]xf32>
+    %knorm = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%h]xf32>
+    kernel.launch @gemma3_prepare_qk[%rows, %qh](%layer, %control_origin, %control, %q, %qnorm, %query) : [index, index](index, offset, buffer, buffer, view<[%h]xf32>, buffer)
+    kernel.launch @gemma3_prepare_qk[%rows, %kh](%layer, %control_origin, %control, %k, %knorm, %rotated_key) : [index, index](index, offset, buffer, buffer, view<[%h]xf32>, buffer)
+  } else {
+    kernel.launch @llm.gemma.prepare_plain_qk[%rows, %qh](%query_scale, %layer, %control_origin, %control, %q, %query) : [index, index](f32, index, offset, buffer, buffer, buffer)
+    kernel.launch @llm.gemma.prepare_plain_qk[%rows, %kh](%unit, %layer, %control_origin, %control, %k, %rotated_key) : [index, index](f32, index, offset, buffer, buffer, buffer)
+  }
   kernel.launch @gemma3_publish_kv[%rows](%layer, %cache_base, %control_origin, %map_origin, %control, %map, %rotated_key, %v, %cache) : [index](index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   %capacity = config.get @loomify.attention.cache_capacity : index
   %pool = config.get @loomify.attention.pool_capacity : index
@@ -72,9 +88,26 @@ command.def @loomify.gemma3.attention(%layer: index, %phase: index, %rows: index
   %value_origin = index.add %cache_base, %value_add : offset
   %strict_count = scalar.constant false : i1
   %head_gate = scalar.constant false : i1
-  template.apply<@llm.attention.attend_h256>(%rows, %qh, %kh, %capacity, %window, %attention_scale, %pool, %row_stride, %key_origin, %value_origin, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended, %strict_count, %head_gate, %origin, %query) : (index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
+  %normal_scale = scf.select %head_norm, %attention_scale, %unit : f32
+  %zero_float = scalar.constant 0.0 : f32
+  %capped = scalar.cmpf ogt, %cap, %zero_float : f32
+  %h256 = index.constant 256 : index
+  %other_width = index.cmp ne, %h, %h256 : index
+  %scalar_path = scalar.ori %capped, %other_width : i1
+  scf.if %scalar_path {
+    kernel.launch @llm.attention.attend_scaled_rows_with_softcap[%rows, %qh](%cap, %rows, %qh, %kh, %capacity, %window, %normal_scale, %pool, %row_stride, %key_origin, %value_origin, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended, %strict_count, %head_gate, %origin, %query) : [index, index](f32, index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
+  } else {
+    template.apply<@llm.attention.attend_h256>(%rows, %qh, %kh, %capacity, %window, %normal_scale, %pool, %row_stride, %key_origin, %value_origin, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended, %strict_count, %head_gate, %origin, %query) : (index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
+  }
   template.apply<@llm.projection.policy_rows>(%policy, %rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %projected) : (index, index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
-  kernel.launch @gemma3_rmsnorm_active_f32[%rows](%rows, %zero, %origin, %count, %projected, %postgamma, %post) : [index](index, index, offset, buffer, buffer, view<[%hidden]xf32>, buffer)
-  kernel.launch @gemma3_residual[%rows](%count, %post, %residual) : [index](buffer, buffer, buffer)
-  command.return
+  %result = scf.if %branch_norm -> (buffer) {
+    %postgamma = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden]xf32>
+    %post = buffer.alloca<global> align(256) %projected_bytes : buffer
+    kernel.launch @gemma3_rmsnorm_active_f32[%rows](%rows, %zero, %origin, %count, %projected, %postgamma, %post) : [index](index, index, offset, buffer, buffer, view<[%hidden]xf32>, buffer)
+    scf.yield %post : buffer
+  } else {
+    scf.yield %projected : buffer
+  }
+  kernel.launch @gemma3_residual[%rows](%count, %result, %residual) : [index](buffer, buffer, buffer)
+  template.return
 }
