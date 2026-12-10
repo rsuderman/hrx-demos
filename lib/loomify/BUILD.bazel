@@ -148,6 +148,7 @@ iree_cc_library(
         "//lib/architectures/cohere2:__pkg__",
         "//lib/architectures/command-r:__pkg__",
         "//lib/architectures/granite:__pkg__",
+        "//lib/architectures/minimax-m2:__pkg__",
         "//lib/architectures/olmo2:__pkg__",
         "//lib/architectures/olmoe:__pkg__",
         "//lib/architectures/smollm3:__pkg__",

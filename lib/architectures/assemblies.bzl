@@ -71,6 +71,21 @@ ASSEMBLIES = [
         implementation_srcs = _ORDINARY_DENSE_DEPS,
     ),
     ordinary_assembly(
+        family = "minimax-m2",
+        resource_stem = "MinimaxM2",
+        unsupported = "MiniMax-M2 requires projected Q/K normalization and corrected sigmoid routing",
+        architecture_srcs = _PROJECTION_NORMALIZED_DECODER + [
+            "//lib/architectures/minimax-m2:ffn.loom",
+            "//lib/programs/decoder:layer.loom",
+            "//lib/programs/ffn:corrected_shared.loom",
+            "//lib/programs/ffn:direct_routed_sources",
+            "//lib/programs/ffn:matrix_products_sources",
+            "//lib/programs/ffn:routed_selection_sources",
+            "//lib/programs/ffn:gate_up_sources",
+        ],
+        implementation_srcs = _ORDINARY_DECODER_BASE_DEPS + _ORDINARY_COMMON_TAIL,
+    ),
+    ordinary_assembly(
         family = "olmo2",
         resource_stem = "Olmo2",
         unsupported = "OLMo2 requires the causal post-normalized text decoder",

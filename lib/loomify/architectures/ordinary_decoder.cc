@@ -591,14 +591,16 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
       backbone == "qwen3" || backbone == "mistral3" || fixed_partial ||
       backbone == "smollm3" || backbone == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
-    const uint64_t mode = scout                      ? 5
-                          : fixed_partial            ? 4
-                          : temperature              ? 3
-                          : spec.attention.head_norm ? 2
-                          : spec.attention.qkv_bias  ? 1
-                                                     : 0;
+    const uint64_t mode = scout                                              ? 5
+                          : fixed_partial && !spec.attention.projection_norm ? 4
+                          : temperature                                      ? 3
+                          : spec.attention.head_norm                         ? 2
+                          : spec.attention.qkv_bias                          ? 1
+                                                    : 0;
     p.Index("loomify.model.qk_prep_mode", mode);
     p.Index("loomify.model.rope_adjacent", adjacent);
+    if (spec.attention.projection_norm)
+      p.Index("loomify.model.projected_rotary_width", m.rope.width);
   }
   if (low_rank) {
     p.Index("loomify.model.key_head_size", H);
@@ -853,6 +855,8 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   const bool low_rank =
       spec.attention.geometry == model::AttentionGeometry::kLowRank;
   const bool biased = spec.attention.qkv_bias;
+  const bool fixed_partial =
+      spec.rope_schedule.layers == model::LayerRope::kFixedPartial;
   const bool head_norm = spec.attention.head_norm;
   const bool adjacent = spec.rotary == model::DecoderRotary::kAdjacent;
   const bool routed = spec.ffn == model::FeedForward::kRouted;
@@ -1022,7 +1026,7 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
       return Fail(error, "inconsistent global rotary base");
   }
   if (spec.attention.projection_norm &&
-      (sizes.query_width != E ||
+      ((!fixed_partial && sizes.query_width != E) ||
        (m.family == "olmoe" && sizes.key_width != E) ||
        !BindQkNorms(p, l, sizes.query_width, sizes.key_width)))
     return Fail(error, "unsupported projected query/key normalization");

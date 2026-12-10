@@ -193,6 +193,19 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
         return s;
       }(),
       [] {
+        ArchitectureSpec s{"minimax-m2",          "minimax-m2",      {},
+                           DecoderRotary::kPlain, TextVision::kNone, 5000000};
+        s.attention.projection_norm = true;
+        s.rope_schedule.layers = LayerRope::kFixedPartial;
+        s.ffn = FeedForward::kRouted;
+        s.routing = {RoutingScore::kSigmoid, RoutingDispatch::kCorrectedTop8,
+                     1.0};
+        s.routing.width_from_feed_forward = true;
+        s.expert_correction_role = "expert_correction_bias";
+        s.untied_output_required = true;
+        return s;
+      }(),
+      [] {
         ArchitectureSpec s{
             "olmo2",           "olmo2", {}, DecoderRotary::kPlain,
             TextVision::kNone, 10000};
@@ -668,7 +681,8 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
       BindHeadNorms(l, m, d);
     if (attention.projection_norm) {
       const auto kv = Product(head, d.kv_heads);
-      if (q != m.embedding_width ||
+      if (((!spec || spec->rope_schedule.layers != LayerRope::kFixedPartial) &&
+           q != m.embedding_width) ||
           (m.family == "olmoe" && kv != m.embedding_width))
         l.Fail("unsupported projected query/key norm geometry");
       l.Bind(m, d.tensors, "query_norm", {q}, d.index);
@@ -709,7 +723,8 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
   const bool preweighted =
       spec.routing.dispatch == RoutingDispatch::kPreweightedTop1;
   e.shared_expert_count =
-      l.Int("expert_shared_count", corrected || preweighted ? 1 : 0, false);
+      l.Int("expert_shared_count",
+            (corrected && spec.shared_experts) || preweighted ? 1 : 0, false);
   if (spec.routing.shared_width_from_count) {
     const auto shared_width =
         Product(e.feed_forward_width, e.shared_expert_count);
@@ -718,11 +733,13 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
       l.Fail("shared expert width does not match the source expert count");
     e.shared_feed_forward_width = shared_width;
   }
-  e.leading_dense_layers = l.Int(
-      "leading_dense_block_count",
-      (corrected || corrected4) ? std::nullopt : std::optional<uint64_t>(0),
-      false);
-  if (corrected && e.shared_expert_count != 1)
+  e.leading_dense_layers =
+      l.Int("leading_dense_block_count",
+            ((corrected && spec.shared_experts) || corrected4)
+                ? std::nullopt
+                : std::optional<uint64_t>(0),
+            false);
+  if (corrected && spec.shared_experts && e.shared_expert_count != 1)
     l.Fail("unsupported corrected sigmoid shared/dense structure");
   if (e.experts_per_token > e.expert_count ||
       e.leading_dense_layers >= m.layers.size() ||
@@ -748,7 +765,8 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
     l.Fail("unsupported decoder routing policy");
   const auto *field = l.Field("expert_weights_norm");
   const auto *normalized = field ? std::get_if<bool>(&field->scalar) : nullptr;
-  if (((sigmoid && !corrected4 && !preweighted) && !field) ||
+  if (((sigmoid && !corrected4 && !preweighted && spec.shared_experts) &&
+       !field) ||
       (field && (field->source_type != 7 || !normalized ||
                  *normalized == (selected || preweighted ||
                                  spec.routing.use_full_softmax_probabilities))))
@@ -1081,8 +1099,20 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
     }
     if ((spec.layout.norm.sandwich || spec.attention.projection_norm ||
          spec.layout.norm.centered_shared_input) &&
-        !spec.attention.qkv_bias && t.name.find(".bias") != std::string::npos)
-      l.Fail("unsupported decoder bias tensor: " + t.name);
+        !spec.attention.qkv_bias && t.name.find(".bias") != std::string::npos) {
+      const bool correction =
+          spec.expert_correction_role &&
+          std::any_of(m.layers.begin(), m.layers.end(), [&](const auto &layer) {
+            return std::any_of(layer.tensors.begin(), layer.tensors.end(),
+                               [&](const auto &binding) {
+                                 return binding.role ==
+                                            spec.expert_correction_role &&
+                                        binding.tensor.name == t.name;
+                               });
+          });
+      if (!correction)
+        l.Fail("unsupported decoder bias tensor: " + t.name);
+    }
     if (spec.layout.qkv_role && spec.layout.gate == AttentionGate::kPerHead &&
         (t.name.find(".attn_q.weight") != std::string::npos ||
          t.name.find(".attn_k.weight") != std::string::npos ||

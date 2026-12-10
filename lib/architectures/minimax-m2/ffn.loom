@@ -1,0 +1,22 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+template.decl @llm.ffn.corrected_routed(%layer: index, %rows: index, %scale: f32, %hidden: index, %parameters: buffer, %count: buffer, %normal: buffer, %result: buffer)
+
+template.decl @llm.decoder.attention_input_f32(%rows: index, %hidden: index, %epsilon: f32, %count: buffer, %residual: buffer, %gamma: view<[%hidden]xf32>) -> (buffer)
+
+kernel.decl @llm.decoder.residual(%R: index, %D: index) launch(%D0: index, %count: buffer, %source: buffer, %residual: buffer)
+
+command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512)] {
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %scale = scalar.constant 1.0 : f32
+  %norm = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+  %normal = template.apply<@llm.decoder.attention_input_f32>(%rows, %hidden, %epsilon, %count, %residual, %norm) : (index, index, f32, buffer, buffer, view<[%hidden]xf32>) -> (buffer)
+  %word = index.constant 4 : offset
+  %elements = index.mul %rows, %hidden : index
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %result = buffer.alloca<global> align(256) %bytes : buffer
+  template.apply<@llm.ffn.corrected_routed>(%layer, %rows, %scale, %hidden, %parameters, %count, %normal, %result) : (index, index, f32, index, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %result, %residual) : [index, index](index, buffer, buffer, buffer)
+  command.return
+}

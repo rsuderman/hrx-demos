@@ -165,7 +165,7 @@ def emit(mode):
     mode = mode.removeprefix("adjacent_")
     lines = [
         "// Generated fixed plain-QK fixtures: independent scalar anchors.",
-        "kernel.decl @llm.decoder.prepare_plain_qk_h128(%rows:index,%heads:index) launch(%capacity:index,%step:f32,%enabled:i1,%adjacent:i1,%origin:offset,%epoch:buffer,%input:buffer,%output:buffer)",
+        "kernel.decl @llm.decoder.prepare_plain_qk_h128(%rows:index,%heads:index) launch(%capacity:index,%step:f32,%rotary:index,%enabled:i1,%adjacent:i1,%origin:offset,%epoch:buffer,%input:buffer,%output:buffer)",
     ]
     if mode == "cache":
         lines.append(
@@ -246,7 +246,8 @@ def emit(mode):
   %enabled = scalar.constant {str(enabled).lower()} : i1
   %adjacent = scalar.constant {str(adjacent).lower()} : i1
   %origin = index.constant {origin} : offset
-  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows,%heads](%capacity,%step,%enabled,%adjacent,%origin,%epoch,%input,%output) : [index,index](index,f32,i1,i1,offset,buffer,buffer,buffer)"""
+  %rotary = index.constant 128 : index
+  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows,%heads](%capacity,%step,%rotary,%enabled,%adjacent,%origin,%epoch,%input,%output) : [index,index](index,f32,index,i1,i1,offset,buffer,buffer,buffer)"""
         )
         if cache:
             lines.append(
