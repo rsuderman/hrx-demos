@@ -14,6 +14,7 @@ struct AttentionSpec {
   bool head_norm = false;
   bool projection_norm = false;
   bool query_prescale = false;
+  bool post_rotary_norm = false;
 };
 enum class DecoderRotary { kPlain, kYarn, kTemperature, kLongRope, kAdjacent };
 enum class WindowPattern {
@@ -118,6 +119,7 @@ struct RoutingSpec {
   bool shared_decoder = false;
   bool width_from_feed_forward = false;
   bool swiglu_limits = false;
+  bool implicit_selected_normalization = false;
   const AllowedFormats &ExpertFormats() const;
 };
 

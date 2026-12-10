@@ -249,10 +249,11 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
   const bool full_shared = UsesSharedDecoderFfn(spec);
   const bool shared_gate =
       spec.routing.dispatch == model::RoutingDispatch::kGatedShared;
-  const bool full_shared_profile = full_shared && E >= 2048 && E <= 4096 &&
-                                   E % 256 == 0 && F >= 512 && F <= 2560 &&
-                                   F % 128 == 0 && X >= 32 && X <= 256 &&
-                                   T >= 4 && T <= 8 && T % 2 == 0 && !yarn;
+  const bool full_shared_profile =
+      full_shared && E >= 2048 && E <= 4096 && E % 256 == 0 && F >= 512 &&
+      (F <= 2560 || (E == 4096 && F == 3072 && X == 64 && T == 8)) &&
+      F % 128 == 0 && X >= 32 && X <= 256 && T >= 4 && T <= 8 && T % 2 == 0 &&
+      !yarn;
   bool supported = false;
   switch (spec.routing.dispatch) {
   case model::RoutingDispatch::kRmsRouted:
@@ -679,10 +680,11 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
                           : fixed_partial && !spec.attention.projection_norm &&
                                   !layout.norm.affine_layer_norm
                               ? 4
-                          : temperature              ? 3
-                          : spec.attention.head_norm ? 2
-                          : spec.attention.qkv_bias  ? 1
-                                                     : 0;
+                          : temperature                     ? 3
+                          : spec.attention.post_rotary_norm ? 6
+                          : spec.attention.head_norm        ? 2
+                          : spec.attention.qkv_bias         ? 1
+                                                            : 0;
     p.Index("loomify.model.qk_prep_mode", mode);
     p.Index("loomify.model.rope_adjacent", adjacent);
     if (spec.mixer.optional_neox_frequencies)

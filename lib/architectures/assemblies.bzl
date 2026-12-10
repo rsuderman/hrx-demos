@@ -299,6 +299,13 @@ ASSEMBLIES = [
         implementation_srcs = _ORDINARY_ROUTED_DEPS,
     ),
     ordinary_assembly(
+        family = "hunyuan-moe",
+        resource_stem = "HunyuanMoe",
+        unsupported = "Hunyuan-MoE requires post-RoPE Q/K normalization and normalized selected experts",
+        architecture_srcs = _SHARED_ROUTED_PROGRAMS + ["//lib/programs/decoder:prepare_qkv.loom"],
+        implementation_srcs = _ORDINARY_ROUTED_DEPS,
+    ),
+    ordinary_assembly(
         family = "deepseek",
         resource_stem = "DeepSeek",
         unsupported = "DeepSeek v1 requires adjacent rotary and full-softmax routed and shared text decoding",

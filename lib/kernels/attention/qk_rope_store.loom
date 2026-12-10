@@ -159,6 +159,24 @@ func.def inline @llm_attention_adjacent_rope_rms(%h: index, %lane: index, %posit
   func.return %normal : f32
 }
 
+func.def inline @llm_attention_neox_post_rms(%h: index, %lane: index, %position: index, %step: f32, %epsilon: f32, %raw: f32, %gamma: buffer) -> (f32) {
+  %zero = index.constant 0 : offset
+  %two = index.constant 2 : index
+  %word = index.constant 4 : offset
+  %half = index.div %h, %two : index
+  %bytes = index.scale %h, %word : index, offset -> offset
+  %scratch = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %head = buffer.view %scratch[%zero] : buffer -> view<[%h]xf32>
+  view.store %raw, %head[%lane] : f32, view<[%h]xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %p32 = index.cast %position : index to i32
+  %rotated = template.apply<@llm.attention.rope_neox_value>(%h, %half, %h, %step, %p32, %lane, %scratch) : (index, index, index, f32, i32, index, buffer) -> (f32)
+  %h32 = index.cast %h : index to i32
+  %divisor = scalar.uitofp %h32 : i32 to f32
+  %normal = template.apply<@llm.attention.head_rms_value>(%rotated, %divisor, %epsilon, %lane, %h, %gamma) : (f32, f32, f32, index, index, buffer) -> (f32)
+  func.return %normal : f32
+}
+
 func.def inline @llm_attention_qk_store_value(%mode: index, %h: index, %lane: index, %position: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %is_query: i1, %raw: f32, %element: index, %width: index, %parameter: buffer) -> (f32) {
   %local_mode = index.constant 7 : index
   %global_mode = index.constant 8 : index
@@ -181,7 +199,15 @@ func.def inline @llm_attention_qk_store_value(%mode: index, %h: index, %lane: in
       }
       scf.yield %adjusted : f32
     } else {
-      %ordinary = func.call @llm_attention_qk_store_regular_value(%mode, %h, %lane, %position, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %is_query, %raw, %element, %width, %parameter) : (index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, i1, f32, index, index, buffer) -> (f32)
+      %post_mode = index.constant 9 : index
+      %post_norm = index.cmp eq, %mode, %post_mode : index
+      %ordinary = scf.if %post_norm -> (f32) {
+        %normal = func.call @llm_attention_neox_post_rms(%h, %lane, %position, %step, %epsilon, %raw, %parameter) : (index, index, index, f32, f32, f32, buffer) -> (f32)
+        scf.yield %normal : f32
+      } else {
+        %regular = func.call @llm_attention_qk_store_regular_value(%mode, %h, %lane, %position, %pairs, %step, %epsilon, %factor, %low, %high, %amplitude, %original, %scale, %is_query, %raw, %element, %width, %parameter) : (index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, i1, f32, index, index, buffer) -> (f32)
+        scf.yield %regular : f32
+      }
       scf.yield %ordinary : f32
     }
     scf.yield %value : f32

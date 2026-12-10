@@ -229,6 +229,16 @@ constexpr ArchitectureSpec ClassicSharedMoe(const char *family, bool gated) {
   s.untied_output_required = gated;
   return s;
 }
+constexpr ArchitectureSpec HunyuanMoeDecoder() {
+  auto s = ClassicSharedMoe("hunyuan-moe", false);
+  s.rotary = DecoderRotary::kPlain;
+  s.attention = kHeadNormalizedAttention;
+  s.attention.post_rotary_norm = true;
+  s.routing.use_full_softmax_probabilities = false;
+  s.routing.implicit_selected_normalization = true;
+  s.mixer.require_all_tensors = true;
+  return s;
+}
 constexpr ArchitectureSpec ErnieDecoder() {
   ArchitectureSpec s{
       "ernie4_5",        "ernie4_5", {}, DecoderRotary::kAdjacent,
@@ -644,6 +654,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
       }(),
       ClassicSharedMoe("qwen2moe", true),
       ClassicSharedMoe("deepseek", false),
+      HunyuanMoeDecoder(),
       ErnieDecoder(),
       BailingDecoder(),
       ErnieMoeDecoder(),
@@ -1017,7 +1028,8 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
       (sigmoid && !corrected4 && !preweighted && spec.shared_experts) ||
       (spec.routing.shared_decoder && !gated && !corrected &&
        !spec.routing.use_full_softmax_probabilities);
-  if ((explicit_normalization && !field) ||
+  if ((explicit_normalization &&
+       !spec.routing.implicit_selected_normalization && !field) ||
       (field && (field->source_type != 7 || !normalized ||
                  *normalized == (selected || preweighted ||
                                  spec.routing.use_full_softmax_probabilities))))
