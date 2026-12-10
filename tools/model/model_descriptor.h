@@ -41,6 +41,7 @@ struct LayerDescriptor {
   uint64_t rope_width = 0;
   // NoPE layers still retain Q/K normalization and ordinary cache semantics.
   bool rope_enabled = true;
+  float routed_swiglu_limit = 0, shared_swiglu_limit = 0;
   std::vector<TensorBinding> tensors;
 };
 

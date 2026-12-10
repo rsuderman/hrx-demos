@@ -55,6 +55,36 @@ iree_status_t Field(void *opaque, View key, View value) {
     return Invalid("duplicate tokenizer JSON key");
   return iree_ok_status();
 }
+// An empty Sequence has the same matching semantics as a null normalizer.
+bool HasIdentityNormalizer(View value) {
+  value = iree_string_view_trim(value);
+  if (iree_string_view_equal(value, IREE_SV("null")))
+    return true;
+  if (!value.size || value.data[0] != '{')
+    return false;
+  Fields fields;
+  if (!Ok(iree_json_enumerate_object(value, Field, &fields), nullptr))
+    return false;
+  const auto type = fields.values.find("type");
+  const auto list = fields.values.find("normalizers");
+  if (type == fields.values.end() || list == fields.values.end())
+    return false;
+  char name[8];
+  iree_host_size_t size = 0;
+  if (!Ok(iree_json_lookup_string(
+              value, IREE_SV("type"),
+              iree_make_mutable_string_view(name, sizeof(name)), &size),
+          nullptr) ||
+      !iree_string_view_equal(iree_make_string_view(name, size),
+                              IREE_SV("Sequence")))
+    return false;
+  const auto items = iree_string_view_trim(list->second);
+  return items.size >= 2 && items.data[0] == '[' &&
+         items.data[items.size - 1] == ']' &&
+         !iree_string_view_trim(
+              iree_make_string_view(items.data + 1, items.size - 2))
+              .size;
+}
 struct Rows {
   const std::map<int32_t, const TokenRepair *> *repairs;
   std::set<int64_t> ids;
@@ -90,7 +120,7 @@ iree_status_t Row(void *opaque, iree_host_size_t, View value) {
       bool set = false;
       IREE_RETURN_IF_ERROR(
           iree_json_try_lookup_bool(value, V(flag), false, &set));
-      // With no normalizer, normalized matching is already identity. Preserve
+      // With an identity normalizer, normalized matching is unchanged. Preserve
       // the source flag; all boundary-sensitive matching remains unsupported.
       if (set &&
           !(std::string_view(flag) == "normalized" && rows.identity_normalizer))
@@ -169,10 +199,8 @@ bool MaterializeTokenizer(std::string_view original, const TokenConventions &c,
     return false;
   Rows rows{&repairs};
   const auto normalizer = root.values.find("normalizer");
-  rows.identity_normalizer =
-      normalizer == root.values.end() ||
-      iree_string_view_equal(iree_string_view_trim(normalizer->second),
-                             IREE_SV("null"));
+  rows.identity_normalizer = normalizer == root.values.end() ||
+                             HasIdentityNormalizer(normalizer->second);
   const auto added = root.values.find("added_tokens");
   if (added != root.values.end() &&
       !Ok(iree_json_enumerate_array(added->second, Row, &rows), error))

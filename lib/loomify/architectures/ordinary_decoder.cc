@@ -7,6 +7,7 @@
 #include "lib/loomify/rotary_frequencies.h"
 #include "tools/model/architecture_spec.h"
 #include <algorithm>
+#include <cstring>
 #include <set>
 #include <string_view>
 
@@ -235,6 +236,8 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
       F >= 512 && F <= 1536 && F % 128 == 0 && X >= 64 && X <= 256 &&
       X % 64 == 0 && T >= 4 && T <= 8 && T % 2 == 0;
   const bool yarn = m.rope.scaling_kind == "yarn" && m.rope.original_context;
+  const bool factored_partial =
+      spec.rope_schedule.layers == model::LayerRope::kFactoredPartial;
   bool supported = false;
   switch (spec.routing.dispatch) {
   case model::RoutingDispatch::kRmsRouted:
@@ -246,8 +249,12 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
     supported = selected_profile && yarn;
     break;
   case model::RoutingDispatch::kCorrectedTop8:
-    supported = selected_profile && m.rope.width == 64 &&
-                (fixed_partial ? !yarn : yarn);
+    supported = m.rope.width == 64 &&
+                (factored_partial
+                     ? (E == 4096 && F == 1280 && X == 288 && T == 8 &&
+                        e.shared_expert_count == 1 &&
+                        e.shared_feed_forward_width == F && !yarn)
+                     : (selected_profile && (fixed_partial ? !yarn : yarn)));
     break;
   case model::RoutingDispatch::kCorrectedTop4:
     // The shortconv3 provider retains a fixed hidden width.
@@ -555,7 +562,7 @@ bool BindLowRankAttention(Producer &p, const model::ModelDescriptor &m,
 }
 struct DecoderLayerFacts {
   ConfigRows attention, ffn, gates, windows, experts, shared, routers, info,
-      conv;
+      conv, swiglu_limits;
   std::vector<LayerRotaryFacts> rotary;
   double local_rope_base = 0;
   uint64_t attention_count = 0, convolution_count = 0;
@@ -570,7 +577,7 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
       spec.attention.geometry == model::AttentionGeometry::kLowRank;
   const bool routed = spec.ffn == model::FeedForward::kRouted;
   const bool hybrid = spec.mixer.shortconv_taps != 0;
-  const bool partial = spec.rope_schedule.layers == model::LayerRope::kPartial;
+  const bool partial = spec.rope_schedule.VariableQueryHeads();
   const bool periodic_rope =
       (spec.window.pattern == model::WindowPattern::kPeriodic &&
        spec.rope_schedule.layers == model::LayerRope::kLocalBase);
@@ -667,6 +674,8 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
                  ? "loomify.config.layer_attention_gate"
                  : "loomify.config.layer_gate",
              layers.gates);
+  if (!layers.swiglu_limits.empty())
+    p.Lookup("loomify.config.layer_swiglu_limits", layers.swiglu_limits);
   if (!layers.windows.empty())
     p.Lookup("loomify.config.layer_window", layers.windows);
   if (longrope) {
@@ -712,7 +721,7 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
        spec.rope_schedule.layers == model::LayerRope::kLocalBase);
   const bool variable_rope =
       spec.rope_schedule.layers == model::LayerRope::kLocalWidth;
-  const bool partial = spec.rope_schedule.layers == model::LayerRope::kPartial;
+  const bool partial = spec.rope_schedule.VariableQueryHeads();
   const bool fixed_partial =
       spec.rope_schedule.layers == model::LayerRope::kFixedPartial;
   const bool direct_softmax =
@@ -872,7 +881,7 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   const bool boolean_window =
       (spec.window.pattern == model::WindowPattern::kLayerMap &&
        spec.rope_schedule.layers == model::LayerRope::kLocalBase);
-  const bool partial = spec.rope_schedule.layers == model::LayerRope::kPartial;
+  const bool partial = spec.rope_schedule.VariableQueryHeads();
   const bool local_bases = periodic_rope || boolean_window || partial;
   const bool direct_softmax =
       spec.routing.dispatch == model::RoutingDispatch::kDirect;
@@ -889,6 +898,22 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   auto &nc = layers.convolution_count;
   const auto local_window = m.layers.front().attention_window;
   const auto &l = m.layers[i];
+  const bool factored_partial =
+      spec.rope_schedule.layers == model::LayerRope::kFactoredPartial;
+  if (spec.routing.swiglu_limits) {
+    const auto bits = [](float value) {
+      uint32_t raw;
+      std::memcpy(&raw, &value, sizeof(raw));
+      return raw;
+    };
+    if (!std::isfinite(l.routed_swiglu_limit) || l.routed_swiglu_limit < 0 ||
+        !std::isfinite(l.shared_swiglu_limit) || l.shared_swiglu_limit < 0 ||
+        (i < m.routed_experts->leading_dense_layers &&
+         (l.routed_swiglu_limit || l.shared_swiglu_limit)))
+      return Fail(error, "unsupported decoder SwiGLU limits");
+    layers.swiglu_limits.push_back(
+        {bits(l.routed_swiglu_limit), bits(l.shared_swiglu_limit)});
+  }
   if (layout.norm.centered_shared_input && l.query_heads * H != E)
     return Fail(error,
                 "centered parallel decoder requires model-width queries");
@@ -992,7 +1017,16 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
        (!local_window ||
         l.attention_window != (i % spec.window.period ? 0 : local_window))))
     return Fail(error, "unsupported decoder layer identity or geometry");
-  if (partial) {
+  if (factored_partial) {
+    const bool local = l.attention_window != 0;
+    if (H != 128 || m.rope.width != 64 || !l.rope_enabled ||
+        !l.attention_ordinal || *l.attention_ordinal != i ||
+        l.query_heads != (local ? 12 : 8) * KH ||
+        l.query_heads > spec.geometry.query_heads_limit ||
+        l.rope_width != (local ? H : m.rope.width) ||
+        (local && l.attention_window != 512))
+      return Fail(error, "unsupported factored partial attention schedule");
+  } else if (partial) {
     const bool local = i % spec.window.period != 0;
     if (!l.query_heads || l.query_heads > spec.geometry.query_heads_limit ||
         l.query_heads % KH || l.query_heads * H > 32768 ||
@@ -1089,7 +1123,7 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
     layers.windows.push_back({l.attention_window});
   if (independent)
     layers.windows.push_back({l.attention_window, enabled ? H / 2 : 0});
-  if (spec.rope_schedule.disabled_every || variable_rope ||
+  if (spec.rope_schedule.disabled_every || variable_rope || factored_partial ||
       spec.checkpoint_scales || layout.norm.centered_shared_input)
     layers.rotary.push_back(
         {l.attention_window, enabled ? rw : 0,

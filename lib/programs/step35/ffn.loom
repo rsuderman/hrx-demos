@@ -1,0 +1,18 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+func.decl pure @loomify.config.layer_swiglu_limits(%layer: index) -> (index, index)
+
+template.decl @llm.ffn.corrected_shared_limited(%layer: index, %phase: index, %rows: index, %scale: f32, %hidden: index, %gamma: view<[%hidden]xf32>, %parameters: buffer, %residual: buffer, %count: buffer, %routed_limit: f32, %shared_limit: f32)
+
+command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512)] {
+  %hidden = config.get @loomify.model.hidden_size : index
+  %scale = scalar.constant 3.0 : f32
+  %norm = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+  %routed_bits, %shared_bits = func.call pure @loomify.config.layer_swiglu_limits(%layer) : (index) -> (index, index)
+  %routed_i32 = index.cast %routed_bits : index to i32
+  %shared_i32 = index.cast %shared_bits : index to i32
+  %routed_limit = scalar.bitcast %routed_i32 : i32 to f32
+  %shared_limit = scalar.bitcast %shared_i32 : i32 to f32
+  template.apply<@llm.ffn.corrected_shared_limited>(%layer, %phase, %rows, %scale, %hidden, %norm, %parameters, %residual, %count, %routed_limit, %shared_limit) : (index, index, index, f32, index, view<[%hidden]xf32>, buffer, buffer, buffer, f32, f32)
+  command.return
+}

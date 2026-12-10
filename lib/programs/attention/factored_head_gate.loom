@@ -1,0 +1,66 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+func.decl pure @llm.projection.regular_eligible(%C: index, %K: index, %N: index, %tag: index) -> (i1)
+
+template.decl @llm.projection.matrix(%C: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+template.decl @llm.projection.matrix_qkv(%C: index, %K: index, %Q: index, %KV: index, %qt: index, %kt: index, %vt: index, %QB: index, %KB: index, %VB: index, %count: buffer, %input: buffer, %qw: view<[%QB]xi8>, %kw: view<[%KB]xi8>, %vw: view<[%VB]xi8>, %q: buffer, %k: buffer, %v: buffer)
+
+template.decl @llm.projection.matrix_attention_inputs(%parameters: buffer, %layer: index, %C: index, %Q: index, %KV: index, %word: offset, %QB: index, %KB: index, %VB: index, %OB: index) -> (index, offset, view<[%QB]xi8>, view<[%KB]xi8>, view<[%VB]xi8>, view<[%OB]xi8>, buffer, buffer, buffer)
+
+template.decl @llm.projection.canonical_rows(%rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+func.decl pure @loomify.config.layer_attention(%layer: index) -> (index, index, index, index, index, index, index, index)
+
+func.decl pure @loomify.config.layer_attention_gate(%layer: index) -> (index, index)
+
+kernel.decl @llm.attention.prepare_qk_factored_h128(%rows: index, %heads: index) launch(%capacity: index, %epsilon: f32, %rope_step: f32, %use_factors: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %factors: buffer, %output: buffer)
+
+kernel.decl @llm.attention.prepare_qk_factored_prefix_h128(%rows: index, %heads: index) launch(%capacity: index, %epsilon: f32, %rope_step: f32, %use_factors: i1, %rotary: index, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %factors: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.publish_kv_h128(%rows: index, %heads: index) launch(%layer: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
+
+template.decl @llm.attention.h128.workspace(%layer: index, %rows: index, %qwidth: index, %kv: index, %head: index, %qb: index, %kb: index, %vb: index, %ob: index, %gb: index, %parameters: buffer) -> (view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, view<[%head]xf32>, view<[%head]xf32>, view<64xf32>, view<[%gb]xi8>, buffer, buffer, buffer, buffer, buffer, buffer)
+
+template.decl @llm.attention.h128.project_inputs(%rows: index, %hidden: index, %qwidth: index, %kv: index, %qh: index, %qt: index, %kt: index, %vt: index, %gt: index, %qb: index, %kb: index, %vb: index, %gb: index, %qw: view<[%qb]xi8>, %kw: view<[%kb]xi8>, %vw: view<[%vb]xi8>, %gate_weight: view<[%gb]xi8>, %count: buffer, %normalized: buffer, %q: buffer, %k: buffer, %v: buffer) -> (buffer)
+
+template.decl @llm.attention.factored_head_gate_h128(%layer: index, %ordinal: index, %layers: index, %window: index, %rotary: index, %qh: index, %qwidth: index, %rows: index, %control_origin: offset, %rope_step: f32, %parameters: buffer, %normalized: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %output: buffer)
+
+template.def<@llm.attention.factored_head_gate_h128> @llm_attention_factored_head_gate_h128(%layer: index, %ordinal: index, %layers: index, %window: index, %rotary: index, %qh: index, %qwidth: index, %rows: index, %control_origin: offset, %rope_step: f32, %parameters: buffer, %normalized: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %output: buffer) where [range(%rows, 1, 512)] {
+  %hidden = config.get @loomify.model.hidden_size : index
+  %kv = config.get @loomify.model.kv_size : index
+  %kh = config.get @loomify.model.kv_heads : index
+  %capacity = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %cache_base = config.get @loomify.attention.cache_base : offset
+  %map_origin = config.get @loomify.attention.map_origin : offset
+  %rms_epsilon = config.get @loomify.model.rms_epsilon : f32
+  %attention_scale = config.get @loomify.model.attention_scale : f32
+  %zero = index.constant 0 : index
+  %head = index.constant 128 : index
+  %global = index.cmp eq, %window, %zero : index
+  %qt, %kt, %vt, %ot, %qb, %kb, %vb, %ob = func.call pure @loomify.config.layer_attention(%layer) : (index) -> (index, index, index, index, index, index, index, index)
+  %gt, %gb = func.call pure @loomify.config.layer_attention_gate(%layer) : (index) -> (index, index)
+  %qw, %kw, %vw, %ow, %qnorm, %knorm, %factors, %gate_weight, %q, %k, %v, %query, %key, %attended = template.apply<@llm.attention.h128.workspace>(%layer, %rows, %qwidth, %kv, %head, %qb, %kb, %vb, %ob, %gb, %parameters) : (index, index, index, index, index, index, index, index, index, index, buffer) -> (view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, view<[%head]xf32>, view<[%head]xf32>, view<64xf32>, view<[%gb]xi8>, buffer, buffer, buffer, buffer, buffer, buffer)
+  %gate = template.apply<@llm.attention.h128.project_inputs>(%rows, %hidden, %qwidth, %kv, %qh, %qt, %kt, %vt, %gt, %qb, %kb, %vb, %gb, %qw, %kw, %vw, %gate_weight, %count, %normalized, %q, %k, %v) : (index, index, index, index, index, index, index, index, index, index, index, index, index, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%gb]xi8>, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+  %full = index.cmp eq, %rotary, %head : index
+  scf.if %full {
+    kernel.launch @llm.attention.prepare_qk_factored_h128[%rows, %qh](%capacity, %rms_epsilon, %rope_step, %global, %control_origin, %epoch, %q, %qnorm, %factors, %query) : [index, index](index, f32, f32, i1, offset, buffer, buffer, view<[%head]xf32>, view<64xf32>, buffer)
+    kernel.launch @llm.attention.prepare_qk_factored_h128[%rows, %kh](%capacity, %rms_epsilon, %rope_step, %global, %control_origin, %epoch, %k, %knorm, %factors, %key) : [index, index](index, f32, f32, i1, offset, buffer, buffer, view<[%head]xf32>, view<64xf32>, buffer)
+  } else {
+    kernel.launch @llm.attention.prepare_qk_factored_prefix_h128[%rows, %qh](%capacity, %rms_epsilon, %rope_step, %global, %rotary, %control_origin, %epoch, %q, %qnorm, %factors, %query) : [index, index](index, f32, f32, i1, index, offset, buffer, buffer, view<[%head]xf32>, view<64xf32>, buffer)
+    kernel.launch @llm.attention.prepare_qk_factored_prefix_h128[%rows, %kh](%capacity, %rms_epsilon, %rope_step, %global, %rotary, %control_origin, %epoch, %k, %knorm, %factors, %key) : [index, index](index, f32, f32, i1, index, offset, buffer, buffer, view<[%head]xf32>, view<64xf32>, buffer)
+  }
+  kernel.launch @llm.decoder.publish_kv_h128[%rows, %kh](%ordinal, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  %kind = index.constant 0 : index
+  template.apply<@llm.attention.decode_gated_rows>(%kind, %head, %rows, %qh, %kh, %ordinal, %layers, %capacity, %window, %pool, %attention_scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %gate, %cache, %attended) : (index, index, index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  %out_regular = func.call pure @llm.projection.regular_eligible(%rows, %qwidth, %hidden, %ot) : (index, index, index, index) -> (i1)
+  scf.if %out_regular {
+    template.apply<@llm.projection.matrix>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %output) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
+  } else {
+    template.apply<@llm.projection.canonical_rows>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %output) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
+  }
+  template.return
+}
+
+template.decl @llm.attention.decode_gated_rows(%kind: index, %H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %query: buffer, %gate: buffer, %cache: buffer, %out: buffer)

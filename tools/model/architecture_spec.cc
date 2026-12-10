@@ -3,6 +3,7 @@
 #include "tools/model/architecture_spec.h"
 #include "tools/model/model_descriptor_internal.h"
 #include "tools/model/architectures/qwen35moe_capabilities.h"
+#include <limits>
 namespace hrx::model {
 namespace {
 constexpr AttentionSpec kBiasedAttention{AttentionGeometry::kOrdinary, true};
@@ -93,6 +94,28 @@ constexpr ArchitectureSpec Glm4MoeDecoder() {
   s.expert_correction_role = "expert_correction_bias";
   return s;
 }
+constexpr ArchitectureSpec Step35Decoder() {
+  ArchitectureSpec s{"step35",
+                     "step35",
+                     kHeadNormalizedAttention,
+                     DecoderRotary::kPlain,
+                     TextVision::kNone,
+                     5000000};
+  s.ffn = FeedForward::kRouted;
+  s.rope_schedule.layers = LayerRope::kFactoredPartial;
+  s.window.pattern = WindowPattern::kLayerMap;
+  s.layout.gate = AttentionGate::kPerHead;
+  s.geometry = {4096, 256, 128, 0, 262144, 128, 4096};
+  s.routing = {RoutingScore::kSigmoid, RoutingDispatch::kCorrectedTop8, 3.0};
+  s.routing.swiglu_limits = true;
+  s.shared_experts = true;
+  s.required_window = true;
+  s.untied_output_required = true;
+  s.expert_correction_role = "expert_correction_bias";
+  s.mixer.required_frequencies = true;
+  s.auxiliary_tail = true;
+  return s;
+}
 constexpr ArchitectureSpec Llama4ScoutDecoder() {
   ArchitectureSpec s{"llama4",          "llama4", {}, DecoderRotary::kAdjacent,
                      TextVision::kNone, 500000};
@@ -179,6 +202,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
       LoopDecoder(),
       Glm4Decoder(),
       Glm4MoeDecoder(),
+      Step35Decoder(),
       Llama4ScoutDecoder(),
       {"smollm3",
        "smollm3",
@@ -795,6 +819,29 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
         l.Fail("unsupported shared expert tensor: " + t.name);
   m.routed_experts = e;
 }
+std::vector<float> SwiGluLimits(const Loader &l, const char *key,
+                                size_t layers) {
+  const auto *field = l.Field(key);
+  if (!field)
+    return std::vector<float>(layers, 0);
+  const auto limit = [&](const MetadataScalar &value) {
+    const auto *number = std::get_if<double>(&value);
+    if (!number || !std::isfinite(*number) || *number < 0 ||
+        *number > std::numeric_limits<float>::max())
+      l.Fail(std::string("invalid SwiGLU clamp: ") + key);
+    return float(*number == 0 ? 0 : *number);
+  };
+  if (field->source_type != 9)
+    return std::vector<float>(layers, limit(field->scalar));
+  if (field->elements_omitted || field->element_count != layers ||
+      field->elements.size() != layers)
+    l.Fail(std::string("invalid SwiGLU clamp schedule: ") + key);
+  std::vector<float> limits;
+  limits.reserve(layers);
+  for (const auto &value : field->elements)
+    limits.push_back(limit(value));
+  return limits;
+}
 void BindDecoderExperts(const Loader &l, const ModelDescriptor &m,
                         const ArchitectureSpec &spec, LayerDescriptor &d) {
   const auto &e = *m.routed_experts;
@@ -843,6 +890,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
     return;
   }
   const auto taps = spec.mixer.shortconv_taps;
+  const bool factored_partial =
+      spec.rope_schedule.layers == LayerRope::kFactoredPartial;
   const bool mixed = spec.attention.geometry == AttentionGeometry::kMixedWidth;
   const bool gated = spec.mixer.gated_delta;
   if (spec.window.pattern == WindowPattern::kNone && !mixed)
@@ -869,6 +918,13 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
        spec.rope_schedule.layers == LayerRope::kLocalBase) &&
       l.Real("final_logit_softcapping", 0, false) != 0)
     l.Fail("unsupported decoder final logit softcap");
+  const auto stored_rotary_width = m.rope.width;
+  if (factored_partial) {
+    if (m.key_head_width != 128 || stored_rotary_width != 128 ||
+        l.Int("moe_every_n_layers", 1, false) != 1)
+      l.Fail("unsupported factored partial rotary or MoE schedule");
+    m.rope.width = stored_rotary_width / 2;
+  }
   if (spec.rotary == DecoderRotary::kLongRope) {
     m.rope.base = l.Real("rope.freq_base");
     m.rope.original_context = l.Int("rope.scaling.original_context_length");
@@ -882,7 +938,7 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
     if (m.rope.width != m.key_head_width &&
         spec.rope_schedule.layers != LayerRope::kLocalWidth &&
         spec.rope_schedule.layers != LayerRope::kFixedPartial &&
-        spec.rope_schedule.layers != LayerRope::kPartial && !low_rank && !gated)
+        !spec.rope_schedule.VariableQueryHeads() && !low_rank && !gated)
       l.Fail("invalid RoPE width");
     ReadRope(l, m, l.Real("rope.freq_base", spec.default_rope_base));
     if (spec.rotary == DecoderRotary::kPlain && m.rope.scaling_kind == "yarn")
@@ -972,7 +1028,7 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   const bool boolean_window =
       (spec.window.pattern == WindowPattern::kLayerMap &&
        spec.rope_schedule.layers == LayerRope::kLocalBase);
-  const bool window_map = boolean_map || boolean_window;
+  const bool window_map = boolean_map || boolean_window || factored_partial;
   const bool periodic = spec.window.pattern == WindowPattern::kRopeEnabled;
   const bool independent = spec.rope_schedule.layers == LayerRope::kIndependent;
   const bool periodic_rope =
@@ -995,9 +1051,11 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   if ((window_map || periodic || independent) &&
       ((!pattern && !scout && !spec.window.use_default) ||
        ((window_map || independent) && !array) ||
-       (array && (pattern->element_type != 7 || pattern->elements_omitted ||
-                  pattern->element_count != m.layers.size() ||
-                  pattern->elements.size() != m.layers.size())) ||
+       (array &&
+        (pattern->element_type != 7 || pattern->elements_omitted ||
+         pattern->element_count !=
+             (factored_partial ? m.stored_layer_count : m.layers.size()) ||
+         pattern->elements.size() != pattern->element_count)) ||
        (pattern && !array &&
         l.Int("attention.sliding_window_pattern") !=
             spec.rope_schedule.disabled_every)))
@@ -1010,12 +1068,14 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
        rope_pattern->element_count != m.layers.size() ||
        rope_pattern->elements.size() != m.layers.size()))
     l.Fail("invalid decoder independent rotary schedule");
-  const auto localbase = (window_map || partial) ? l.Real("rope.freq_base_swa")
-                         : periodic_rope ? l.Real("rope.freq_base_swa", 10000)
-                                         : m.rope.base;
-  const auto localwidth = (boolean_map || partial)
-                              ? l.Int("rope.dimension_count_swa")
-                              : m.rope.width;
+  const auto localbase =
+      (periodic_rope || factored_partial) ? l.Real("rope.freq_base_swa", 10000)
+      : (window_map || partial)           ? l.Real("rope.freq_base_swa")
+                                          : m.rope.base;
+  const auto localwidth =
+      factored_partial ? l.Int("rope.dimension_count_swa", stored_rotary_width)
+      : (boolean_map || partial) ? l.Int("rope.dimension_count_swa")
+                                 : m.rope.width;
   if (localwidth > m.key_head_width || localwidth % 2)
     l.Fail("invalid local RoPE width");
   BindGlobals(l, m);
@@ -1040,6 +1100,11 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
     l.Bind(m, m.globals, "rope_frequencies", {m.rope.width / 2}, std::nullopt,
            true);
   BindDecoderAttentionLayers(l, m, spec.attention, &spec);
+  std::vector<float> routed_limits, shared_limits;
+  if (spec.routing.swiglu_limits) {
+    routed_limits = SwiGluLimits(l, "swiglu_clamp_exp", m.stored_layer_count);
+    shared_limits = SwiGluLimits(l, "swiglu_clamp_shexp", m.stored_layer_count);
+  }
   for (auto &d : m.layers) {
     if (mixed) {
       BindFeedForward(l, m, d);
@@ -1075,10 +1140,15 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
     d.rope_base = local ? localbase : m.rope.base;
     d.rope_enabled = scheduled;
     if (spec.rope_schedule.disabled_every || partial || alternating ||
-        boolean_map || independent || low_rank)
+        boolean_map || factored_partial || independent || low_rank)
       d.rope_width = scheduled ? (local ? localwidth : m.rope.width) : 0;
     if (spec.ffn == FeedForward::kRouted) {
       BindDecoderExperts(l, m, spec, d);
+      if (spec.routing.swiglu_limits &&
+          d.index >= m.routed_experts->leading_dense_layers) {
+        d.routed_swiglu_limit = routed_limits[d.index];
+        d.shared_swiglu_limit = shared_limits[d.index];
+      }
     } else if (spec.layout.fused_ffn) {
       l.Bind(m, d.tensors, "gate_up",
              {m.embedding_width, Product(2, d.feed_forward_width)}, d.index);

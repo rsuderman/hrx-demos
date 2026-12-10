@@ -4,7 +4,6 @@ package(default_visibility = ["//visibility:public"])
 
 _SOURCES = [
     "attention.loom",
-    "attention_stage.loom",
     "shortconv.loom",
     "ffn.loom",
     "layer.loom",
@@ -16,6 +15,8 @@ filegroup(
     name = "implementation_sources",
     srcs = _SOURCES + [
         "//lib/programs/attention:decode_gated_scalar.loom",
+        "//lib/programs/attention:factored_head_gate.loom",
+        "//lib/programs/attention:h128_workspace.loom",
         "//lib/kernels/attention:factored_rows_sources",
         "//lib/kernels/convolution:shortconv.loom",
         "//lib/kernels/decoder:implementation_sources",

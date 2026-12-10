@@ -476,7 +476,9 @@ TEST(TokenMaterialization, XmlAttributeFramingSurvivesSkipSpecialDecode) {
   }
 }
 TEST(TokenMaterialization, IdentityNormalizationPreservesAddedTokenMatching) {
-  for (const std::string root : {"", "\"normalizer\":null,"}) {
+  for (const std::string root :
+       {"", "\"normalizer\":null,",
+        R"("normalizer":{"type":"Sequence","normalizers":[ ]},)"}) {
     SCOPED_TRACE(root);
     Fixture f({"a", "<|message|>", "<|user|>", "unused-control"}, "flint",
               {1, 3, 3, 3});
@@ -515,7 +517,7 @@ TEST(TokenMaterialization, IdentityNormalizationPreservesAddedTokenMatching) {
           iree_allocator_system(), &count);
       ASSERT_TRUE(iree_status_is_ok(status));
       std::vector<int32_t> ids(encoded, encoded + count);
-      ASSERT_FALSE(ids.empty());
+      EXPECT_EQ(ids, (std::vector<int32_t>{0, 1, 0, 1}));
       if (baseline.empty())
         baseline = ids;
       else
@@ -528,7 +530,8 @@ TEST(TokenMaterialization, IdentityNormalizationPreservesAddedTokenMatching) {
 }
 TEST(TokenMaterialization, NormalizedAddedTokensStillRejectRealNormalizers) {
   for (const std::string normalizer :
-       {R"({"type":"Lowercase"})", R"({"type":"Sequence","normalizers":[]})"}) {
+       {R"({"type":"Lowercase"})",
+        R"({"type":"Sequence","normalizers":[{"type":"Lowercase"}]})"}) {
     SCOPED_TRACE(normalizer);
     Fixture f({"a", "<|message|>", "<|user|>", "unused-control"}, "flint",
               {1, 3, 3, 3});

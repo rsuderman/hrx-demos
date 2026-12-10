@@ -34,11 +34,17 @@ enum class LayerRope {
   kLocalWidth,
   kIndependent,
   kPartial,
-  kFixedPartial
+  kFixedPartial,
+  kFactoredPartial
 };
 struct RopeSchedule {
   LayerRope layers = LayerRope::kGlobal;
   uint32_t disabled_every = 0;
+
+  constexpr bool VariableQueryHeads() const {
+    return layers == LayerRope::kPartial ||
+           layers == LayerRope::kFactoredPartial;
+  }
 
   constexpr bool Enabled(uint64_t layer) const {
     return disabled_every == 0 || (layer + 1) % disabled_every != 0;
@@ -101,6 +107,7 @@ struct RoutingSpec {
   bool shared_width_from_count = false;
   bool use_full_softmax_probabilities = false;
   bool width_from_feed_forward = false;
+  bool swiglu_limits = false;
   const AllowedFormats &ExpertFormats() const;
 };
 

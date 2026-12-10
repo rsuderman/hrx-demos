@@ -85,7 +85,10 @@ bool SelectSourceProfile(PublicationLayout layout,
       return true;
     }
     if (identity.piece == "<|im_end|>") {
-      *profile = {{"<|endoftext|>", "<|im_end|>"}, 1, 1};
+      const auto *text_stop = text.pre_tokenizer == "deepseek-v3"
+                                  ? u8"<｜end▁of▁sentence｜>"
+                                  : "<|endoftext|>";
+      *profile = {{text_stop, identity.piece}, 1, 1};
       return true;
     }
     break;

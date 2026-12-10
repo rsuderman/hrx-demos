@@ -4,6 +4,8 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "prefill_gated.loom",
+    "factored_head_gate.loom",
+    "h128_workspace.loom",
     "prefill_sink.loom",
     "decode_gated_scalar.loom",
     "decode_window_scalar.loom",

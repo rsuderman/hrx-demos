@@ -289,6 +289,16 @@ ASSEMBLIES = [
         implementation_srcs = _ORDINARY_DECODER_BASE_DEPS + _ORDINARY_COMMON_TAIL,
     ),
     ordinary_assembly(
+        family = "step35",
+        resource_stem = "Step35",
+        unsupported = "Step 3.5 requires the H128 factored and head-gated base trunk",
+        architecture_srcs = [
+            "//lib/programs/decoder:model.loom",
+            "//lib/programs/step35:implementation_sources",
+        ],
+        implementation_srcs = _ORDINARY_DECODER_BASE_DEPS + _ORDINARY_COMMON_TAIL,
+    ),
+    ordinary_assembly(
         family = "glm4",
         resource_stem = "Glm4",
         unsupported = "GLM4 requires the ordinary biased H128 text trunk",
