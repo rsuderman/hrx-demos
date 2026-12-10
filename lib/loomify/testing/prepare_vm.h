@@ -12,6 +12,7 @@ struct PreparationRequest {
   int64_t prefill = 128, context = 512, pool = 512, rows = 1, pins = 0;
   int32_t draft_depth = 0;
   int64_t span_capacity = 1;
+  int64_t memory_limit_bytes = int64_t{88} << 30;
   std::string weights = "fixture.gguf";
   int32_t options_type = 2;
   int64_t options_fields = 0;
@@ -34,6 +35,7 @@ struct PreparationConfig {
 struct PreparationObservation {
   std::vector<PreparationConfig> configurations;
   std::vector<int32_t> requirements;
+  std::vector<uint64_t> storage_bytes;
   std::vector<PreparationStage> stages;
   std::vector<PreparationParameter> parameters;
   std::vector<std::vector<std::pair<std::string, std::string>>> source_files;

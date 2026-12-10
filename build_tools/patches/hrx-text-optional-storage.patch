@@ -1,0 +1,26 @@
+diff --git a/loom/src/loom/serve/service/text/control.c b/loom/src/loom/serve/service/text/control.c
+index ffcc251..194ff56 100644
+--- a/loom/src/loom/serve/service/text/control.c
++++ b/loom/src/loom/serve/service/text/control.c
+@@ -143,7 +143,7 @@ iree_status_t loom_serve_text_control_initialize(
+     status = loom_serve_text_tool_xml_module_create(
+         source->environment, host_allocator, &libraries[library_count++]);
+   }
+-  if (iree_status_is_ok(status) && state->declared_storage.count) {
++  if (iree_status_is_ok(status)) {
+     status = loom_runtime_storage_module_create(
+         &source->types, &source->vm_types,
+         (loom_runtime_storage_module_options_t){
+@@ -152,8 +152,10 @@ iree_status_t loom_serve_text_control_initialize(
+             .buffers = {state->declared_storage.count,
+                         state->declared_storage.buffers}},
+         host_allocator, &libraries[library_count++]);
+-    control->storage_module = libraries[library_count - 1];
+-    iree_vm_module_retain(control->storage_module);
++    if (state->declared_storage.count) {
++      control->storage_module = libraries[library_count - 1];
++      iree_vm_module_retain(control->storage_module);
++    }
+   }
+   if (iree_status_is_ok(status)) {
+     status = loom_runtime_program_link_service(

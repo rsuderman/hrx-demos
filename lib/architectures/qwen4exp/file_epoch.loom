@@ -1,0 +1,138 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+config.decl @loomify.model.token_capacity : index
+
+config.decl @qwen4exp.model.ple_table_rows : index
+
+config.decl @qwen4exp.model.ple_token_origin : i64
+
+func.decl pure @qwen4exp.file_ple_geometry() -> (index, index, index, offset, offset, offset, offset, offset)
+
+func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
+
+func.decl @file_backed_rows.plan_rows(%capacity: index, %row_bytes: index, %cache_slots: index, %active: index, %row_count: i64, %ids: buffer, %tags: buffer, %descriptors: buffer, %table_storage: buffer, %miss_storage: buffer, %row_map: buffer, %ids_origin: offset, %tags_origin: offset, %table_origin: offset, %miss_origin: offset, %map_origin: offset)
+
+kernel.decl @file_backed_rows.publish(%groups: index) launch(%capacity: index, %row_bytes: index, %cache_slots: index, %tags_origin: offset, %miss_origin: offset, %tags: buffer, %descriptors: buffer, %misses: buffer, %payload: buffer)
+
+kernel.decl @qwen4exp_ple_hash(%spans: index) launch(%origin: offset, %epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer)
+
+kernel.decl @qwen4exp_encode_numerical_packet() launch(%paged: i1, %host_epoch: buffer, %host_rows: buffer, %epoch: buffer, %rows: buffer)
+
+command.decl @qwen4exp_model_part(%prefill: i1, %file: i1, %prefix: i1) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %payload: buffer, %output_ids: buffer)
+
+kernel.def @qwen4exp_plan_ple() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%epoch: buffer, %scratch: buffer, %descriptors: buffer) {
+  %zero = index.constant 0 : offset
+  %tokens = config.get @loomify.model.token_capacity : index
+  %heads = index.constant 16 : index
+  %count = func.call @qwen4exp_token_count(%epoch, %tokens) : (buffer, index) -> (index)
+  %active = index.mul %count, %heads : index
+  %rows = config.get @qwen4exp.model.ple_table_rows : index
+  %row_count = index.cast %rows : index to i64
+  %capacity, %row_bytes, %slots, %map, %hash, %miss, %tags, %scratch_bytes = func.call pure @qwen4exp.file_ple_geometry() : () -> (index, index, index, offset, offset, offset, offset, offset)
+  func.call @file_backed_rows.plan_rows(%capacity, %row_bytes, %slots, %active, %row_count, %scratch, %scratch, %descriptors, %scratch, %scratch, %scratch, %zero, %tags, %hash, %miss, %map) : (index, index, index, index, i64, buffer, buffer, buffer, buffer, buffer, buffer, offset, offset, offset, offset, offset)
+  kernel.return
+}
+
+kernel.def @qwen4exp_clear_ple_tags() {
+  %one = index.constant 1 : index
+  %groups = index.constant 4096 : index
+  %lanes = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%scratch: buffer) {
+  %capacity, %row_bytes, %slots, %map, %hash, %miss, %tags, %scratch_bytes = func.call pure @qwen4exp.file_ple_geometry() : () -> (index, index, index, offset, offset, offset, offset, offset)
+  %cache = buffer.view %scratch[%tags] : buffer -> view<[%slots]xi64>
+  %group = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %lanes = index.constant 256 : index
+  %base = index.mul %group, %lanes : index
+  %slot = index.add %base, %lane : index
+  %zero = scalar.constant 0 : i64
+  view.store %zero, %cache[%slot] : i64, view<[%slots]xi64>
+  kernel.return
+}
+
+command.def public @generated.qwen4exp_file_init() launch(%scratch: buffer) {
+  kernel.launch @qwen4exp_clear_ple_tags(%scratch) : (buffer)
+  command.return
+}
+
+command.def @qwen4exp_file_produce(%paged: i1) launch(%host_epoch: buffer, %host_rows: buffer, %state: buffer, %tokens: buffer, %scratch: buffer, %descriptors: buffer) {
+  %packet_bytes = index.constant 36 : offset
+  %row_bytes = index.constant 40 : offset
+  %epoch = buffer.alloca<global> align(256) %packet_bytes : buffer
+  %rows = buffer.alloca<global> align(256) %row_bytes : buffer
+  kernel.launch @qwen4exp_encode_numerical_packet(%paged, %host_epoch, %host_rows, %epoch, %rows) : (i1, buffer, buffer, buffer, buffer)
+  %one = index.constant 1 : index
+  %history = config.get @qwen4exp.model.ple_token_origin : i64
+  %token_origin = index.cast %history : i64 to offset
+  kernel.launch @qwen4exp_ple_hash[%one](%token_origin, %epoch, %rows, %tokens, %state, %scratch) : [index](offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_plan_ple(%epoch, %scratch, %descriptors) : (buffer, buffer, buffer)
+  command.return
+}
+
+command.def @qwen4exp_file_prefix(%paged: i1, %prefill: i1) launch(%weights: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %tokens: buffer) {
+  %packet_bytes = index.constant 36 : offset
+  %row_bytes = index.constant 40 : offset
+  %epoch = buffer.alloca<global> align(256) %packet_bytes : buffer
+  %rows = buffer.alloca<global> align(256) %row_bytes : buffer
+  kernel.launch @qwen4exp_encode_numerical_packet(%paged, %host_epoch, %host_rows, %epoch, %rows) : (i1, buffer, buffer, buffer, buffer)
+  %true = scalar.constant true : i1
+  command.launch @qwen4exp_model_part[%prefill, %true, %true](%weights, %residual, %epoch, %rows, %state, %tokens, %tokens, %tokens) : [i1, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def @qwen4exp_file_suffix(%paged: i1, %prefill: i1) launch(%weights: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %outputs: buffer, %scratch: buffer, %payload: buffer) {
+  %packet_bytes = index.constant 36 : offset
+  %row_bytes = index.constant 40 : offset
+  %epoch = buffer.alloca<global> align(256) %packet_bytes : buffer
+  %rows = buffer.alloca<global> align(256) %row_bytes : buffer
+  kernel.launch @qwen4exp_encode_numerical_packet(%paged, %host_epoch, %host_rows, %epoch, %rows) : (i1, buffer, buffer, buffer, buffer)
+  %file = scalar.constant true : i1
+  %prefix = scalar.constant false : i1
+  command.launch @qwen4exp_model_part[%prefill, %file, %prefix](%weights, %residual, %epoch, %rows, %state, %scratch, %payload, %outputs) : [i1, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @generated.qwen4exp_file_publish() launch(%scratch: buffer, %descriptors: buffer, %payload: buffer) {
+  %capacity, %row_bytes, %slots, %map, %hash, %miss, %tags, %scratch_bytes = func.call pure @qwen4exp.file_ple_geometry() : () -> (index, index, index, offset, offset, offset, offset, offset)
+  kernel.launch @file_backed_rows.publish[%capacity](%capacity, %row_bytes, %slots, %tags, %miss, %scratch, %descriptors, %scratch, %payload) : [index](index, index, index, offset, offset, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @generated.qwen4exp_file_produce_paged() launch(%host_epoch: buffer, %host_rows: buffer, %state: buffer, %tokens: buffer, %scratch: buffer, %descriptors: buffer) {
+  %paged = scalar.constant true : i1
+  command.launch @qwen4exp_file_produce[%paged](%host_epoch, %host_rows, %state, %tokens, %scratch, %descriptors) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @generated.qwen4exp_file_prefix_paged_prefill() launch(%weights: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %tokens: buffer) {
+  %paged = scalar.constant true : i1
+  %prefill = scalar.constant true : i1
+  command.launch @qwen4exp_file_prefix[%paged, %prefill](%weights, %residual, %host_epoch, %host_rows, %state, %tokens) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @generated.qwen4exp_file_prefix_paged_decode() launch(%weights: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %tokens: buffer) {
+  %paged = scalar.constant true : i1
+  %prefill = scalar.constant false : i1
+  command.launch @qwen4exp_file_prefix[%paged, %prefill](%weights, %residual, %host_epoch, %host_rows, %state, %tokens) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @generated.qwen4exp_file_suffix_paged_prefill() launch(%weights: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %outputs: buffer, %scratch: buffer, %payload: buffer) {
+  %paged = scalar.constant true : i1
+  %prefill = scalar.constant true : i1
+  command.launch @qwen4exp_file_suffix[%paged, %prefill](%weights, %residual, %host_epoch, %host_rows, %state, %outputs, %scratch, %payload) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @generated.qwen4exp_file_suffix_paged_decode() launch(%weights: buffer, %residual: buffer, %host_epoch: buffer, %host_rows: buffer, %state: buffer, %outputs: buffer, %scratch: buffer, %payload: buffer) {
+  %paged = scalar.constant true : i1
+  %prefill = scalar.constant false : i1
+  command.launch @qwen4exp_file_suffix[%paged, %prefill](%weights, %residual, %host_epoch, %host_rows, %state, %outputs, %scratch, %payload) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

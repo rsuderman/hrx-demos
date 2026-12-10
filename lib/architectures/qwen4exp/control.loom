@@ -5,3 +5,85 @@
 func.def @ordinary.shape_stage(%state: buffer, %workload: i32, %fallback: i32) -> (i32) {
   func.return %fallback : i32
 }
+
+type.decl import("hal", "buffer") @HalBuffer
+
+type.decl import("hal", "fence") @HalFence
+
+config.decl @qwen4exp.model.ple_table_rows : index
+
+func.decl pure @qwen4exp.file_ple_geometry() -> (index, index, index, offset, offset, offset, offset, offset)
+
+func.decl @file_backed_rows.enqueue(%source: i32, %key: buffer, %wait: ptr<@HalFence>, %descriptors: ptr<@HalBuffer>, %capacity: i64, %row_bytes: i64, %cache_slots: i64, %row_count: i64, %payload: ptr<@HalBuffer>) -> (ref<@HalFence>)
+
+func.decl @file_backed_rows.join(%ready: ref<@HalFence>)
+
+func.decl import("storage", "buffer") @qwen4exp.stored(%ordinal: i32) -> (ref<@HalBuffer>)
+
+func.decl import("runner", "fence") @qwen4exp.fence(%work: i64) -> (ref<@HalFence>)
+
+func.decl import("runner", "execute_1") @qwen4exp.execute_1(%stage: i32, %b0: ptr<@HalBuffer>) -> (i64)
+
+func.decl import("runner", "execute_3") @qwen4exp.execute_3(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>) -> (i64)
+
+func.decl import("runner", "execute_5") @qwen4exp.execute_5(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>, %b4: ptr<@HalBuffer>) -> (i64)
+
+func.decl import("runner", "execute_6") @qwen4exp.execute_6(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>, %b4: ptr<@HalBuffer>, %b5: ptr<@HalBuffer>) -> (i64)
+
+func.decl import("runner", "execute_7") @qwen4exp.execute_7(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>, %b4: ptr<@HalBuffer>, %b5: ptr<@HalBuffer>, %b6: ptr<@HalBuffer>) -> (i64)
+
+func.def @ordinary.submit_epoch(%control_state: buffer, %workload: i32, %stage: i32, %residual: ptr<@HalBuffer>, %metadata: ptr<@HalBuffer>, %origins: ptr<@HalBuffer>, %state: ptr<@HalBuffer>, %tokens: ptr<@HalBuffer>, %outputs: ptr<@HalBuffer>) -> (i64) {
+  %origin = index.constant 0 : offset
+  %zero = scalar.constant 0 : i32
+  %one = scalar.constant 1 : i32
+  %two = scalar.constant 2 : i32
+  %control = buffer.view %control_state[%origin] : buffer -> view<10xi32>
+  %prefill_suffix = view.load %control[3] : view<10xi32> -> i32
+  %resident = scalar.cmpi slt, %prefill_suffix, %zero : i32
+  %work = scf.if %resident -> (i64) {
+    %ordinary = func.call @qwen4exp.execute_6(%stage, %residual, %metadata, %origins, %state, %tokens, %outputs) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    scf.yield %ordinary : i64
+  } else {
+    %descriptor_owner = func.call @qwen4exp.stored(%zero) : (i32) -> (ref<@HalBuffer>)
+    %payload_owner = func.call @qwen4exp.stored(%one) : (i32) -> (ref<@HalBuffer>)
+    %scratch_owner = func.call @qwen4exp.stored(%two) : (i32) -> (ref<@HalBuffer>)
+    %descriptors = ref.borrow %descriptor_owner : ref<@HalBuffer> -> ptr<@HalBuffer>
+    %payload = ref.borrow %payload_owner : ref<@HalBuffer> -> ptr<@HalBuffer>
+    %scratch = ref.borrow %scratch_owner : ref<@HalBuffer> -> ptr<@HalBuffer>
+    %initialized = view.load %control[9] : view<10xi32> -> i32
+    %needs_init = scalar.cmpi eq, %initialized, %zero : i32
+    scf.if %needs_init {
+      %init_stage = view.load %control[6] : view<10xi32> -> i32
+      %clear = func.call @qwen4exp.execute_1(%init_stage, %scratch) : (i32, ptr<@HalBuffer>) -> (i64)
+      view.store %one, %control[9] : i32, view<10xi32>
+    }
+    %producer = view.load %control[5] : view<10xi32> -> i32
+    %prepared = func.call @qwen4exp.execute_6(%producer, %metadata, %origins, %state, %tokens, %scratch, %descriptors) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    %prepared_fence = func.call @qwen4exp.fence(%prepared) : (i64) -> (ref<@HalFence>)
+    %wait = ref.borrow %prepared_fence : ref<@HalFence> -> ptr<@HalFence>
+    %source = view.load %control[8] : view<10xi32> -> i32
+    %key = buffer.constant utf8("per_layer_token_embd.weight") : buffer
+    %capacity, %row_bytes, %slots, %map, %hash, %miss, %tags, %scratch_bytes = func.call pure @qwen4exp.file_ple_geometry() : () -> (index, index, index, offset, offset, offset, offset, offset)
+    %rows = config.get @qwen4exp.model.ple_table_rows : index
+    %capacity64 = index.cast %capacity : index to i64
+    %row_bytes64 = index.cast %row_bytes : index to i64
+    %slots64 = index.cast %slots : index to i64
+    %rows64 = index.cast %rows : index to i64
+    // Transfer waits on the producer fence, while layer zero is already queued.
+    %prefix = func.call @qwen4exp.execute_5(%stage, %residual, %metadata, %origins, %state, %tokens) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    %reader = func.call @file_backed_rows.enqueue(%source, %key, %wait, %descriptors, %capacity64, %row_bytes64, %slots64, %rows64, %payload) : (i32, buffer, ptr<@HalFence>, ptr<@HalBuffer>, i64, i64, i64, i64, ptr<@HalBuffer>) -> (ref<@HalFence>)
+    ref.release %prepared_fence : ref<@HalFence>
+    func.call @file_backed_rows.join(%reader) : (ref<@HalFence>)
+    %decode_suffix = view.load %control[4] : view<10xi32> -> i32
+    %singleton = scalar.cmpi eq, %workload, %one : i32
+    %suffix = scf.select %singleton, %decode_suffix, %prefill_suffix : i32
+    %consumed = func.call @qwen4exp.execute_7(%suffix, %residual, %metadata, %origins, %state, %outputs, %scratch, %payload) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    %publish = view.load %control[7] : view<10xi32> -> i32
+    %published = func.call @qwen4exp.execute_3(%publish, %scratch, %descriptors, %payload) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    ref.release %descriptor_owner : ref<@HalBuffer>
+    ref.release %payload_owner : ref<@HalBuffer>
+    ref.release %scratch_owner : ref<@HalBuffer>
+    scf.yield %published : i64
+  }
+  func.return %work : i64
+}

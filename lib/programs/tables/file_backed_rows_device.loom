@@ -8,7 +8,7 @@
 //
 // For capacity C in [1, 65536], packed row bytes B in [1, 32768], and
 // cache slots S in [1, 4194304], provision:
-//   ids: 8*C, tags: 8*S (initialize to zero), descriptors: 64 + 64*C,
+//   ids: 4*C, tags: 8*S (initialize to zero), descriptors: 64 + 64*C,
 //   table_storage: 64*C, miss_storage: 16*C, row_map: 8*C,
 //   payload: B*(S+C).
 // Geometry and tensor identity stay fixed for the cache lifetime. Admit
@@ -37,10 +37,7 @@ func.def inline @file_backed_rows.probe(%size: index, %table: view<[%size]x2xi64
   func.return %slot, %tag : index, i64
 }
 
-kernel.def @file_backed_rows.plan() {
-  %one = index.constant 1 : index
-  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
-} launch(%capacity: index, %row_bytes: index, %cache_slots: index, %active: index, %row_count: i64, %ids: buffer, %tags: buffer, %descriptors: buffer, %table_storage: buffer, %miss_storage: buffer, %row_map: buffer) {
+func.def public inline @file_backed_rows.plan_rows(%capacity: index, %row_bytes: index, %cache_slots: index, %active: index, %row_count: i64, %ids: buffer, %tags: buffer, %descriptors: buffer, %table_storage: buffer, %miss_storage: buffer, %row_map: buffer, %ids_origin: offset, %tags_origin: offset, %table_origin: offset, %miss_origin: offset, %map_origin: offset) {
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %four = index.constant 4 : index
@@ -52,11 +49,11 @@ kernel.def @file_backed_rows.plan() {
   %invalid_key = scalar.constant 4294967297 : i64
   %invalid_offset = scalar.constant 281474976710655 : i64
   %size = index.mul %capacity, %four : index
-  %input = buffer.view %ids[%origin] : buffer -> view<[%capacity]xi64>
-  %cache = buffer.view %tags[%origin] : buffer -> view<[%cache_slots]xi64>
-  %table = buffer.view %table_storage[%origin] : buffer -> view<[%size]x2xi64>
-  %misses = buffer.view %miss_storage[%origin] : buffer -> view<[%capacity]x2xi64>
-  %mapping = buffer.view %row_map[%origin] : buffer -> view<[%capacity]xi64>
+  %input = buffer.view %ids[%ids_origin] : buffer -> view<[%capacity]xi32>
+  %cache = buffer.view %tags[%tags_origin] : buffer -> view<[%cache_slots]xi64>
+  %table = buffer.view %table_storage[%table_origin] : buffer -> view<[%size]x2xi64>
+  %misses = buffer.view %miss_storage[%miss_origin] : buffer -> view<[%capacity]x2xi64>
+  %mapping = buffer.view %row_map[%map_origin] : buffer -> view<[%capacity]xi64>
   %records = buffer.view %descriptors[%record_origin] : buffer -> view<[%capacity]x8xi64>
   %count = buffer.view %descriptors[%origin] : buffer -> view<1xi64>
   %row_bytes64 = index.cast %row_bytes : index to i64
@@ -69,7 +66,8 @@ kernel.def @file_backed_rows.plan() {
   %active_valid = index.cmp ule, %active, %capacity : index
   %bounded_active = index.min %active, %capacity : index
   %used = scf.for %i = [%zero to %bounded_active step %one](%n = %zero : index) -> (index) {
-    %id = view.load %input[%i] : view<[%capacity]xi64> -> i64
+    %word = view.load %input[%i] : view<[%capacity]xi32> -> i32
+    %id = scalar.extui %word : i32 to i64
     %exists = scalar.cmpi ult, %id, %row_count : i64
     %fits = scalar.cmpi ult, %id, %limit : i64
     %valid_id = scalar.andi %exists, %fits : i1
@@ -92,7 +90,10 @@ kernel.def @file_backed_rows.plan() {
         %previous = view.load %table[%entry, 1] : view<[%size]x2xi64> -> i64
         scf.yield %n, %previous : index, i64
       } else {
-        %ordinal = index.cast %n : index to i64
+        // Each prior input contributes at most one miss.
+        %last = index.sub %capacity, %one : index
+        %miss = index.assume %n [range(%n, 0, %last)] : index
+        %ordinal = index.cast %miss : index to i64
         %slot = scalar.addi %slots64, %ordinal : i64
         view.store %key, %table[%entry, 0] : i64, view<[%size]x2xi64>
         view.store %slot, %table[%entry, 1] : i64, view<[%size]x2xi64>
@@ -100,17 +101,17 @@ kernel.def @file_backed_rows.plan() {
         // Read failure follows the normal fence path for any invalid row.
         %file_offset = scf.select %valid, %file_byte, %invalid_offset : i64
         %buffer_offset = scalar.muli %slot, %row_bytes64 : i64
-        view.store %file_offset, %records[%n, 0] : i64, view<[%capacity]x8xi64>
-        view.store %buffer_offset, %records[%n, 1] : i64, view<[%capacity]x8xi64>
-        view.store %row_bytes64, %records[%n, 2] : i64, view<[%capacity]x8xi64>
+        view.store %file_offset, %records[%miss, 0] : i64, view<[%capacity]x8xi64>
+        view.store %buffer_offset, %records[%miss, 1] : i64, view<[%capacity]x8xi64>
+        view.store %row_bytes64, %records[%miss, 2] : i64, view<[%capacity]x8xi64>
         %slot_plus_one = scalar.addi %cached, %one64 : i64
         %claim_key = scalar.subi %zero64, %slot_plus_one : i64
         %claim, %prior = func.call @file_backed_rows.probe(%size, %table, %claim_key) : (index, view<[%size]x2xi64>, i64) -> (index, i64)
         %unclaimed = scalar.cmpi eq, %prior, %zero64 : i64
         view.store %claim_key, %table[%claim, 0] : i64, view<[%size]x2xi64>
         %destination = scf.select %unclaimed, %cached, %slots64 : i64
-        view.store %tag, %misses[%n, 0] : i64, view<[%capacity]x2xi64>
-        view.store %destination, %misses[%n, 1] : i64, view<[%capacity]x2xi64>
+        view.store %tag, %misses[%miss, 0] : i64, view<[%capacity]x2xi64>
+        view.store %destination, %misses[%miss, 1] : i64, view<[%capacity]x2xi64>
         %increment = index.add %n, %one : index
         scf.yield %increment, %slot : index, i64
       }
@@ -121,6 +122,15 @@ kernel.def @file_backed_rows.plan() {
   }
   %used64 = index.cast %used : index to i64
   view.store %used64, %count[0] : i64, view<1xi64>
+  func.return
+}
+
+kernel.def @file_backed_rows.plan() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%capacity: index, %row_bytes: index, %cache_slots: index, %active: index, %row_count: i64, %ids: buffer, %tags: buffer, %descriptors: buffer, %table_storage: buffer, %miss_storage: buffer, %row_map: buffer) {
+  %origin = index.constant 0 : offset
+  func.call @file_backed_rows.plan_rows(%capacity, %row_bytes, %cache_slots, %active, %row_count, %ids, %tags, %descriptors, %table_storage, %miss_storage, %row_map, %origin, %origin, %origin, %origin, %origin) : (index, index, index, index, i64, buffer, buffer, buffer, buffer, buffer, buffer, offset, offset, offset, offset, offset)
   kernel.return
 }
 
@@ -132,7 +142,7 @@ kernel.def @file_backed_rows.publish(%capacity: index) {
   %one = index.constant 1 : index
   %lanes = index.constant 64 : index
   kernel.launch.config workgroups(%capacity, %one, %one) workgroup_size(%lanes, %one, %one) : index
-} launch(%capacity: index, %row_bytes: index, %cache_slots: index, %tags: buffer, %descriptors: buffer, %miss_storage: buffer, %payload: buffer) {
+} launch(%capacity: index, %row_bytes: index, %cache_slots: index, %tags_origin: offset, %miss_origin: offset, %tags: buffer, %descriptors: buffer, %miss_storage: buffer, %payload: buffer) {
   %origin = index.constant 0 : offset
   %one = index.constant 1 : index
   %lanes = index.constant 64 : index
@@ -146,11 +156,11 @@ kernel.def @file_backed_rows.publish(%capacity: index) {
   %used = view.load %count[0] : view<1xi64> -> i64
   %live = scalar.cmpi ult, %miss64, %used : i64
   scf.if %live {
-    %misses = buffer.view %miss_storage[%origin] : buffer -> view<[%capacity]x2xi64>
+    %misses = buffer.view %miss_storage[%miss_origin] : buffer -> view<[%capacity]x2xi64>
     %destination = view.load %misses[%miss, 1] : view<[%capacity]x2xi64> -> i64
     %winner = scalar.cmpi ult, %destination, %slots64 : i64
     scf.if %winner {
-      %cache = buffer.view %tags[%origin] : buffer -> view<[%cache_slots]xi64>
+      %cache = buffer.view %tags[%tags_origin] : buffer -> view<[%cache_slots]xi64>
       %total = index.add %cache_slots, %capacity : index
       %bytes = buffer.view %payload[%origin] : buffer -> view<[%total]x[%row_bytes]xi8>
       %cache_slot = index.cast %destination : i64 to index

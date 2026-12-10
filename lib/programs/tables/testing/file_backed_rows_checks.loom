@@ -1,9 +1,9 @@
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
 
-kernel.decl @file_backed_rows.plan() launch(%capacity: index, %row_bytes: index, %cache_slots: index, %active: index, %row_count: i64, %ids: buffer, %tags: buffer, %descriptors: buffer, %table: buffer, %misses: buffer, %map: buffer)
+func.decl @file_backed_rows.plan_rows(%capacity: index, %row_bytes: index, %cache_slots: index, %active: index, %row_count: i64, %ids: buffer, %tags: buffer, %descriptors: buffer, %table_storage: buffer, %miss_storage: buffer, %row_map: buffer, %ids_origin: offset, %tags_origin: offset, %table_origin: offset, %miss_origin: offset, %map_origin: offset)
 
-kernel.decl @file_backed_rows.publish(%groups: index) launch(%capacity: index, %row_bytes: index, %cache_slots: index, %tags: buffer, %descriptors: buffer, %misses: buffer, %payload: buffer)
+kernel.decl @file_backed_rows.publish(%groups: index) launch(%capacity: index, %row_bytes: index, %cache_slots: index, %tags_origin: offset, %miss_origin: offset, %tags: buffer, %descriptors: buffer, %misses: buffer, %payload: buffer)
 
 func.def pure inline @packed_row_bytes(%format: index) -> (index) {
   %iq4 = index.constant 72 : index
@@ -22,19 +22,26 @@ func.def @seed_rows(%format: index, %ids: buffer, %tags: buffer, %payload: buffe
   %two = scalar.constant 2 : i64
   %three = scalar.constant 3 : i64
   %four = scalar.constant 4 : i64
-  %rows = buffer.view %ids[%o] : buffer -> view<5xi64>
+  %rows = buffer.view %ids[%o] : buffer -> view<6xi32>
   %cache = buffer.view %tags[%o] : buffer -> view<2xi64>
-  view.store %two, %rows[0] : i64, view<5xi64>
-  view.store %two, %rows[1] : i64, view<5xi64>
-  view.store %three, %rows[2] : i64, view<5xi64>
+  %row0_id = scalar.constant 2 : i32
+  view.store %row0_id, %rows[0] : i32, view<6xi32>
+  %row1_id = scalar.constant 2 : i32
+  view.store %row1_id, %rows[1] : i32, view<6xi32>
+  %row2_id = scalar.constant 3 : i32
+  view.store %row2_id, %rows[2] : i32, view<6xi32>
   %mode = index.cast %format : index to i64
   %cold = scalar.cmpi ult, %mode, %two : i64
   %all_hits = scalar.cmpi uge, %mode, %four : i64
   %last_row = scf.select %all_hits, %two, %four : i64
   %first_tag = scf.select %cold, %zero, %three : i64
-  view.store %last_row, %rows[3] : i64, view<5xi64>
+  %last_id = scalar.trunci %last_row : i64 to i32
+  view.store %last_id, %rows[3] : i32, view<6xi32>
   %format64 = index.cast %format : index to i64
-  view.store %format64, %rows[4] : i64, view<5xi64>
+  %format_word = scalar.trunci %format64 : i64 to i32
+  view.store %format_word, %rows[4] : i32, view<6xi32>
+  %active = scalar.constant 4 : i32
+  view.store %active, %rows[5] : i32, view<6xi32>
   view.store %first_tag, %cache[0] : i64, view<2xi64>
   view.store %four, %cache[1] : i64, view<2xi64>
   %bytes = func.call pure @packed_row_bytes(%format) : (index) -> (index)
@@ -72,16 +79,32 @@ kernel.def @sample_before_publish() {
   kernel.return
 }
 
+kernel.def @plan_fixture_rows() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%width: index, %ids: buffer, %tags: buffer, %descriptors: buffer, %table: buffer, %misses: buffer, %map: buffer) {
+  %origin = index.constant 0 : offset
+  %two = index.constant 2 : index
+  %four = index.constant 4 : index
+  %five = scalar.constant 5 : i64
+  %input = buffer.view %ids[%origin] : buffer -> view<6xi32>
+  %word = view.load %input[5] : view<6xi32> -> i32
+  %count = index.cast %word : i32 to index
+  %active = index.assume %count [range(%count, 0, 4)] : index
+  func.call @file_backed_rows.plan_rows(%four, %width, %two, %active, %five, %ids, %tags, %descriptors, %table, %misses, %map, %origin, %origin, %origin, %origin, %origin) : (index, index, index, index, i64, buffer, buffer, buffer, buffer, buffer, buffer, offset, offset, offset, offset, offset)
+  kernel.return
+}
+
 command.def public @plan_and_publish(%format: index) launch(%ids: buffer, %tags: buffer, %descriptors: buffer, %table: buffer, %misses: buffer, %map: buffer, %payload: buffer) {
   %bytes = func.call pure @packed_row_bytes(%format) : (index) -> (index)
   %two = index.constant 2 : index
   %four = index.constant 4 : index
-  %five = scalar.constant 5 : i64
-  kernel.launch @file_backed_rows.plan(%four, %bytes, %two, %four, %five, %ids, %tags, %descriptors, %table, %misses, %map) : (index, index, index, index, i64, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @plan_fixture_rows(%bytes, %ids, %tags, %descriptors, %table, %misses, %map) : (index, buffer, buffer, buffer, buffer, buffer, buffer)
   // The test payload is already seeded in the miss slots; host transfer and
   // its fence are exercised separately by runtime file tests.
   kernel.launch @sample_before_publish(%bytes, %map, %payload) : (index, buffer, buffer)
-  kernel.launch @file_backed_rows.publish[%four](%four, %bytes, %two, %tags, %descriptors, %misses, %payload) : [index](index, index, index, buffer, buffer, buffer, buffer)
+  %origin = index.constant 0 : offset
+  kernel.launch @file_backed_rows.publish[%four](%four, %bytes, %two, %origin, %origin, %tags, %descriptors, %misses, %payload) : [index](index, index, index, offset, offset, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -96,8 +119,9 @@ func.def @expected_plan(%ids: buffer, %tags: buffer, %descriptors: buffer, %tabl
   %two = scalar.constant 2 : i64
   %three = scalar.constant 3 : i64
   %four = scalar.constant 4 : i64
-  %rows = buffer.view %ids[%o] : buffer -> view<5xi64>
-  %format64 = view.load %rows[4] : view<5xi64> -> i64
+  %rows = buffer.view %ids[%o] : buffer -> view<6xi32>
+  %format_word = view.load %rows[4] : view<6xi32> -> i32
+  %format64 = scalar.extui %format_word : i32 to i64
   %format = index.cast %format64 : i64 to index
   %bytes = func.call pure @packed_row_bytes(%format) : (index) -> (index)
   %width = index.cast %bytes : index to i64
@@ -160,15 +184,15 @@ func.def @expected_plan(%ids: buffer, %tags: buffer, %descriptors: buffer, %tabl
 
 check.scenario public @file_backed_packed_rows configure[6](%format: index, %configuration_entropy: check.entropy) {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %ids = check.generate.fill value(-1) : tensor<5xi64>
+    %ids = check.generate.fill value(-1) : tensor<6xi32>
     %tags = check.generate.fill value(-1) : tensor<2xi64>
     %descriptors = check.generate.fill value(-1) : tensor<40xi64>
     %table = check.generate.fill value(-1) : tensor<32xi64>
     %misses = check.generate.fill value(-1) : tensor<8xi64>
     %map = check.generate.fill value(-1) : tensor<4xi64>
     %payload = check.generate.fill value(7) : tensor<820xi8>
-    check.generate<@seed_rows>(%format, %ids, %tags, %payload) : (index, tensor<5xi64>, tensor<2xi64>, tensor<820xi8>) -> ()
-    check.compare<@plan_and_publish, @expected_plan>[%format](%ids, %tags, %descriptors, %table, %misses, %map, %payload) : [index](tensor<5xi64>, tensor<2xi64>, tensor<40xi64>, tensor<32xi64>, tensor<8xi64>, tensor<4xi64>, tensor<820xi8>) -> () {
+    check.generate<@seed_rows>(%format, %ids, %tags, %payload) : (index, tensor<6xi32>, tensor<2xi64>, tensor<820xi8>) -> ()
+    check.compare<@plan_and_publish, @expected_plan>[%format](%ids, %tags, %descriptors, %table, %misses, %map, %payload) : [index](tensor<6xi32>, tensor<2xi64>, tensor<40xi64>, tensor<32xi64>, tensor<8xi64>, tensor<4xi64>, tensor<820xi8>) -> () {
       check.expect.bitwise actual(%tags) expected(%tags) : tensor<2xi64>
       check.expect.bitwise actual(%descriptors) expected(%descriptors) : tensor<40xi64>
       check.expect.bitwise actual(%map) expected(%map) : tensor<4xi64>

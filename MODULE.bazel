@@ -18,6 +18,7 @@ git_override(
         "//build_tools:patches/hrx-command-compile-cache.patch",
         "//build_tools:patches/hrx-wide-ssa-encoding.patch",
         "//build_tools:patches/hrx-prepare-memory-limit.patch",
+        "//build_tools:patches/hrx-text-optional-storage.patch",
     ],
     remote = "https://github.com/ROCm/hrx-system.git",
 )

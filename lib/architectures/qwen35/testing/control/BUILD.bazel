@@ -23,6 +23,7 @@ loom_test(
     name = "packet_execution_test",
     srcs = [
         "//lib/architectures/qwen35:control_core.loom",
+        "//lib/architectures/qwen35:control_submit.loom",
         "//lib/architectures/qwen35:shape_control_source",
         "//lib/serving:ordinary_plan.loom",
         ":control_test.loom",

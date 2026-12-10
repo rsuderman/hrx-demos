@@ -27,7 +27,9 @@ config.decl @qwen4exp.model.progress_origin : i64
 
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
-func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
+func.decl @qwen4exp.place_table(%options: buffer, %context: i64, %pooled: i1) -> (i1)
+
+func.decl @qwen4exp.prepare_file(%weights: buffer, %state: buffer)
 
 func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
 
@@ -208,14 +210,8 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %one64 = scalar.constant 1 : i64
   %capacity_index = config.get @loomify.model.token_capacity : index
   %capacity = index.cast %capacity_index : index to i64
-  %fields, %options_type, %field_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
-  %object_type = scalar.constant 2 : i32
-  %object = scalar.cmpi eq, %options_type, %object_type : i32
-  %empty_options = scalar.cmpi eq, %field_count, %zero64 : i64
-  %valid_options = scalar.andi %object, %empty_options : i1
   %valid_depth = scalar.cmpi eq, %draft_depth, %zero32 : i32
-  %supported = scalar.andi %valid_options, %valid_depth : i1
-  %supported32 = scalar.extui %supported : i1 to i32
+  %supported32 = scalar.extui %valid_depth : i1 to i32
   %diagnostic = global.load @unsupported_options : buffer
   func.call @require(%supported32, %diagnostic) : (i32, buffer)
   %expected_context_index = config.get @loomify.model.context_capacity : index
@@ -250,26 +246,36 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %valid_profile = scalar.andi %c3, %c2 : i1
   %profile32 = scalar.extui %valid_profile : i1 to i32
   func.call @require(%profile32, %diagnostic) : (i32, buffer)
-  %private_root = global.load @epoch_root : buffer
-  %paged_root = global.load @paged_epoch_root : buffer
-  %epoch_root = scf.if %private_pool -> (buffer) {
-    scf.yield %private_root : buffer
-  } else {
-    scf.yield %paged_root : buffer
-  }
-  %prefill_stage = func.call @declare_stage(%epoch_root, %prefill, %weights) : (buffer, i64, buffer) -> (i32)
-  %private_decode = global.load @decode_epoch_root : buffer
-  %paged_decode = global.load @paged_decode_epoch_root : buffer
-  %decode_root = scf.select %private_pool, %private_decode, %paged_decode : buffer
-  %decode_stage = func.call @declare_stage(%decode_root, %one64, %weights) : (buffer, i64, buffer) -> (i32)
-  %shared = scalar.constant 2 : i32
-  %state_bytes = index.constant 12 : offset
+  %pooled = scalar.cmpi ne, %pool, %zero64 : i64
+  %resident = func.call @qwen4exp.place_table(%options, %context, %pooled) : (buffer, i64, i1) -> (i1)
+  %state_bytes = index.constant 40 : offset
   %state = buffer.alloca<private> align(4) %state_bytes : buffer
-  %state_view = buffer.view %state[%origin] : buffer -> view<3xi32>
-  view.store %prefill_stage, %state_view[0] : i32, view<3xi32>
-  view.store %decode_stage, %state_view[1] : i32, view<3xi32>
+  %state_view = buffer.view %state[%origin] : buffer -> view<10xi32>
   %capacity32 = scalar.trunci %prefill : i64 to i32
-  view.store %capacity32, %state_view[2] : i32, view<3xi32>
+  view.store %capacity32, %state_view[2] : i32, view<10xi32>
+  %shared = scf.if %resident -> (i32) {
+    %private_root = global.load @epoch_root : buffer
+    %paged_root = global.load @paged_epoch_root : buffer
+    %epoch_root = scf.if %private_pool -> (buffer) {
+      scf.yield %private_root : buffer
+    } else {
+      scf.yield %paged_root : buffer
+    }
+    %prefill_stage = func.call @declare_stage(%epoch_root, %prefill, %weights) : (buffer, i64, buffer) -> (i32)
+    %private_decode = global.load @decode_epoch_root : buffer
+    %paged_decode = global.load @paged_decode_epoch_root : buffer
+    %decode_root = scf.select %private_pool, %private_decode, %paged_decode : buffer
+    %decode_stage = func.call @declare_stage(%decode_root, %one64, %weights) : (buffer, i64, buffer) -> (i32)
+    view.store %prefill_stage, %state_view[0] : i32, view<10xi32>
+    view.store %decode_stage, %state_view[1] : i32, view<10xi32>
+    %resident_marker = scalar.constant -1 : i32
+    view.store %resident_marker, %state_view[3] : i32, view<10xi32>
+    %resident_shared = scalar.constant 2 : i32
+    scf.yield %resident_shared : i32
+  } else {
+    func.call @qwen4exp.prepare_file(%weights, %state) : (buffer, buffer)
+    scf.yield %zero32 : i32
+  }
   %terminal = func.call @loomify.tokens.terminal_marker() : () -> (buffer)
   %allocations, %views, %target_origins, %draft_origins, %geometry = func.call @storage(%pool, %context) : (i64, i64) -> (buffer, buffer, buffer, buffer, buffer)
   func.return %capacity, %shared, %state, %terminal, %allocations, %views, %target_origins, %draft_origins, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer

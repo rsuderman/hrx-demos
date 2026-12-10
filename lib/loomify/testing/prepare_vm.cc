@@ -40,6 +40,15 @@ constexpr Signature kConfigIn[] = {{IREE_VM_SCALAR_TYPE_I32, 0},
                                    {IREE_VM_SCALAR_TYPE_I64, 0}};
 constexpr Signature kStageIn[] = {{IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
                                   {IREE_VM_SCALAR_TYPE_I64, 0}};
+constexpr Signature kI64[] = {{IREE_VM_SCALAR_TYPE_I64, 0}};
+constexpr Signature kStorageIn[] = {{IREE_VM_SCALAR_TYPE_I64, 0},
+                                    {IREE_VM_SCALAR_TYPE_I64, 0}};
+constexpr Signature kUnescapeIn[] = {
+    {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
+    {IREE_VM_SCALAR_TYPE_I64, 0},
+    {IREE_VM_SCALAR_TYPE_I64, 0},
+    {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
+    {IREE_VM_SCALAR_TYPE_I64, 0}};
 constexpr Signature kStageOut[] = {{IREE_VM_SCALAR_TYPE_I32, 0}};
 const iree_vm_module_callable_type_declaration_t kInputTypes[] = {
     {{{kRequire, 2, 1, 1, 0}, {nullptr, 0, 0, 0, 0}},
@@ -50,10 +59,22 @@ const iree_vm_module_callable_type_declaration_t kJsonTypes[] = {
     {{{kMembersIn, 1, 0, 1, 0}, {kMembersOut, 3, 2, 1, 0}},
      IREE_VM_CALLABLE_TYPE_FLAG_NONE,
      0,
+     0},
+    {{{kUnescapeIn, 5, 3, 2, 0}, {kI64, 1, 1, 0, 0}},
+     IREE_VM_CALLABLE_TYPE_FLAG_NONE,
+     0,
      0}};
 const iree_vm_module_callable_type_declaration_t kPrepareTypes[] = {
     // Native callable types are canonicalized by signature arity, independently
     // of the alphabetically ordered export names and function ordinals.
+    {{{nullptr, 0, 0, 0, 0}, {kI64, 1, 1, 0, 0}},
+     IREE_VM_CALLABLE_TYPE_FLAG_NONE,
+     0,
+     0},
+    {{{kStorageIn, 2, 2, 0, 0}, {kStageOut, 1, 1, 0, 0}},
+     IREE_VM_CALLABLE_TYPE_FLAG_NONE,
+     0,
+     0},
     {{{kStageIn, 2, 1, 1, 0}, {kStageOut, 1, 1, 0, 0}},
      IREE_VM_CALLABLE_TYPE_FLAG_NONE,
      0,
@@ -77,13 +98,12 @@ const iree_vm_module_callable_type_declaration_t kPrepareTypes[] = {
 const iree_vm_module_export_declaration_t kInputExports[] = {
     {IREE_SVL("require"), 0, 0, 0}};
 const iree_vm_module_export_declaration_t kJsonExports[] = {
-    {IREE_SVL("members"), 0, 0, 0}};
+    {IREE_SVL("members"), 0, 0, 0}, {IREE_SVL("unescape"), 1, 1, 0}};
 const iree_vm_module_export_declaration_t kPrepareExports[] = {
-    {IREE_SVL("config_i64"), 2, 0, 0},
-    {IREE_SVL("parameter"), 4, 1, 0},
-    {IREE_SVL("source"), 1, 2, 0},
-    {IREE_SVL("source_append"), 3, 4, 0},
-    {IREE_SVL("stage"), 0, 3, 0}};
+    {IREE_SVL("config_i64"), 4, 0, 0},   {IREE_SVL("host_storage"), 1, 6, 0},
+    {IREE_SVL("memory_bytes"), 0, 5, 0}, {IREE_SVL("parameter"), 6, 1, 0},
+    {IREE_SVL("source"), 3, 2, 0},       {IREE_SVL("source_append"), 5, 4, 0},
+    {IREE_SVL("stage"), 2, 3, 0},        {IREE_SVL("storage"), 1, 7, 0}};
 struct Native {
   iree_vm_module_t module{};
   iree_vm_module_descriptor_t descriptor{};
@@ -93,6 +113,7 @@ struct Native {
   PreparationObservation *observations = nullptr;
   std::vector<std::pair<std::string, std::string>> sources;
   int kind = 0;
+  int32_t storage_count = 0;
 };
 std::string StringArg(const iree_vm_call_packet_t &call, unsigned ordinal) {
   iree_vm_ref_t ref = iree_vm_ref_null();
@@ -120,6 +141,9 @@ iree_status_t Start(iree_vm_module_t *module,
                               "prepare requirement rejected: %s",
                               StringArg(call, 0).c_str());
   } else if (self.kind == 1) {
+    if (params->function_ordinal == 1)
+      return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                              "fixture has no JSON string input");
     iree_vm_ref_t fields = iree_vm_ref_null();
     iree_vm_call_ref_argument_load_move(&call, 0, &fields);
     iree_vm_call_ref_result_store_move(&call, 0, &fields);
@@ -151,6 +175,11 @@ iree_status_t Start(iree_vm_module_t *module,
                               "append source is not registered");
     self.observations->source_files[source].emplace_back(StringArg(call, 0),
                                                          StringArg(call, 1));
+  } else if (params->function_ordinal == 5) {
+    iree_vm_call_value_result_store(&call, 0, self.request->memory_limit_bytes);
+  } else if (params->function_ordinal == 6 || params->function_ordinal == 7) {
+    self.observations->storage_bytes.push_back(value(0));
+    iree_vm_call_value_result_store(&call, 0, self.storage_count++);
   } else {
     const int32_t id =
         101 + self.request->stage_id_stride * self.observations->stages.size();
@@ -354,8 +383,8 @@ bool RunPreparation(loomc_target_environment_t *environment,
       kInputTypes, kJsonTypes, kPrepareTypes};
   const iree_vm_module_export_declaration_t *exports[] = {
       kInputExports, kJsonExports, kPrepareExports};
-  const unsigned counts[] = {1, 1, 5};
-  const unsigned values[] = {1, 2, 10}, refs[] = {1, 2, 7};
+  const unsigned functions[] = {1, 2, 8}, types_count[] = {1, 2, 7};
+  const unsigned values[] = {1, 6, 14}, refs[] = {1, 4, 7};
   for (int i = 0; i < 3; ++i) {
     auto &p = runtime.providers[i];
     p.kind = i;
@@ -363,12 +392,17 @@ bool RunPreparation(loomc_target_environment_t *environment,
     p.observations = out;
     p.types = signatures[i];
     p.exports = exports[i];
-    p.descriptor = {
-        iree_make_cstring_view(names[i]),
-        IREE_VM_MODULE_FLAG_LINKABLE,
-        {&types.buffer, 1},
-        {counts[i], counts[i], 0, 0, counts[i], 0, {values[i], refs[i], 0}},
-        0};
+    p.descriptor = {iree_make_cstring_view(names[i]),
+                    IREE_VM_MODULE_FLAG_LINKABLE,
+                    {&types.buffer, 1},
+                    {functions[i],
+                     types_count[i],
+                     0,
+                     0,
+                     functions[i],
+                     0,
+                     {values[i], refs[i], 0}},
+                    0};
     if (!ok(iree_vm_module_initialize(&kVtable, &p.descriptor, &p.module)))
       return false;
     ++runtime.initialized;

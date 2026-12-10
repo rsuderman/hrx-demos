@@ -107,7 +107,25 @@ bool SerializeText(const loomc_module_t *module, std::string *text,
   if (!source)
     return Fail(error, "native serialization returned no source");
   const auto bytes = loomc_source_contents(source.get());
-  text->assign(reinterpret_cast<const char *>(bytes.data), bytes.data_length);
+  // Managed types must precede their first textual use. Linking can place
+  // a function using an internal handle before the imported type definition.
+  std::string_view remaining(reinterpret_cast<const char *>(bytes.data),
+                             bytes.data_length);
+  std::string declarations;
+  text->clear();
+  text->reserve(remaining.size());
+  while (!remaining.empty()) {
+    const auto newline = remaining.find('\n');
+    const auto length =
+        newline == std::string_view::npos ? remaining.size() : newline + 1;
+    const auto line = remaining.substr(0, length);
+    if (line.substr(0, 10) == "type.decl ")
+      declarations.append(line);
+    else
+      text->append(line);
+    remaining.remove_prefix(length);
+  }
+  text->insert(0, declarations);
   return true;
 }
 struct CompanionSources {

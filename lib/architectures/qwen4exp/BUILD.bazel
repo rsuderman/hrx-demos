@@ -18,6 +18,8 @@ loom_merge(
     srcs = [
         "epoch.loom",
         "epoch_packet.loom",
+        "file_epoch.loom",
+        "file_ple_geometry.loom",
         "model.loom",
         ":recurrent_sources",
         "//lib/programs/ffn:bf16_routed_sources",
@@ -25,6 +27,7 @@ loom_merge(
         "//lib/programs/qwen4exp:model_io_sources",
         "//lib/programs/qwen4exp:ple_sources",
         "//lib/programs/qwen4exp:sparse_attention_sources",
+        "//lib/programs/tables:file_backed_rows_device.loom",
     ],
 )
 
@@ -32,6 +35,8 @@ loom_merge(
     name = "execution",
     srcs = [
         "control.loom",
+        "file_ple_geometry.loom",
+        "//lib/programs/tables:file_backed_rows.loom",
         "//lib/architectures/qwen35:control_core.loom",
         "//lib/serving:ordinary_plan.loom",
         "//loom-pipeline:llm/common/fixed_epoch_abi.loom",
@@ -40,7 +45,28 @@ loom_merge(
 
 loom_merge(
     name = "prepare_library",
-    srcs = ["prepare.loom"],
+    srcs = [
+        "file_ple_geometry.loom",
+        "file_prepare.loom",
+        "prepare.loom",
+        "//lib/programs/tables:file_backed_rows.loom",
+        "//lib/programs/tables:placement.loom",
+        "//lib/text/common:strings.loom",
+    ],
+)
+
+loom_merge(
+    name = "prepare_library_text",
+    testonly = True,
+    srcs = [
+        "file_ple_geometry.loom",
+        "file_prepare.loom",
+        "prepare.loom",
+        "//lib/programs/tables:file_backed_rows.loom",
+        "//lib/programs/tables:placement.loom",
+        "//lib/text/common:strings.loom",
+    ],
+    output_format = "text",
 )
 
 filegroup(
@@ -71,8 +97,8 @@ cc_test(
     srcs = ["//lib/architectures/qwen4exp/testing:prepare_test.cc"],
     copts = ["-std=c++17"],
     data = [
-        "prepare.loom",
         ":prepare_library",
+        ":prepare_library_text",
     ],
     linkstatic = True,
     deps = _PREPARE_DEPS,
@@ -84,8 +110,8 @@ cc_test(
     srcs = ["//lib/architectures/qwen4exp/testing:prepare_test.cc"],
     copts = ["-std=c++17"],
     data = [
-        "prepare.loom",
         ":prepare_library",
+        ":prepare_library_text",
     ],
     defines = ["LOOMIFY_FLASH_REAL_ASSETS=1"],
     linkstatic = True,

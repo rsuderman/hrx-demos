@@ -502,6 +502,13 @@ ASSEMBLIES = [
             "generated.qwen4exp_paged_epoch",
             "generated.qwen4exp_decode_epoch",
             "generated.qwen4exp_paged_decode_epoch",
+            "generated.qwen4exp_file_init",
+            "generated.qwen4exp_file_prefix_paged_prefill",
+            "generated.qwen4exp_file_prefix_paged_decode",
+            "generated.qwen4exp_file_produce_paged",
+            "generated.qwen4exp_file_publish",
+            "generated.qwen4exp_file_suffix_paged_prefill",
+            "generated.qwen4exp_file_suffix_paged_decode",
         ],
         products = [
             "//lib/architectures/qwen4exp:implementation",

@@ -1,0 +1,35 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+config.decl @loomify.model.token_capacity : index
+
+config.decl @qwen4exp.model.ple_row_blocks : index
+
+config.decl @qwen4exp.model.ple_block_bytes : index
+
+// The scratch root holds hash IDs, the consumer map, the current batch's hash
+// table and miss metadata, then persistent tags. The separate payload root
+// holds the identically packed cache and staging rows.
+func.def public pure inline @qwen4exp.file_ple_geometry() -> (index, index, index, offset, offset, offset, offset, offset) {
+  %tokens = config.get @loomify.model.token_capacity : index
+  %heads = index.constant 16 : index
+  %capacity = index.mul %tokens, %heads : index
+  %blocks = config.get @qwen4exp.model.ple_row_blocks : index
+  %block_bytes = config.get @qwen4exp.model.ple_block_bytes : index
+  %row_bytes = index.mul %blocks, %block_bytes : index
+  %slots = index.constant 1048576 : index
+  %four = index.constant 4 : offset
+  %eight = index.constant 8 : offset
+  %sixteen = index.constant 16 : offset
+  %sixty_four = index.constant 64 : offset
+  %id_bytes = index.scale %capacity, %four : index, offset -> offset
+  %map_bytes = index.scale %capacity, %eight : index, offset -> offset
+  %hash_bytes = index.scale %capacity, %sixty_four : index, offset -> offset
+  %miss_bytes = index.scale %capacity, %sixteen : index, offset -> offset
+  %tag_bytes = index.scale %slots, %eight : index, offset -> offset
+  %hash = index.add %id_bytes, %map_bytes : offset
+  %miss = index.add %hash, %hash_bytes : offset
+  %tags = index.add %miss, %miss_bytes : offset
+  %scratch_bytes = index.add %tags, %tag_bytes : offset
+  func.return %capacity, %row_bytes, %slots, %id_bytes, %hash, %miss, %tags, %scratch_bytes : index, index, index, offset, offset, offset, offset, offset
+}

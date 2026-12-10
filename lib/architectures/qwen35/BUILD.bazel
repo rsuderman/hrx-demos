@@ -127,7 +127,10 @@ cc_test(
 )
 
 # Numerical execution hooks are independent of text protocol selection.
-exports_files(["control_core.loom"])
+exports_files([
+    "control_core.loom",
+    "control_submit.loom",
+])
 
 loom_merge(
     name = "block_fixture",
@@ -162,6 +165,7 @@ loom_merge(
     name = "execution",
     srcs = [
         "control_core.loom",
+        "control_submit.loom",
         ":shape_control_source",
         "//lib/serving:ordinary_plan.loom",
         "//loom-pipeline:llm/common/fixed_epoch_abi.loom",

@@ -69,6 +69,7 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
       "recurrent_qkv", "recurrent_gate", "recurrent_qkv_gate",
       "alpha",         "beta",           "beta_alpha"};
   uint64_t members = 1;
+  uint64_t backbone_bytes = 0;
   auto bind = [&](const std::vector<model::TensorBinding> &bindings,
                   std::optional<uint32_t> layer) {
     std::set<std::string> local;
@@ -91,6 +92,13 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
       const auto &source = settings.weight_members.empty()
                                ? asset
                                : settings.weight_members[t.source_member];
+      if (b.role != "ple_embedding") {
+        uint64_t rounded_bytes = 0;
+        if (!Sum(t.byte_size, 255, &rounded_bytes) ||
+            !Sum(backbone_bytes, rounded_bytes & ~uint64_t{255},
+                 &backbone_bytes))
+          return Fail(error, "Qwen4Exp backbone byte extent overflow");
+      }
       if (!p.Parameter(t, b.role, layer, source))
         return false;
       if (layer)
@@ -169,6 +177,11 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
            {"recurrent_state_bytes", recurrent_bytes},
            {"qsa_layer_state_bytes", qsa_layer_bytes},
            {"qsa_state_bytes", qsa_bytes},
+           {"backbone_bytes", backbone_bytes},
+           {"ple_table_bytes", ple_embedding->byte_size},
+           {"placement_scratch_bytes",
+            recurrent_bytes + 16 * settings.token_capacity *
+                                  f.residual_streams * m.embedding_width * 2},
            {"recurrent_origin", 256},
            {"qsa_origin", qsa_origin},
            {"token_history_origin", tokens_origin},

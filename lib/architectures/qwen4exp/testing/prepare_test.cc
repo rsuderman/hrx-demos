@@ -88,7 +88,10 @@ std::string Config(int64_t T, int64_t C) {
   std::ostringstream out;
   out << "config.def @loomify.model.token_capacity = " << T << " : index\n"
       << "config.def @loomify.model.context_capacity = " << C << " : index\n"
-      << "config.def @qwen4exp.model.map_origin = 512 : offset\n";
+      << "config.def @qwen4exp.model.map_origin = 512 : offset\n"
+      << "config.def @qwen4exp.model.ple_table_rows = 320001536 : index\n"
+      << "config.def @qwen4exp.model.ple_row_blocks = 5 : index\n"
+      << "config.def @qwen4exp.model.ple_block_bytes = 18 : index\n";
   for (auto [name, n] : std::map<std::string, int64_t>{
            {"hidden_capacity_bytes", T * 20480},
            {"private_row_stride", 256 + recurrent + qsa + 2048 + 256},
@@ -96,6 +99,9 @@ std::string Config(int64_t T, int64_t C) {
            {"recurrent_state_bytes", recurrent},
            {"qsa_origin", 256 + recurrent + 2304},
            {"qsa_state_bytes", qsa},
+           {"backbone_bytes", int64_t{35} << 30},
+           {"ple_table_bytes", int64_t{20} << 30},
+           {"placement_scratch_bytes", int64_t{1} << 30},
            {"token_history_origin", 256 + recurrent},
            {"progress_origin", 256 + recurrent + 2048}})
     out << "config.def @qwen4exp.model." << name << " = " << n << " : i64\n";
@@ -138,8 +144,8 @@ bool RunProfile(const std::string &config, bool bc,
   loomc_module_t *m = nullptr;
   if (!loom::LinkConfiguredProducts(
           c, w, config + EmitTerminalMarkerSource("<|im_end|>"),
-          {Path(bc ? "prepare_library.loombc" : "prepare.loom")}, {"prepare"},
-          &m, error))
+          {Path(bc ? "prepare_library.loombc" : "prepare_library_text.loom")},
+          {"prepare"}, &m, error))
     return false;
   Owner<loomc_module_t, loomc_module_release> module(m, loomc_module_release);
   return RunPreparation(e, c, w, m, request, out, error);
@@ -195,8 +201,10 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
         if (pooled)
           geometry.insert(geometry.end(), {1, cache, 1, pages * qsa, qsa});
         EXPECT_EQ(Words(out.buffers[6]), geometry);
-        EXPECT_EQ(Words(out.buffers[0], 4),
-                  (std::vector<int64_t>{101, 102, T}));
+        const auto control = Words(out.buffers[0], 4);
+        ASSERT_EQ(control.size(), 10u);
+        EXPECT_EQ((std::vector<int64_t>(control.begin(), control.begin() + 4)),
+                  (std::vector<int64_t>{101, 102, T, UINT32_MAX}));
         EXPECT_EQ(std::string(out.buffers[1].begin(), out.buffers[1].end()),
                   "<|im_end|>");
         EXPECT_EQ(out.effective_prefill, T);
@@ -233,6 +241,32 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
         }
       }
 }
+TEST(FlashPreparation, LowBudgetDeclaresFileStagesAndRetainedBuffers) {
+  for (bool bytecode : {false, true}) {
+    PreparationRequest request;
+    request.prefill = 8;
+    request.context = 128;
+    request.pool = 128;
+    request.memory_limit_bytes = int64_t{48} << 30;
+    PreparationObservation observed;
+    std::string error;
+    ASSERT_TRUE(
+        RunProfile(Config(8, 128), bytecode, request, &observed, &error))
+        << error;
+    EXPECT_EQ(observed.shared, 0);
+    ASSERT_EQ(observed.stages.size(), 7u);
+    EXPECT_EQ(observed.stages[0].root,
+              "generated.qwen4exp_file_prefix_paged_prefill");
+    EXPECT_EQ(observed.stages[2].root,
+              "generated.qwen4exp_file_suffix_paged_prefill");
+    EXPECT_EQ(observed.stages[4].root, "generated.qwen4exp_file_produce_paged");
+    EXPECT_EQ(observed.stages[6].root, "generated.qwen4exp_file_publish");
+    EXPECT_EQ(observed.parameters.size(), 4u);
+    EXPECT_EQ(observed.source_files.size(), 1u);
+    EXPECT_EQ(observed.storage_bytes.size(), 3u);
+  }
+}
+
 TEST(FlashPreparation, RejectsUnsupportedProfilesAndMissingConfiguration) {
   const auto config = Config(8, 128);
   for (bool bc : {false, true}) {

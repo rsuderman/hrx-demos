@@ -1,0 +1,159 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+config.decl @qwen4exp.model.ple_table_rows : index
+
+config.decl @qwen4exp.model.ple_table_bytes : i64
+
+config.decl @qwen4exp.model.backbone_bytes : i64
+
+config.decl @qwen4exp.model.placement_scratch_bytes : i64
+
+config.decl @qwen4exp.model.qsa_state_bytes : i64
+
+func.decl import("input", "require") @qwen4exp.file_require(%condition: i32, %diagnostic: buffer)
+
+func.decl import("json", "members") @qwen4exp.file_members(%options: buffer) -> (buffer, i32, i64)
+
+func.decl @text.string(%json: buffer, %key: buffer) -> (buffer, i1)
+
+func.decl @table_placement.mode(%name: buffer) -> (i32)
+
+func.decl @table_placement.select(%mode: i32, %backbone: i64, %table: i64, %scratch: i64, %requested_kv: i64, %floor_kv: i64) -> (i1)
+
+func.decl pure @qwen4exp.file_ple_geometry() -> (index, index, index, offset, offset, offset, offset, offset)
+
+func.decl @file_backed_rows.layout(%capacity: i64, %row_bytes: i64, %cache_slots: i64, %row_count: i64) -> (i64, i64)
+
+func.decl import("prepare", "stage") @qwen4exp.file_stage(%root: buffer, %tag: i64) -> (i32)
+
+func.decl import("prepare", "host_storage") @qwen4exp.file_host_storage(%bytes: i64, %alignment: i64) -> (i32)
+
+func.decl import("prepare", "storage") @qwen4exp.file_storage(%bytes: i64, %alignment: i64) -> (i32)
+
+func.decl import("prepare", "parameter") @qwen4exp.file_parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
+
+func.decl @loomify.config.weight_source(%primary: buffer) -> (i32)
+
+func.def public @qwen4exp.place_table(%options: buffer, %context: i64, %pooled: i1) -> (i1) {
+  %zero = scalar.constant 0 : i64
+  %object_type = scalar.constant 2 : i32
+  %members, %type, %count = func.call @qwen4exp.file_members(%options) : (buffer) -> (buffer, i32, i64)
+  %object = scalar.cmpi eq, %type, %object_type : i32
+  %no_options = scalar.cmpi eq, %count, %zero : i64
+  %mode = scf.if %no_options -> (i32) {
+    %auto = scalar.constant 0 : i32
+    scf.yield %auto : i32
+  } else {
+    %member_bytes = buffer.length %members
+    %record_bytes = index.constant 40 : offset
+    %complete = index.cmp uge, %member_bytes, %record_bytes : offset
+    %complete32 = scalar.extui %complete : i1 to i32
+    %truncated = buffer.constant utf8("incomplete qwen4exp options record") : buffer
+    func.call @qwen4exp.file_require(%complete32, %truncated) : (i32, buffer)
+    %key = buffer.constant utf8("table_placement") : buffer
+    %value, %present = func.call @text.string(%options, %key) : (buffer, buffer) -> (buffer, i1)
+    %one = scalar.constant 1 : i64
+    %only_option = scalar.cmpi eq, %count, %one : i64
+    %valid = scalar.andi %present, %only_option : i1
+    %valid32 = scalar.extui %valid : i1 to i32
+    %error = buffer.constant utf8("expected only a table_placement string option") : buffer
+    func.call @qwen4exp.file_require(%valid32, %error) : (i32, buffer)
+    %parsed = func.call @table_placement.mode(%value) : (buffer) -> (i32)
+    %length = buffer.length %value
+    %origin = index.constant 0 : offset
+    %empty = index.cmp eq, %length, %origin : offset
+    %invalid = scalar.constant -1 : i32
+    %mode_value = scf.select %empty, %invalid, %parsed : i32
+    scf.yield %mode_value : i32
+  }
+  %valid_object = scalar.extui %object : i1 to i32
+  %diagnostic = buffer.constant utf8("qwen4exp model options must be a JSON object") : buffer
+  func.call @qwen4exp.file_require(%valid_object, %diagnostic) : (i32, buffer)
+  %backbone = config.get @qwen4exp.model.backbone_bytes : i64
+  %table = config.get @qwen4exp.model.ple_table_bytes : i64
+  %scratch = config.get @qwen4exp.model.placement_scratch_bytes : i64
+  %kv = config.get @qwen4exp.model.qsa_state_bytes : i64
+  %floor_tokens = scalar.constant 131072 : i64
+  %requested_tokens = scalar.maxui %context, %floor_tokens : i64
+  %per_token = scalar.divui %kv, %context : i64
+  %floor_kv = scalar.muli %per_token, %requested_tokens : i64
+  %resident = scf.if %pooled -> (i1) {
+    %adaptive = func.call @table_placement.select(%mode, %backbone, %table, %scratch, %kv, %floor_kv) : (i32, i64, i64, i64, i64, i64) -> (i1)
+    scf.yield %adaptive : i1
+  } else {
+    %one = scalar.constant 1 : i32
+    %valid = scalar.cmpi ule, %mode, %one : i32
+    %valid32 = scalar.extui %valid : i1 to i32
+    %error = buffer.constant utf8("qwen4exp file table placement requires pooled text epochs") : buffer
+    func.call @qwen4exp.file_require(%valid32, %error) : (i32, buffer)
+    %keep_resident = scalar.constant true : i1
+    scf.yield %keep_resident : i1
+  }
+  func.return %resident : i1
+}
+
+func.def @qwen4exp.file_weighted_stage(%root: buffer, %source: i32, %prefill: i64) -> (i32) {
+  %stage = func.call @qwen4exp.file_stage(%root, %prefill) : (buffer, i64) -> (i32)
+  %zero = scalar.constant 0 : i32
+  %policy = buffer.constant utf8("weights.loom") : buffer
+  func.call @qwen4exp.file_parameter(%stage, %zero, %zero, %source, %policy) : (i32, i32, i32, i32, buffer)
+  func.return %stage : i32
+}
+
+func.def public @qwen4exp.prepare_file(%weights: buffer, %state: buffer) {
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %alignment = scalar.constant 64 : i64
+  %origin = index.constant 0 : offset
+  %capacity, %row_bytes, %slots, %map, %hash, %miss, %tags, %scratch = func.call pure @qwen4exp.file_ple_geometry() : () -> (index, index, index, offset, offset, offset, offset, offset)
+  %rows = config.get @qwen4exp.model.ple_table_rows : index
+  %capacity64 = index.cast %capacity : index to i64
+  %row_bytes64 = index.cast %row_bytes : index to i64
+  %slots64 = index.cast %slots : index to i64
+  %rows64 = index.cast %rows : index to i64
+  %scratch_bytes = index.cast %scratch : offset to i64
+  %payload_bytes, %file_bytes = func.call @file_backed_rows.layout(%capacity64, %row_bytes64, %slots64, %rows64) : (i64, i64, i64, i64) -> (i64, i64)
+  %count_and_records = scalar.addi %capacity64, %one : i64
+  %descriptor_bytes = scalar.muli %count_and_records, %alignment : i64
+  %descriptor = func.call @qwen4exp.file_host_storage(%descriptor_bytes, %alignment) : (i64, i64) -> (i32)
+  %payload = func.call @qwen4exp.file_storage(%payload_bytes, %alignment) : (i64, i64) -> (i32)
+  %metadata = func.call @qwen4exp.file_storage(%scratch_bytes, %alignment) : (i64, i64) -> (i32)
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %two32 = scalar.constant 2 : i32
+  %descriptor_ok = scalar.cmpi eq, %descriptor, %zero32 : i32
+  %payload_ok = scalar.cmpi eq, %payload, %one32 : i32
+  %metadata_ok = scalar.cmpi eq, %metadata, %two32 : i32
+  %first_two = scalar.andi %descriptor_ok, %payload_ok : i1
+  %valid = scalar.andi %first_two, %metadata_ok : i1
+  %ok = scalar.extui %valid : i1 to i32
+  %error = buffer.constant utf8("unexpected qwen4exp file storage ordinals") : buffer
+  func.call @qwen4exp.file_require(%ok, %error) : (i32, buffer)
+  %source = func.call @loomify.config.weight_source(%weights) : (buffer) -> (i32)
+  %prefill_prefix_root = buffer.constant utf8("generated.qwen4exp_file_prefix_paged_prefill") : buffer
+  %prefill_prefix = func.call @qwen4exp.file_weighted_stage(%prefill_prefix_root, %source, %one) : (buffer, i32, i64) -> (i32)
+  %decode_prefix_root = buffer.constant utf8("generated.qwen4exp_file_prefix_paged_decode") : buffer
+  %decode_prefix = func.call @qwen4exp.file_weighted_stage(%decode_prefix_root, %source, %zero) : (buffer, i32, i64) -> (i32)
+  %prefill_suffix_root = buffer.constant utf8("generated.qwen4exp_file_suffix_paged_prefill") : buffer
+  %prefill_suffix = func.call @qwen4exp.file_weighted_stage(%prefill_suffix_root, %source, %one) : (buffer, i32, i64) -> (i32)
+  %decode_suffix_root = buffer.constant utf8("generated.qwen4exp_file_suffix_paged_decode") : buffer
+  %decode_suffix = func.call @qwen4exp.file_weighted_stage(%decode_suffix_root, %source, %zero) : (buffer, i32, i64) -> (i32)
+  %produce_root = buffer.constant utf8("generated.qwen4exp_file_produce_paged") : buffer
+  %producer = func.call @qwen4exp.file_stage(%produce_root, %zero) : (buffer, i64) -> (i32)
+  %init_root = buffer.constant utf8("generated.qwen4exp_file_init") : buffer
+  %init = func.call @qwen4exp.file_stage(%init_root, %zero) : (buffer, i64) -> (i32)
+  %publish_root = buffer.constant utf8("generated.qwen4exp_file_publish") : buffer
+  %publish = func.call @qwen4exp.file_stage(%publish_root, %zero) : (buffer, i64) -> (i32)
+  %control = buffer.view %state[%origin] : buffer -> view<10xi32>
+  view.store %prefill_prefix, %control[0] : i32, view<10xi32>
+  view.store %decode_prefix, %control[1] : i32, view<10xi32>
+  view.store %prefill_suffix, %control[3] : i32, view<10xi32>
+  view.store %decode_suffix, %control[4] : i32, view<10xi32>
+  view.store %producer, %control[5] : i32, view<10xi32>
+  view.store %init, %control[6] : i32, view<10xi32>
+  view.store %publish, %control[7] : i32, view<10xi32>
+  view.store %source, %control[8] : i32, view<10xi32>
+  view.store %zero32, %control[9] : i32, view<10xi32>
+  func.return
+}

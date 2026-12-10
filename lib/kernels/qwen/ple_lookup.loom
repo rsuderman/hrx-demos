@@ -25,14 +25,7 @@ func.decl pure @qwen4exp_ple_row_origin(%row: index) -> (offset)
 // Each head selects one original quantized row. The source hash owns
 // valid row IDs; offset arithmetic preserves addresses throughout the table.
 // Only selected activations expand, with F32 scale application and BF16 output.
-kernel.def @qwen4exp_ple_lookup() {
-  %tokens = config.get @loomify.model.token_capacity : index
-  %c1 = index.constant 1 : index
-  %units = target.execution.unit.count : index
-  %workers = func.call pure @qwen4exp_token_workers(%tokens, %c1, %units) : (index, index, index) -> (index)
-  %threads = index.constant 128 : index
-  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
-} launch(%span_arg: buffer, %ids_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
+func.def inline @qwen4exp_ple_lookup_rows(%cached: i1, %map_origin: offset, %cached_rows: index, %span_arg: buffer, %ids_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
   %span, %ids, %weight, %output = buffer.assume.noalias %span_arg, %ids_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer
   %capacity = config.get @loomify.model.token_capacity : index
   %end = func.call @qwen4exp_token_count(%span, %capacity) : (buffer, index) -> (index)
@@ -54,13 +47,22 @@ kernel.def @qwen4exp_ple_lookup() {
     %channel = index.mul %block, %width : index
     %origin = index.constant 0 : offset
     %block_bytes = index.constant 18 : offset
-    %id_view = buffer.view %ids[%origin] : buffer -> view<[%capacity]x16xi32>
     %output_view = buffer.view %output[%origin] : buffer -> view<[%capacity]x16x[%head_width]xbf16>
     scf.for %token = [%worker to %end step %workers] {
-      %id_i32 = view.load %id_view[%token, %head] : view<[%capacity]x16xi32> -> i32
-      %id_index = index.cast %id_i32 : i32 to index
-      %table_rows = config.get @qwen4exp.model.ple_table_rows : index
-      %id = index.assume %id_index [range(%id_index, 0, 320001535), lt(%id_index, %table_rows)] : index
+      %id = scf.if %cached -> (index) {
+        %slots = buffer.view %ids[%map_origin] : buffer -> view<[%capacity]x16xi64>
+        %slot = view.load %slots[%token, %head] : view<[%capacity]x16xi64> -> i64
+        %slot_index = index.cast %slot : i64 to index
+        %bounded = index.assume %slot_index [range(%slot_index, 0, 4194303), lt(%slot_index, %cached_rows)] : index
+        scf.yield %bounded : index
+      } else {
+        %id_view = buffer.view %ids[%origin] : buffer -> view<[%capacity]x16xi32>
+        %id_i32 = view.load %id_view[%token, %head] : view<[%capacity]x16xi32> -> i32
+        %id_index = index.cast %id_i32 : i32 to index
+        %table_rows = config.get @qwen4exp.model.ple_table_rows : index
+        %bounded = index.assume %id_index [range(%id_index, 0, 320001535), lt(%id_index, %table_rows)] : index
+        scf.yield %bounded : index
+      }
       %row_origin = func.call pure @qwen4exp_ple_row_origin(%id) : (index) -> (offset)
       %packed = scf.if %is_q8 -> (vector<32xbf16>) {
         %decoded = func.call @ggml.q8_0.values32(%weight, %row_origin, %block) : (buffer, offset, index) -> (vector<32xf32>)
@@ -75,6 +77,34 @@ kernel.def @qwen4exp_ple_lookup() {
       vector.store %packed, %output_view[%token, %head, %channel] : vector<32xbf16>, view<[%capacity]x16x[%head_width]xbf16>
     }
   }
+  func.return
+}
+
+kernel.def @qwen4exp_ple_lookup() {
+  %tokens = config.get @loomify.model.token_capacity : index
+  %c1 = index.constant 1 : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @qwen4exp_token_workers(%tokens, %c1, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %ids_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
+  %resident = scalar.constant false : i1
+  %zero = index.constant 0 : offset
+  %unused = index.constant 0 : index
+  func.call @qwen4exp_ple_lookup_rows(%resident, %zero, %unused, %span_arg, %ids_arg, %weight_arg, %output_arg) : (i1, offset, index, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @qwen4exp_ple_lookup_file() {
+  %tokens = config.get @loomify.model.token_capacity : index
+  %c1 = index.constant 1 : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @qwen4exp_token_workers(%tokens, %c1, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%map_origin: offset, %cached_rows: index, %span_arg: buffer, %ids_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
+  %cached = scalar.constant true : i1
+  func.call @qwen4exp_ple_lookup_rows(%cached, %map_origin, %cached_rows, %span_arg, %ids_arg, %weight_arg, %output_arg) : (i1, offset, index, buffer, buffer, buffer, buffer)
   kernel.return
 }
 

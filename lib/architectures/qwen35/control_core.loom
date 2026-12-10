@@ -9,7 +9,7 @@ func.decl @generation.full_packet_transfers(%metadata: buffer, %tokens: buffer) 
 
 func.decl @loomify.request.check(%condition: i1)
 
-func.decl import("runner") @execute_6(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>, %b4: ptr<@HalBuffer>, %b5: ptr<@HalBuffer>) -> (i64)
+func.decl @ordinary.submit_epoch(%control_state: buffer, %workload: i32, %stage: i32, %residual: ptr<@HalBuffer>, %metadata: ptr<@HalBuffer>, %origins: ptr<@HalBuffer>, %state: ptr<@HalBuffer>, %tokens: ptr<@HalBuffer>, %outputs: ptr<@HalBuffer>) -> (i64)
 
 func.decl import("runner") @feedback(%slot: i32, %source: ptr<@HalBuffer>, %offset: i64, %length: i64) -> (i64)
 
@@ -91,7 +91,7 @@ func.def public @epoch(%control_state: buffer, %workload: i32, %proposes: i32, %
   %singleton = scalar.cmpi eq, %workload, %one : i32
   %shape_stage = func.call @ordinary.shape_stage(%control_state, %workload, %prefill_stage) : (buffer, i32, i32) -> (i32)
   %stage = scf.select %singleton, %decode_stage, %shape_stage : i32
-  %completion = func.call @execute_6(%stage, %residual, %metadata, %origins, %state, %tokens, %outputs) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+  %completion = func.call @ordinary.submit_epoch(%control_state, %workload, %stage, %residual, %metadata, %origins, %state, %tokens, %outputs) : (buffer, i32, i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
   %has_output = scalar.cmpi ne, %output_count, %zero : i32
   scf.if %has_output {
     %count = scalar.extui %output_count : i32 to i64

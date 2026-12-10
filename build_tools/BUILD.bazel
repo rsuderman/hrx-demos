@@ -6,4 +6,5 @@ exports_files([
     "patches/hrx-unreachable-low-calls.patch",
     "patches/hrx-wide-ssa-encoding.patch",
     "patches/hrx-prepare-memory-limit.patch",
+    "patches/hrx-text-optional-storage.patch",
 ])

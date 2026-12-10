@@ -1,0 +1,60 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+config.def @loomify.model.token_capacity = 1 : index
+
+config.def @qwen4exp.model.ple_table_rows = 320001536 : index
+
+config.def @qwen4exp.model.ple_width = 160 : index
+
+config.def @qwen4exp.model.ple_embedding_tag = 20 : index
+
+kernel.decl @qwen4exp_ple_lookup_file() launch(%map_origin: offset, %cached_rows: index, %epoch: buffer, %map: buffer, %weights: buffer, %output: buffer)
+
+kernel.def @ple_iq4_clear_first_row() {
+  %one = index.constant 1 : index
+  %lanes = index.constant 90 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%weights: buffer) {
+  %origin = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %row = buffer.view %weights[%origin] : buffer -> view<90xi8>
+  %zero = scalar.constant 0 : i8
+  view.store %zero, %row[%lane] : i8, view<90xi8>
+  kernel.return
+}
+
+command.def @ple_iq4_file_actual() launch(%epoch: buffer, %scratch: buffer, %weights: buffer, %output: buffer) {
+  %map = index.constant 128 : offset
+  %slots = index.constant 2 : index
+  kernel.launch @ple_iq4_clear_first_row(%weights) : (buffer)
+  kernel.launch @qwen4exp_ple_lookup_file(%map, %slots, %epoch, %scratch, %weights, %output) : (offset, index, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @ple_iq4_file_expected(%epoch: buffer, %scratch: buffer, %weights: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %extent = index.constant 2560 : index
+  %row = buffer.view %output[%origin] : buffer -> view<2560xi16>
+  // IQ4_NL code 1 is -104. The F16 scale 0x1111 rounds the product to BF16 0xbd84.
+  %rounded = scalar.constant -17020 : i16
+  scf.for %element = [%zero to %extent step %one] {
+    view.store %rounded, %row[%element] : i16, view<2560xi16>
+  }
+  func.return
+}
+
+check.scenario @ple_file_iq4_lookup {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(1) : tensor<3xi32>
+    %scratch = check.generate.fill value(1) : tensor<32xi64>
+    %weights = check.generate.fill value(17) : tensor<180xi8>
+    %output = check.generate.fill value(-7) : tensor<2560xi16>
+    check.compare<@ple_iq4_file_actual, @ple_iq4_file_expected>(%epoch, %scratch, %weights, %output) : (tensor<3xi32>, tensor<32xi64>, tensor<180xi8>, tensor<2560xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2560xi16>
+    }
+  }
+  check.return
+}
