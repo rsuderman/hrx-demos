@@ -1,0 +1,115 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Packed projections are unpacked in activation space before convolution.
+kernel.decl @qwen38_rmsnorm_f32_prefill(%token_count$33: index) launch(%token_count$34: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @llm.embedding.rms_q8(%launch_rows: index) launch(%rows: index, %ids: buffer, %embedding: buffer, %epsilon: f32, %divisor: f32, %gamma: buffer, %residual: buffer, %normalized: buffer, %packed: buffer)
+
+func.decl pure @loomify.config.gdn_projections(%ordinal: index) -> (index, index, index, index, index, index, index, index, index, index)
+
+config.decl @loomify.model.hidden_size : index
+
+config.decl @qwen.model.hidden_capacity_bytes : index
+
+config.decl @qwen.model.hidden_q8_capacity_bytes : index
+
+config.decl @qwen.model.gdn_qkv_size : index
+
+config.decl @qwen.model.gdn_width : index
+
+config.decl @qwen.model.gdn_value_heads : index
+
+config.decl @qwen.model.gdn_key_heads : index
+
+config.decl @qwen.model.gdn_head_size : index
+
+config.decl @loomify.model.rms_epsilon : f32
+
+config.decl @loomify.model.embedding_weight_bytes : index
+
+config.decl @qwen.model.hidden_divisor : f32
+
+func.decl pure @loomify.config.gdn_grouped_qkvz(%ordinal: index) -> (index)
+
+template.decl @llm.gdn.project_inputs(%embedding_input: index, %token_count: index, %layer: index, %gdn_ordinal: index, %parameters: buffer, %residual: buffer, %token_count_data: buffer, %ids: buffer, %qkv: buffer, %z: buffer, %alpha: buffer, %beta: buffer)
+
+template.decl @llm.gdn.project_qkvz(%packed: index, %rows: index, %layer: index, %hidden: index, %qkv: index, %width: index, %groups: index, %head: index, %repeat: index, %qt: index, %zt: index, %qb: index, %zb: index, %parameters: buffer, %normal: buffer, %count: buffer, %mixed: buffer, %z: buffer)
+
+template.decl @llm.gdn.unpack_grouped_qkvz(%rows: index, %groups: index, %head: index, %repeat: index, %count: buffer, %packed: buffer, %qkv: buffer, %z: buffer)
+
+template.decl @llm.gdn.unpack_grouped_beta_alpha(%rows: index, %groups: index, %repeat: index, %count: buffer, %packed: buffer, %alpha: buffer, %beta: buffer)
+
+func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
+
+template.decl @llm.projection.matrix(%rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.matrix_pair(%rows: index, %input_width: index, %left_width: index, %right_width: index, %left_tag: index, %right_tag: index, %left_bytes: index, %right_bytes: index, %count: buffer, %input: buffer, %left: view<[%left_bytes]xi8>, %right: view<[%right_bytes]xi8>, %left_output: buffer, %right_output: buffer)
+
+template.def<@llm.gdn.project_qkvz> @llm_gdn_project_packed_qkvz(%packed: index, %rows: index, %layer: index, %hidden: index, %qkv: index, %width: index, %groups: index, %head: index, %repeat: index, %qt: index, %zt: index, %qb: index, %zb: index, %parameters: buffer, %normal: buffer, %count: buffer, %mixed: buffer, %z: buffer) where [eq(%packed, 1)] {
+  %channels = index.add %qkv, %width : index
+  %word = index.constant 4 : offset
+  %row_bytes = index.scale %channels, %word : index, offset -> offset
+  %physical_rows = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %bytes = index.scale %physical_rows, %row_bytes : index, offset -> offset
+  %data = buffer.alloca<global> align(256) %bytes : buffer
+  %weight = command.parameter %parameters, "blk.{}.ssm_in.weight"[%layer] : view<[%qb]xi8>
+  template.apply<@llm.projection.matrix>(%rows, %hidden, %channels, %qt, %qb, %count, %normal, %weight, %data) : (index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, buffer)
+  template.apply<@llm.gdn.unpack_grouped_qkvz>(%rows, %groups, %head, %repeat, %count, %data, %mixed, %z) : (index, index, index, index, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+template.def<@llm.gdn.project_qkvz> @llm_gdn_project_split_qkvz(%packed: index, %rows: index, %layer: index, %hidden: index, %qkv: index, %width: index, %groups: index, %head: index, %repeat: index, %qt: index, %zt: index, %qb: index, %zb: index, %parameters: buffer, %normal: buffer, %count: buffer, %mixed: buffer, %z: buffer) where [eq(%packed, 0)] {
+  %qw = command.parameter %parameters, "blk.{}.attn_qkv.weight"[%layer] : view<[%qb]xi8>
+  %zw = command.parameter %parameters, "blk.{}.attn_gate.weight"[%layer] : view<[%zb]xi8>
+  template.apply<@llm.projection.matrix_pair>(%rows, %hidden, %qkv, %width, %qt, %zt, %qb, %zb, %count, %normal, %qw, %zw, %mixed, %z) : (index, index, index, index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, view<[%zb]xi8>, buffer, buffer)
+  template.return
+}
+
+template.def<@llm.gdn.project_inputs> priority(10) @llm_gdn_project_grouped(%embedding_input: index, %token_count: index, %layer: index, %gdn_ordinal: index, %parameters: buffer, %residual: buffer, %token_count_data: buffer, %ids: buffer, %qkv: buffer, %z: buffer, %alpha: buffer, %beta: buffer) {
+  %qkv_tag, %gate_tag, %alpha_tag, %beta_tag, %output_tag, %shape_gdn_qkv_weight_bytes, %shape_gdn_gate_weight_bytes, %shape_gdn_alpha_weight_bytes, %shape_gdn_beta_weight_bytes, %shape_projection_weight_bytes = func.call pure @loomify.config.gdn_projections(%gdn_ordinal) : (index) -> (index, index, index, index, index, index, index, index, index, index)
+  %packed_layout = func.call pure @loomify.config.gdn_grouped_qkvz(%gdn_ordinal) : (index) -> (index)
+  %zero = index.constant 0 : index
+  %shape_hidden_size = config.get @loomify.model.hidden_size : index
+  %shape_hidden_capacity_bytes = config.get @qwen.model.hidden_capacity_bytes : index
+  %shape_hidden_q8_capacity_bytes = config.get @qwen.model.hidden_q8_capacity_bytes : index
+  %token_capacity = index.constant 512 : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
+  %qkv_size = config.get @qwen.model.gdn_qkv_size : index
+  %gdn_size = config.get @qwen.model.gdn_width : index
+  %gate_size = config.get @qwen.model.gdn_value_heads : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %hidden_q8_bytes = index.cast %shape_hidden_q8_capacity_bytes : index to offset
+  %groups = config.get @qwen.model.gdn_key_heads : index
+  %head = config.get @qwen.model.gdn_head_size : index
+  %repeat = index.div %gate_size, %groups : index
+  %hidden_bytes = index.cast %shape_hidden_capacity_bytes : index to offset
+  %normalized = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %attention_norm_weight = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%shape_hidden_size]xf32>
+  %fused = index.cmp ne, %embedding_input, %zero : index
+  scf.if %fused {
+    %bytes = config.get @loomify.model.embedding_weight_bytes : index
+    %divisor = config.get @qwen.model.hidden_divisor : f32
+    %embedding = command.parameter %parameters, "token_embd.weight" : view<[%bytes]xi8>
+    %packed = buffer.alloca<global> align(256) %hidden_q8_bytes : buffer
+    kernel.launch @llm.embedding.rms_q8[%token_count](%token_count, %ids, %embedding, %epsilon, %divisor, %attention_norm_weight, %residual, %normalized, %packed) : [index](index, buffer, view<[%bytes]xi8>, f32, f32, view<[%shape_hidden_size]xf32>, buffer, buffer, buffer)
+  } else {
+    kernel.launch @qwen38_rmsnorm_f32_prefill[%token_count](%token_capacity, %epsilon, %residual, %attention_norm_weight, %normalized) : [index](index, f32, buffer, view<[%shape_hidden_size]xf32>, buffer)
+  }
+  command.concurrent {
+    command.serial {
+      template.apply<@llm.gdn.project_qkvz>(%packed_layout, %token_count, %layer, %hidden_size, %qkv_size, %gdn_size, %groups, %head, %repeat, %qkv_tag, %gate_tag, %shape_gdn_qkv_weight_bytes, %shape_gdn_gate_weight_bytes, %parameters, %normalized, %token_count_data, %qkv, %z) : (index, index, index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+    }
+    command.serial {
+      %ba_width = index.add %gate_size, %gate_size : index
+      %word = index.constant 4 : offset
+      %row_bytes = index.scale %ba_width, %word : index, offset -> offset
+      %physical_rows = func.call pure @llm.projection.matrix_output_rows(%token_count) : (index) -> (index)
+      %bytes = index.scale %physical_rows, %row_bytes : index, offset -> offset
+      %ba = buffer.alloca<global> align(256) %bytes : buffer
+      %weight = command.parameter %parameters, "blk.{}.ssm_ba.weight"[%layer] : view<[%shape_gdn_alpha_weight_bytes]xi8>
+      template.apply<@llm.projection.matrix>(%token_count, %hidden_size, %ba_width, %alpha_tag, %shape_gdn_alpha_weight_bytes, %token_count_data, %normalized, %weight, %ba) : (index, index, index, index, index, buffer, buffer, view<[%shape_gdn_alpha_weight_bytes]xi8>, buffer)
+      template.apply<@llm.gdn.unpack_grouped_beta_alpha>(%token_count, %groups, %repeat, %token_count_data, %ba, %alpha, %beta) : (index, index, index, buffer, buffer, buffer, buffer)
+    }
+  }
+  template.return
+}

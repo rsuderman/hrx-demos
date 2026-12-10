@@ -8,19 +8,21 @@
 namespace hrx::model {
 // Intersection of the existing 256/top8 router, indexed projections and
 // Qwen hybrid layout. These are operation bounds, not checkpoint identities.
-inline bool CheckQwen35MoeCapabilities(const ModelDescriptor &m,
+inline bool CheckRoutedGdnCapabilities(const ModelDescriptor &m, bool grouped,
                                        std::string *error) {
   auto fail = [&](const std::string &why) {
     if (error)
-      *error = "Qwen35MoE capability: " + why;
+      *error = m.family + " capability: " + why;
     return false;
   };
   const auto E = m.embedding_width;
   if (E < 2048 || E > 3072 || E % 256)
     return fail("hidden width must be 2048..3072, multiple of 256");
-  if (!m.routed_experts || m.routed_experts->expert_count != 256 ||
-      m.routed_experts->experts_per_token != 8)
-    return fail("routing requires 256 experts and top8");
+  const uint64_t experts = grouped ? 512 : 256;
+  if (!m.routed_experts || m.routed_experts->expert_count != experts ||
+      m.routed_experts->experts_per_token != (grouped ? 10u : 8u))
+    return fail(grouped ? "routing requires 512 experts and top10"
+                        : "routing requires 256 experts and top8");
   const auto F = m.routed_experts->feed_forward_width;
   if (!((F >= 512 && F <= 1024 && F % 256 == 0) || F == 1536))
     return fail(
@@ -42,6 +44,9 @@ inline bool CheckQwen35MoeCapabilities(const ModelDescriptor &m,
   if (!Q || Q > 32 || !K || K > 4 || Q % K)
     return fail(
         "attention requires query heads 1..32 divisible by KV heads 1..4");
+  if (grouped && (E != 2048 || F != 512 || Q != 16 || K != 2 ||
+                  ssm.value_heads != 32 || m.rope.width != 64))
+    return fail("unsupported grouped GDN geometry");
   for (size_t i = 0; i < m.layers.size(); ++i) {
     const auto &layer = m.layers[i];
     if (layer.index != i || layer.feed_forward_width != F ||
@@ -70,7 +75,8 @@ inline bool CheckQwen35MoeCapabilities(const ModelDescriptor &m,
       const bool down = std::string(role).find("down") != std::string::npos;
       const bool gate = std::string(role) == "expert_gate";
       const auto tag = t.storage_type;
-      const bool valid_tag = expert
+      const bool valid_tag = grouped ? (tag == 12 || tag == 14)
+                             : expert
                                  ? (tag == 12 || tag == 14 ||
                                     (!gate && tag == 8) || (down && tag == 13))
                                  : (tag == 12 || tag == 14 || tag == 8);
@@ -88,12 +94,12 @@ inline bool CheckQwen35MoeCapabilities(const ModelDescriptor &m,
       }
       const uint64_t input = down ? F : E, output = down ? E : F;
       if (t.rank != (expert ? 3u : 2u) ||
-          t.normalized_extents != std::array<int64_t, 4>{int64_t(input),
-                                                         int64_t(output),
-                                                         expert ? 256 : 1, 1})
+          t.normalized_extents !=
+              std::array<int64_t, 4>{int64_t(input), int64_t(output),
+                                     expert ? int64_t(experts) : 1, 1})
         return fail(label + " tensor shape disagrees with configured widths");
       uint64_t bytes;
-      if (!EncodedTensorByteSize(tag, input, output * (expert ? 256 : 1),
+      if (!EncodedTensorByteSize(tag, input, output * (expert ? experts : 1),
                                  &bytes) ||
           bytes != t.byte_size)
         return fail(label +

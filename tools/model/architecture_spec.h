@@ -124,6 +124,7 @@ struct DecoderMixer {
   bool require_all_tensors = false;
   bool decision_policy = false;
   bool gated_delta = false;
+  bool grouped_gdn_inputs = false;
   bool repeated_loop = false;
 };
 enum class TextVision { kNone, kSections, kInterleavedSections };

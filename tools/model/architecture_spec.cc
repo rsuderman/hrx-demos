@@ -147,6 +147,12 @@ constexpr ArchitectureSpec GatedDeltaDecoder(const char *family, bool routed) {
   }
   return s;
 }
+constexpr ArchitectureSpec Qwen3NextDecoder() {
+  auto s = GatedDeltaDecoder("qwen3next", true);
+  s.rotary = DecoderRotary::kPlain;
+  s.mixer.grouped_gdn_inputs = true;
+  return s;
+}
 constexpr ArchitectureSpec Qwen4ExpDecoder() {
   auto s = GatedDeltaDecoder("qwen4exp", true);
   s.context_limit = 262144;
@@ -453,6 +459,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        true},
       GatedDeltaDecoder("qwen35", false),
       GatedDeltaDecoder("qwen35moe", true),
+      Qwen3NextDecoder(),
       Qwen4ExpDecoder(),
       DecisionDecoder(),
       {"qwen3", "qwen3", kHeadNormalizedAttention, DecoderRotary::kYarn,
@@ -629,7 +636,7 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
     if (spec && spec->mixer.gated_delta &&
         d.kind == LayerKind::kGatedDeltaNet) {
       d.recurrent_ordinal = recurrent_count++;
-      BindGatedDeltaLayer(l, m, d);
+      BindGatedDeltaLayer(l, m, d, spec->mixer.grouped_gdn_inputs);
       continue;
     }
     d.attention_ordinal = attention_count++;
@@ -884,7 +891,7 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   if (mixed)
     ReadPaddedDecoderFacts(l, m);
   if (gated)
-    ReadGatedDeltaFacts(l, m);
+    ReadGatedDeltaFacts(l, m, spec.rotary != DecoderRotary::kPlain);
   if (low_rank) {
     m.rope.longrope_amplitude = float(l.Real("rope.scaling.attn_factor", 1));
     const auto &ranks = *m.low_rank_attention;
@@ -1083,7 +1090,7 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   }
   if (gated && spec.ffn == FeedForward::kRouted) {
     std::string error;
-    if (!CheckQwen35MoeCapabilities(m, &error))
+    if (!CheckRoutedGdnCapabilities(m, spec.mixer.grouped_gdn_inputs, &error))
       l.Fail(error);
   }
   for (const auto &t : l.catalog.tensors) {

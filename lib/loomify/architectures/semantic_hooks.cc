@@ -354,6 +354,7 @@ bool EmitGatedDeltaFacts(Producer &p, const model::ModelDescriptor &m,
                     uint64_t out, std::initializer_list<uint32_t> tags) {
     return p.Tensor(bindings, role, in, out, tags, layer);
   };
+  const bool grouped = spec.mixer.grouped_gdn_inputs;
   const bool routed = spec.ffn == model::FeedForward::kRouted;
   if (!m.ssm || m.layers.empty() || m.layers.size() > 64 ||
       (m.stored_layer_count && m.stored_layer_count < m.layers.size()))
@@ -381,7 +382,8 @@ bool EmitGatedDeltaFacts(Producer &p, const model::ModelDescriptor &m,
     if (!Sum(sections, section, &sections))
       return Fail(error, "overflowing Qwen rotary sections");
   uint64_t section_width;
-  if (!Product(2, sections, &section_width) || section_width != m.rope.width)
+  if (!grouped &&
+      (!Product(2, sections, &section_width) || section_width != m.rope.width))
     return Fail(error, "inconsistent Qwen rotary sections");
   uint64_t attention_width, query_gate_width, kv_width;
   if (!Product(QH, H, &attention_width) ||
@@ -396,13 +398,13 @@ bool EmitGatedDeltaFacts(Producer &p, const model::ModelDescriptor &m,
       expected_history != m.ssm->convolution_history_elements ||
       expected_state != m.ssm->recurrent_state_elements)
     return Fail(error, "inconsistent or overflowing Qwen recurrent geometry");
-  if (routed && !model::CheckQwen35MoeCapabilities(m, error))
+  if (routed && !model::CheckRoutedGdnCapabilities(m, grouped, error))
     return false;
   if (!routed && m.routed_experts)
     return Fail(error, "dense Qwen35 cannot consume routed experts");
   uint64_t gdn_count = 0, attention_count = 0;
   std::vector<std::vector<uint64_t>> routes, ffn, attention_projections,
-      gdn_projections, experts, shared;
+      gdn_projections, gdn_layouts, experts, shared;
   for (size_t slot = 0; slot < m.layers.size(); ++slot) {
     const auto &l = m.layers[slot];
     layer = l.index;
@@ -418,9 +420,11 @@ bool EmitGatedDeltaFacts(Producer &p, const model::ModelDescriptor &m,
       if (!p.Tensor(t, "expert_router", E, X, {0}, l.index, 2) ||
           !BindExpertMatrices(p, l, E, F, X, experts, {12, 14}, {12, 14, 8},
                               {12, 13, 14, 8}) ||
-          !p.Tensor(t, "shared_router", E, 1, {0}, l.index,
-                    Role(t, "shared_router") ? Role(t, "shared_router")->rank
-                                             : 1))
+          !(grouped ? p.Tensor(t, "shared_router", E, 1, {1}, l.index, 1)
+                    : p.Tensor(t, "shared_router", E, 1, {0}, l.index,
+                               Role(t, "shared_router")
+                                   ? Role(t, "shared_router")->rank
+                                   : 1)))
         return false;
       FfnValues values;
       if (!BindSharedFfn(p, l, E, F, &values, {12, 14, 8}))
@@ -434,26 +438,47 @@ bool EmitGatedDeltaFacts(Producer &p, const model::ModelDescriptor &m,
         return Fail(error,
                     "Qwen recurrent ordinal disagrees with descriptor order");
       routes.push_back({1, l.index, gdn_count++});
-      if (!tensor(t, "recurrent_qkv", E, QKV, {}) ||
-          !tensor(t, "recurrent_gate", E, W, {}) ||
-          !tensor(t, "convolution", m.ssm->convolution_kernel, QKV, {0}) ||
+      if (!tensor(t, "convolution", m.ssm->convolution_kernel, QKV, {0}) ||
           !tensor(t, "dt_bias", G, 1, {0}) || !tensor(t, "decay", G, 1, {0}) ||
-          !tensor(t, "alpha", E, G, {}) || !tensor(t, "beta", E, G, {}) ||
           !tensor(t, "recurrent_norm", D, 1, {0}) ||
           !tensor(t, "recurrent_output", W, E, {}))
         return false;
-      const auto &qkv = *Role(t, "recurrent_qkv"),
-                 &gate = *Role(t, "recurrent_gate"), &alpha = *Role(t, "alpha"),
-                 &beta = *Role(t, "beta"),
-                 &output = *Role(t, "recurrent_output");
-      if (!BuildGdnProjectionConfig(
-              p,
-              {E, QKV, W, G, qkv.storage_type, gate.storage_type,
-               alpha.storage_type, beta.storage_type, output.storage_type,
-               qkv.byte_size, gate.byte_size, alpha.byte_size, beta.byte_size,
-               output.byte_size},
-              gdn_projections))
-        return false;
+      const auto &output = *Role(t, "recurrent_output");
+      if (grouped) {
+        const bool packed = Role(t, "grouped_qkvz") != nullptr;
+        CanonicalProjectionFacts qkv, gate{}, ba;
+        if (!p.CanonicalProjection(t, packed ? "grouped_qkvz" : "recurrent_qkv",
+                                   E, QKV + (packed ? W : 0), l.index, &qkv) ||
+            (!packed && !p.CanonicalProjection(t, "recurrent_gate", E, W,
+                                               l.index, &gate)) ||
+            !p.CanonicalProjection(t, "grouped_beta_alpha", E, 2 * G, l.index,
+                                   &ba))
+          return false;
+        if (packed && (Role(t, "recurrent_qkv") || Role(t, "recurrent_gate")))
+          return Fail(error, "ambiguous grouped and split GDN projections");
+        gdn_projections.push_back({qkv.storage_tag, gate.storage_tag,
+                                   ba.storage_tag, 0, output.storage_type,
+                                   qkv.weight_bytes, gate.weight_bytes,
+                                   ba.weight_bytes, 0, output.byte_size});
+        p.Projection(output, W, E);
+        gdn_layouts.push_back({packed ? 1u : 0u});
+      } else {
+        if (!tensor(t, "recurrent_qkv", E, QKV, {}) ||
+            !tensor(t, "recurrent_gate", E, W, {}) ||
+            !tensor(t, "alpha", E, G, {}) || !tensor(t, "beta", E, G, {}))
+          return false;
+        const auto &qkv = *Role(t, "recurrent_qkv"),
+                   &gate = *Role(t, "recurrent_gate"),
+                   &alpha = *Role(t, "alpha"), &beta = *Role(t, "beta");
+        if (!BuildGdnProjectionConfig(
+                p,
+                {E, QKV, W, G, qkv.storage_type, gate.storage_type,
+                 alpha.storage_type, beta.storage_type, output.storage_type,
+                 qkv.byte_size, gate.byte_size, alpha.byte_size, beta.byte_size,
+                 output.byte_size},
+                gdn_projections))
+          return false;
+      }
     } else if (l.kind == model::LayerKind::kAttention) {
       if (!l.attention_ordinal || *l.attention_ordinal != attention_count ||
           l.recurrent_ordinal)
@@ -484,7 +509,6 @@ bool EmitGatedDeltaFacts(Producer &p, const model::ModelDescriptor &m,
   // layer ratio. Both lookup products currently require at least one row.
   if (!gdn_count || gdn_count > 48 || !attention_count || attention_count > 16)
     return Fail(error, "unsupported Qwen recurrent/attention ordinal counts");
-  const auto pool = layout.pool_capacity;
   RecurrentSizes recurrent;
   uint64_t layer_bytes, state_bytes;
   uint64_t plane_token_bytes, all_token_bytes, capacity_bytes, private_stride,
@@ -594,6 +618,12 @@ bool EmitGatedDeltaFacts(Producer &p, const model::ModelDescriptor &m,
   p.Lookup("loomify.config.layer_route", routes);
   p.Lookup("loomify.config.attention_projections", attention_projections);
   p.Lookup("loomify.config.gdn_projections", gdn_projections);
+  if (grouped) {
+    p.Lookup("loomify.config.gdn_grouped_qkvz", gdn_layouts);
+    p.Index("llm.experts.bf16.expert_count", m.routed_experts->expert_count);
+    p.Index("llm.experts.bf16.active_experts",
+            m.routed_experts->experts_per_token);
+  }
   if (routed) {
     p.Index("loomify.model.expert_count", m.routed_experts->expert_count);
     p.Index("loomify.model.experts_per_token",

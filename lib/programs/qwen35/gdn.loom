@@ -93,61 +93,31 @@ command.def public @qwen38_gdn_embedded_prefill(%token_count: index, %schedule_t
   command.return
 }
 
-command.def @qwen38_gdn_layer_prefill_body(%embedding_input: index, %token_count: index, %schedule_token_count: index, %layer: index, %gdn_ordinal: index, %verification_depth: index, %span_capacity: index) launch(%parameters: buffer, %residual: buffer, %gdn_state: buffer, %token_count_data: buffer, %transition_capture: buffer, %rows: buffer, %ids: buffer) where [range(%embedding_input, 0, 1), range(%token_count, 1, 512), range(%schedule_token_count, 1, 512), range(%layer, 0, 63), range(%gdn_ordinal, 0, 47), eq(%verification_depth, 0), range(%span_capacity, 1, 64)] {
+template.decl @llm.gdn.project_inputs(%embedding_input: index, %token_count: index, %layer: index, %gdn_ordinal: index, %parameters: buffer, %residual: buffer, %token_count_data: buffer, %ids: buffer, %qkv: buffer, %z: buffer, %alpha: buffer, %beta: buffer)
+
+template.def<@llm.gdn.project_inputs> @qwen_gdn_project_split(%embedding_input: index, %token_count: index, %layer: index, %gdn_ordinal: index, %parameters: buffer, %residual: buffer, %token_count_data: buffer, %ids: buffer, %qkv: buffer, %z: buffer, %alpha: buffer, %beta: buffer) {
   %qkv_tag, %gate_tag, %alpha_tag, %beta_tag, %output_tag, %shape_gdn_qkv_weight_bytes, %shape_gdn_gate_weight_bytes, %shape_gdn_alpha_weight_bytes, %shape_gdn_beta_weight_bytes, %shape_projection_weight_bytes = func.call pure @loomify.config.gdn_projections(%gdn_ordinal) : (index) -> (index, index, index, index, index, index, index, index, index, index)
   %canonical = index.constant 1 : index
   %zero = index.constant 0 : index
   %origin = index.constant 0 : offset
   %fixed_count = scalar.constant -1 : i32
   %shape_hidden_size = config.get @loomify.model.hidden_size : index
-  %shape_gdn_value_heads = config.get @qwen.model.gdn_value_heads : index
-  %shape_gdn_head_size = config.get @qwen.model.gdn_head_size : index
-  %conv_taps = config.get @qwen.model.gdn_convolution_taps : index
-  %shape_gdn_conv_elements = config.get @qwen.model.gdn_conv_elements : index
-  %shape_gdn_recurrent_bytes = config.get @qwen.model.gdn_recurrent_bytes : index
-  %shape_gdn_history_bytes = config.get @qwen.model.gdn_history_bytes : index
   %shape_hidden_capacity_bytes = config.get @qwen.model.hidden_capacity_bytes : index
   %shape_hidden_q8_capacity_bytes = config.get @qwen.model.hidden_q8_capacity_bytes : index
-  %shape_qkv_capacity_bytes = config.get @qwen.model.qkv_capacity_bytes : index
-  %shape_projection_capacity_bytes = config.get @qwen.model.projection_capacity_bytes : index
-  %shape_gdn_gate_capacity_bytes = config.get @qwen.model.gdn_gate_capacity_bytes : index
   %token_capacity = index.constant 512 : index
   %hidden_size = config.get @loomify.model.hidden_size : index
   %qkv_size = config.get @qwen.model.gdn_qkv_size : index
   %gdn_size = config.get @qwen.model.gdn_width : index
   %gate_size = config.get @qwen.model.gdn_value_heads : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %hidden_bytes = index.cast %shape_hidden_capacity_bytes : index to offset
+  %normalized = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %hidden_q8_bytes = index.cast %shape_hidden_q8_capacity_bytes : index to offset
   %attention_gate_weight = command.parameter %parameters, "blk.{}.attn_gate.weight"[%layer] : view<[%shape_gdn_gate_weight_bytes]xi8>
   %attention_norm_weight = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%shape_hidden_size]xf32>
   %qkv_weight = command.parameter %parameters, "blk.{}.attn_qkv.weight"[%layer] : view<[%shape_gdn_qkv_weight_bytes]xi8>
-  %ssm_a = command.parameter %parameters, "blk.{}.ssm_a"[%layer] : view<[%shape_gdn_value_heads]xf32>
   %alpha_weight = command.parameter %parameters, "blk.{}.ssm_alpha.weight"[%layer] : view<[%shape_gdn_alpha_weight_bytes]xi8>
   %beta_weight = command.parameter %parameters, "blk.{}.ssm_beta.weight"[%layer] : view<[%shape_gdn_beta_weight_bytes]xi8>
-  %conv_weight = command.parameter %parameters, "blk.{}.ssm_conv1d.weight"[%layer] : view<[%shape_gdn_conv_elements]xf32>
-  %dt_bias = command.parameter %parameters, "blk.{}.ssm_dt.bias"[%layer] : view<[%shape_gdn_value_heads]xf32>
-  %ssm_norm_weight = command.parameter %parameters, "blk.{}.ssm_norm.weight"[%layer] : view<[%shape_gdn_head_size]xf32>
-  %ssm_output_weight = command.parameter %parameters, "blk.{}.ssm_out.weight"[%layer] : view<[%shape_projection_weight_bytes]xi8>
-  %recurrent_state_bytes = index.cast %shape_gdn_recurrent_bytes : index to offset
-  %conv_history_bytes = index.cast %shape_gdn_history_bytes : index to offset
-  %gdn_layer_state_bytes, %recurrent_state_offset, %conv_history_offset = buffer.pack [align(256) %recurrent_state_bytes, align(256) %conv_history_bytes] : offset
-  %layer_state_offset = index.scale %gdn_ordinal, %gdn_layer_state_bytes : index, offset -> offset
-  %layer_recurrent_state_offset = index.add %layer_state_offset, %recurrent_state_offset : offset
-  %layer_conv_history_offset = index.add %layer_state_offset, %conv_history_offset : offset
-  %hidden_bytes = index.cast %shape_hidden_capacity_bytes : index to offset
-  %hidden_q8_bytes = index.cast %shape_hidden_q8_capacity_bytes : index to offset
-  %qkv_bytes = index.cast %shape_qkv_capacity_bytes : index to offset
-  %gdn_bytes = index.cast %shape_projection_capacity_bytes : index to offset
-  %gate_bytes = index.cast %shape_gdn_gate_capacity_bytes : index to offset
-  %qk_norm_bytes = index.constant 65536 : offset
-  %normalized = buffer.alloca<global> align(256) %hidden_bytes : buffer
-  %qkv = buffer.alloca<global> align(256) %qkv_bytes : buffer
-  %z = buffer.alloca<global> align(256) %gdn_bytes : buffer
-  %alpha = buffer.alloca<global> align(256) %gate_bytes : buffer
-  %beta = buffer.alloca<global> align(256) %gate_bytes : buffer
-  %qkv_silu = buffer.alloca<global> align(256) %qkv_bytes : buffer
-  %qk_inverse_norm = buffer.alloca<global> align(256) %qk_norm_bytes : buffer
-  %raw_gdn = buffer.alloca<global> align(256) %gdn_bytes : buffer
-  %attention_output = buffer.alloca<global> align(256) %hidden_bytes : buffer
   %qkv_matrix = func.call pure @llm.projection.regular_eligible(%token_count, %hidden_size, %qkv_size, %qkv_tag) : (index, index, index, index) -> (i1)
   %z_matrix = func.call pure @llm.projection.regular_eligible(%token_count, %hidden_size, %gdn_size, %gate_tag) : (index, index, index, index) -> (i1)
   %alpha_raw = func.call pure @llm.projection.raw_tag(%alpha_tag) : (index) -> (i1)
@@ -214,6 +184,54 @@ command.def @qwen38_gdn_layer_prefill_body(%embedding_input: index, %token_count
       template.apply<@llm.projection.canonical_rows_prepacked>(%token_count, %token_capacity, %hidden_size, %gate_size, %beta_tag, %shape_gdn_beta_weight_bytes, %token_count_data, %normalized, %normalized_q8, %beta_weight, %beta) : (index, index, index, index, index, index, buffer, buffer, buffer, view<[%shape_gdn_beta_weight_bytes]xi8>, buffer)
     }
   }
+  template.return
+}
+
+command.def @qwen38_gdn_layer_prefill_body(%embedding_input: index, %token_count: index, %schedule_token_count: index, %layer: index, %gdn_ordinal: index, %verification_depth: index, %span_capacity: index) launch(%parameters: buffer, %residual: buffer, %gdn_state: buffer, %token_count_data: buffer, %transition_capture: buffer, %rows: buffer, %ids: buffer) where [range(%embedding_input, 0, 1), range(%token_count, 1, 512), range(%schedule_token_count, 1, 512), range(%layer, 0, 63), range(%gdn_ordinal, 0, 47), eq(%verification_depth, 0), range(%span_capacity, 1, 64)] {
+  %qkv_tag, %gate_tag, %alpha_tag, %beta_tag, %output_tag, %shape_gdn_qkv_weight_bytes, %shape_gdn_gate_weight_bytes, %shape_gdn_alpha_weight_bytes, %shape_gdn_beta_weight_bytes, %shape_projection_weight_bytes = func.call pure @loomify.config.gdn_projections(%gdn_ordinal) : (index) -> (index, index, index, index, index, index, index, index, index, index)
+  %canonical = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %fixed_count = scalar.constant -1 : i32
+  %shape_gdn_value_heads = config.get @qwen.model.gdn_value_heads : index
+  %shape_gdn_head_size = config.get @qwen.model.gdn_head_size : index
+  %conv_taps = config.get @qwen.model.gdn_convolution_taps : index
+  %shape_gdn_conv_elements = config.get @qwen.model.gdn_conv_elements : index
+  %shape_gdn_recurrent_bytes = config.get @qwen.model.gdn_recurrent_bytes : index
+  %shape_gdn_history_bytes = config.get @qwen.model.gdn_history_bytes : index
+  %shape_hidden_capacity_bytes = config.get @qwen.model.hidden_capacity_bytes : index
+  %shape_qkv_capacity_bytes = config.get @qwen.model.qkv_capacity_bytes : index
+  %shape_projection_capacity_bytes = config.get @qwen.model.projection_capacity_bytes : index
+  %shape_gdn_gate_capacity_bytes = config.get @qwen.model.gdn_gate_capacity_bytes : index
+  %token_capacity = index.constant 512 : index
+  %hidden_size = config.get @loomify.model.hidden_size : index
+  %gdn_size = config.get @qwen.model.gdn_width : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %ssm_a = command.parameter %parameters, "blk.{}.ssm_a"[%layer] : view<[%shape_gdn_value_heads]xf32>
+  %conv_weight = command.parameter %parameters, "blk.{}.ssm_conv1d.weight"[%layer] : view<[%shape_gdn_conv_elements]xf32>
+  %dt_bias = command.parameter %parameters, "blk.{}.ssm_dt.bias"[%layer] : view<[%shape_gdn_value_heads]xf32>
+  %ssm_norm_weight = command.parameter %parameters, "blk.{}.ssm_norm.weight"[%layer] : view<[%shape_gdn_head_size]xf32>
+  %ssm_output_weight = command.parameter %parameters, "blk.{}.ssm_out.weight"[%layer] : view<[%shape_projection_weight_bytes]xi8>
+  %recurrent_state_bytes = index.cast %shape_gdn_recurrent_bytes : index to offset
+  %conv_history_bytes = index.cast %shape_gdn_history_bytes : index to offset
+  %gdn_layer_state_bytes, %recurrent_state_offset, %conv_history_offset = buffer.pack [align(256) %recurrent_state_bytes, align(256) %conv_history_bytes] : offset
+  %layer_state_offset = index.scale %gdn_ordinal, %gdn_layer_state_bytes : index, offset -> offset
+  %layer_recurrent_state_offset = index.add %layer_state_offset, %recurrent_state_offset : offset
+  %layer_conv_history_offset = index.add %layer_state_offset, %conv_history_offset : offset
+  %hidden_bytes = index.cast %shape_hidden_capacity_bytes : index to offset
+  %qkv_bytes = index.cast %shape_qkv_capacity_bytes : index to offset
+  %gdn_bytes = index.cast %shape_projection_capacity_bytes : index to offset
+  %gate_bytes = index.cast %shape_gdn_gate_capacity_bytes : index to offset
+  %qk_norm_bytes = index.constant 65536 : offset
+  %qkv = buffer.alloca<global> align(256) %qkv_bytes : buffer
+  %z = buffer.alloca<global> align(256) %gdn_bytes : buffer
+  %alpha = buffer.alloca<global> align(256) %gate_bytes : buffer
+  %beta = buffer.alloca<global> align(256) %gate_bytes : buffer
+  %qkv_silu = buffer.alloca<global> align(256) %qkv_bytes : buffer
+  %qk_inverse_norm = buffer.alloca<global> align(256) %qk_norm_bytes : buffer
+  %raw_gdn = buffer.alloca<global> align(256) %gdn_bytes : buffer
+  %attention_output = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  template.apply<@llm.gdn.project_inputs>(%embedding_input, %token_count, %layer, %gdn_ordinal, %parameters, %residual, %token_count_data, %ids, %qkv, %z, %alpha, %beta) : (index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   template.apply<@llm.gdn.convolution>(%schedule_token_count, %span_capacity, %conv_taps, %shape_gdn_conv_elements, %token_count_data, %rows, %layer_conv_history_offset, %epsilon, %qkv, %conv_weight, %gdn_state, %qkv_silu, %qk_inverse_norm) : (index, index, index, index, buffer, buffer, offset, f32, buffer, view<[%shape_gdn_conv_elements]xf32>, buffer, buffer, buffer)
   kernel.launch @qwen08_gdn_clear_raw[%token_count](%token_count, %raw_gdn) : [index](index, buffer)
   template.apply<@llm.gdn.recurrence>(%schedule_token_count, %span_capacity, %epsilon, %shape_gdn_value_heads, %token_count_data, %rows, %layer_recurrent_state_offset, %qkv_silu, %qk_inverse_norm, %alpha, %beta, %ssm_a, %dt_bias, %gdn_state, %raw_gdn) : (index, index, f32, index, buffer, buffer, offset, buffer, buffer, buffer, buffer, view<[%shape_gdn_value_heads]xf32>, view<[%shape_gdn_value_heads]xf32>, buffer, buffer)

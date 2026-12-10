@@ -51,3 +51,11 @@ filegroup(
         "//lib/kernels/qwen/gdn:repeated_heads.loom",
     ],
 )
+
+filegroup(
+    name = "grouped_gdn_projection_sources",
+    srcs = [
+        ":grouped_gdn_sources",
+        "gdn_grouped_inputs.loom",
+    ],
+)

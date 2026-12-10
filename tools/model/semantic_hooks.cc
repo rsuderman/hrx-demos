@@ -74,6 +74,10 @@ const char *GatedDeltaTensorSuffix(std::string_view role, bool is_layer) {
   if (!is_layer)
     return nullptr;
 
+  if (role == "grouped_qkvz")
+    return "ssm_in.weight";
+  if (role == "grouped_beta_alpha")
+    return "ssm_ba.weight";
   if (role == "recurrent_qkv")
     return "attn_qkv.weight";
   if (role == "recurrent_gate")
@@ -175,26 +179,29 @@ void BindPaddedDecoderLayer(const Loader &l, const ModelDescriptor &m,
                  e.expert_count, d.index);
   }
 }
-void ReadGatedDeltaFacts(const Loader &l, ModelDescriptor &m) {
-  auto sections = l.Field("rope.dimension_sections");
-  if (!sections)
-    l.Fail("missing required metadata: " + l.prefix +
-           "rope.dimension_sections");
-  std::vector<MetadataScalar> values;
-  if (sections->source_type == 9) {
-    if (sections->elements_omitted || sections->element_count != 4 ||
-        sections->elements.size() != 4)
-      l.Fail("RoPE sections must have length4");
-    values = sections->elements;
-  } else
-    values.assign(4, sections->scalar);
-  uint64_t sum = 0;
-  for (size_t i = 0; i < 4; ++i) {
-    m.rope.sections[i] = l.Integer(values[i], "rope.dimension_sections", false);
-    sum += m.rope.sections[i];
+void ReadGatedDeltaFacts(const Loader &l, ModelDescriptor &m, bool multi_axis) {
+  if (multi_axis) {
+    auto sections = l.Field("rope.dimension_sections");
+    if (!sections)
+      l.Fail("missing required metadata: " + l.prefix +
+             "rope.dimension_sections");
+    std::vector<MetadataScalar> values;
+    if (sections->source_type == 9) {
+      if (sections->elements_omitted || sections->element_count != 4 ||
+          sections->elements.size() != 4)
+        l.Fail("RoPE sections must have length4");
+      values = sections->elements;
+    } else
+      values.assign(4, sections->scalar);
+    uint64_t sum = 0;
+    for (size_t i = 0; i < 4; ++i) {
+      m.rope.sections[i] =
+          l.Integer(values[i], "rope.dimension_sections", false);
+      sum += m.rope.sections[i];
+    }
+    if (!sum || Product(sum, 2) != m.rope.width)
+      l.Fail("RoPE sections must sum to half RoPE width");
   }
-  if (!sum || Product(sum, 2) != m.rope.width)
-    l.Fail("RoPE sections must sum to half RoPE width");
   SsmDescriptor s;
   s.convolution_kernel = l.Int("ssm.conv_kernel");
   s.inner_width = l.Int("ssm.inner_size");
@@ -216,19 +223,33 @@ void ReadGatedDeltaFacts(const Loader &l, ModelDescriptor &m) {
       d.kind = LayerKind::kGatedDeltaNet;
 }
 void BindGatedDeltaLayer(const Loader &l, const ModelDescriptor &m,
-                         LayerDescriptor &d) {
+                         LayerDescriptor &d, bool grouped) {
   const auto &s = *m.ssm;
   const auto e = m.embedding_width;
   const auto v = Product(s.state_width, s.value_heads);
   const auto k = Product(s.state_width, s.key_heads);
-  l.Bind(m, d.tensors, "recurrent_qkv", {e, 2 * k + v}, d.index);
-  l.Bind(m, d.tensors, "recurrent_gate", {e, v}, d.index);
+  const auto prefix = "blk." + std::to_string(d.index) + ".";
+  const bool packed =
+      grouped && FindTensor(l.catalog, prefix + "ssm_in.weight");
+  if (packed) {
+    if (FindTensor(l.catalog, prefix + "attn_qkv.weight") ||
+        FindTensor(l.catalog, prefix + "attn_gate.weight"))
+      l.Fail("ambiguous grouped and split GDN projections: " + prefix);
+    l.Bind(m, d.tensors, "grouped_qkvz", {e, 2 * k + 2 * v}, d.index);
+  } else {
+    l.Bind(m, d.tensors, "recurrent_qkv", {e, 2 * k + v}, d.index);
+    l.Bind(m, d.tensors, "recurrent_gate", {e, v}, d.index);
+  }
   l.Bind(m, d.tensors, "convolution", {s.convolution_kernel, 2 * k + v},
          d.index);
   l.Bind(m, d.tensors, "dt_bias", {s.value_heads}, d.index);
   l.Bind(m, d.tensors, "decay", {s.value_heads}, d.index);
-  l.Bind(m, d.tensors, "beta", {e, s.value_heads}, d.index);
-  l.Bind(m, d.tensors, "alpha", {e, s.value_heads}, d.index);
+  if (grouped) {
+    l.Bind(m, d.tensors, "grouped_beta_alpha", {e, 2 * s.value_heads}, d.index);
+  } else {
+    l.Bind(m, d.tensors, "beta", {e, s.value_heads}, d.index);
+    l.Bind(m, d.tensors, "alpha", {e, s.value_heads}, d.index);
+  }
   l.Bind(m, d.tensors, "recurrent_norm", {s.state_width}, d.index);
   l.Bind(m, d.tensors, "recurrent_output", {v, e}, d.index);
 }

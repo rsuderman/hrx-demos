@@ -1,0 +1,24 @@
+# Copyright 2026 AMD ROCm Software
+# SPDX-License-Identifier: MIT
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
+package(default_visibility = ["//visibility:public"])
+
+loom_merge(
+    name = "implementation",
+    srcs = [
+        "//lib/architectures/qwen35moe:implementation_sources",
+        "//lib/programs/ffn:wide_raw_routing_sources",
+        "//lib/programs/qwen35:grouped_gdn_projection_sources",
+    ],
+)
+
+alias(
+    name = "prepare_library",
+    actual = "//lib/architectures/qwen35moe:prepare_library",
+)
+
+alias(
+    name = "execution",
+    actual = "//lib/architectures/qwen35moe:execution",
+)

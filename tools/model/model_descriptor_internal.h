@@ -210,8 +210,8 @@ void ReadPaddedDecoderFacts(const Loader &, ModelDescriptor &);
 void BindPaddedDecoderGlobals(const Loader &, ModelDescriptor &);
 void BindPaddedDecoderLayer(const Loader &, const ModelDescriptor &,
                             LayerDescriptor &);
-void ReadGatedDeltaFacts(const Loader &, ModelDescriptor &);
+void ReadGatedDeltaFacts(const Loader &, ModelDescriptor &, bool);
 void BindGatedDeltaLayer(const Loader &, const ModelDescriptor &,
-                         LayerDescriptor &);
+                         LayerDescriptor &, bool);
 } // namespace hrx::model::internal
 #endif

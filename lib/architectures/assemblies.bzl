@@ -478,6 +478,21 @@ ASSEMBLIES = [
         ],
     ),
     custom_assembly(
+        family = "qwen3next",
+        runtime_pool_keys = ["loomify.attention.pool_capacity"],
+        resource_stem = "Qwen3Next",
+        publication = None,
+        context_limit = None,
+        roots = ["generated.qwen_epoch", "generated.qwen_decode_epoch"],
+        clamped_prefill_family = "qwen",
+        decode_root = "generated.qwen_decode_epoch",
+        products = [
+            "//lib/architectures/qwen3next:implementation",
+            "//lib/architectures/qwen3next:prepare_library",
+            "//lib/architectures/qwen3next:execution",
+        ],
+    ),
+    custom_assembly(
         family = "qwen4exp",
         resource_stem = "Qwen4Exp",
         publication = None,
