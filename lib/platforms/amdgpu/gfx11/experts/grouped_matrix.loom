@@ -5,15 +5,15 @@ target.decl @llm.platform.target.wave32
 
 template.decl @llm.experts.grouped_half.values16(%tag: index, %weight: buffer, %origin: offset, %column: index) -> (vector<16xf16>)
 
-func.decl @llm.experts.grouped_half.epilogue(%kind: index, %gate: vector<8xf32>, %up: vector<8xf32>, %gate_bias: vector<8xf32>, %up_bias: vector<8xf32>) -> (vector<8xf32>)
+func.decl @llm.experts.grouped_half.epilogue(%kind: index, %gate: vector<8xf32>, %up: vector<8xf32>, %gate_bias: vector<8xf32>, %up_bias: vector<8xf32>, %activation_limit: f32) -> (vector<8xf32>)
 
 template.decl @llm.platform.matrix.f16.panel_contract_bound(%codec_binding: index, %products: index, %tag: index, %up_tag: index, %depth: index, %factor: index, %accumulation: index, %tile_rows_arg: index, %tile_cols_arg: index, %rrep: index, %crep: index, %rows_arg: index, %k_arg: index, %n_arg: index, %row_bytes: offset, %up_row_bytes: offset, %x: buffer, %w: buffer, %up: buffer, %x_stage: buffer, %w_stage: buffer, %up_stage: buffer, %gathered: index, %source_rows: index, %source_row: index, %source_live: i1, %weight_base: offset, %up_base: offset, %compute_wave: i1) -> (vector<[%products]x[%rrep]x[%crep]x2x8xf32>)
 
 template.decl @llm.platform.experts.grouped_half.body(%G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %kind: index, %row_bytes: offset, %expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer)
 
-template.decl @llm.platform.experts.grouped_half.roles.body_bound(%codec_binding: index, %G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %up_tag: index, %kind: index, %row_bytes: offset, %up_row_bytes: offset, %expert_bytes: offset, %up_expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer, %clip: i1)
+template.decl @llm.platform.experts.grouped_half.roles.body_bound(%codec_binding: index, %G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %up_tag: index, %kind: index, %row_bytes: offset, %up_row_bytes: offset, %expert_bytes: offset, %up_expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer, %clip: i1, %activation_limit: f32)
 
-template.def<@llm.platform.experts.grouped_half.roles.body_bound> device @llm_grouped_half_roles_body_bound(%codec_binding: index, %G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %up_tag: index, %kind: index, %row_bytes: offset, %up_row_bytes: offset, %expert_bytes: offset, %up_expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer, %clip: i1) {
+template.def<@llm.platform.experts.grouped_half.roles.body_bound> device @llm_grouped_half_roles_body_bound(%codec_binding: index, %G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %up_tag: index, %kind: index, %row_bytes: offset, %up_row_bytes: offset, %expert_bytes: offset, %up_expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer, %clip: i1, %activation_limit: f32) {
   %G = index.assume %G_arg [range(%G_arg, 64, 37376), multiple_of(%G_arg, 64)] : index
   %M = index.assume %M_arg [range(%M_arg, 1, 512)] : index
   %c0 = index.constant 0 : index
@@ -188,8 +188,8 @@ template.def<@llm.platform.experts.grouped_half.roles.body_bound> device @llm_gr
     } else {
       scf.yield %zero8, %zero8, %zero8, %zero8 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
     }
-    %out0 = func.call @llm.experts.grouped_half.epilogue(%kind, %r0, %r2, %gb0, %ub0) : (index, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
-    %out1 = func.call @llm.experts.grouped_half.epilogue(%kind, %r1, %r3, %gb1, %ub1) : (index, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+    %out0 = func.call @llm.experts.grouped_half.epilogue(%kind, %r0, %r2, %gb0, %ub0, %activation_limit) : (index, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, f32) -> (vector<8xf32>)
+    %out1 = func.call @llm.experts.grouped_half.epilogue(%kind, %r1, %r3, %gb1, %ub1, %activation_limit) : (index, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, f32) -> (vector<8xf32>)
     %live = vector.cmpf ogt, %valid_fragment, %zero8 : vector<8xf32> -> vector<8xi1>
     %stored0 = vector.select %live, %out0, %zero8 : vector<8xf32>
     %stored1 = vector.select %live, %out1, %zero8 : vector<8xf32>
@@ -211,7 +211,8 @@ template.def<@llm.platform.experts.grouped_half.roles.body_bound> device @llm_gr
 template.def<@llm.platform.experts.grouped_half.body> device @llm_grouped_half_body(%G_arg: index, %M_arg: index, %K: index, %N: index, %X: index, %T: index, %tag: index, %kind: index, %row_bytes: offset, %expert_bytes: offset, %up_base: offset, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %weight_up: buffer, %bias: buffer, %bias_up: buffer, %output: buffer) {
   %direct_codec = index.constant 0 : index
   %clip = scalar.constant false : i1
-  template.apply<@llm.platform.experts.grouped_half.roles.body_bound>(%direct_codec, %G_arg, %M_arg, %K, %N, %X, %T, %tag, %tag, %kind, %row_bytes, %row_bytes, %expert_bytes, %expert_bytes, %up_base, %tiles, %map, %input, %factors, %weight, %weight_up, %bias, %bias_up, %output, %clip) : (index, index, index, index, index, index, index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1)
+  %no_activation_limit = scalar.constant 0.0 : f32
+  template.apply<@llm.platform.experts.grouped_half.roles.body_bound>(%direct_codec, %G_arg, %M_arg, %K, %N, %X, %T, %tag, %tag, %kind, %row_bytes, %row_bytes, %expert_bytes, %expert_bytes, %up_base, %tiles, %map, %input, %factors, %weight, %weight_up, %bias, %bias_up, %output, %clip, %no_activation_limit) : (index, index, index, index, index, index, index, index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i1, f32)
   template.return
 }
 

@@ -125,6 +125,7 @@ command = "".join(
     f"  %{key}=index.constant {value}:index\n" for key, value in constants.items()
 )
 command += "  %view_origin=index.constant 0:offset\n"
+command += "  %activation_limit=scalar.constant 0.0:f32\n"
 for role, shape in (
     ("count", "3xi32"),
     ("ids", "[%C]x[%T]xi32"),

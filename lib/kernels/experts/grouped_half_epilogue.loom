@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // kind0: down; kind1: biased down; kind2: biased OAI; kind3: GeGLU; kind4: SwiGLU.
 // Restore is performed by the schedule before these operations, in F32.
-func.def public pure inline @llm.experts.grouped_half.epilogue(%kind: index, %gate: vector<8xf32>, %up: vector<8xf32>, %gate_bias: vector<8xf32>, %up_bias: vector<8xf32>) -> (vector<8xf32>) {
+func.def public pure inline @llm.experts.grouped_half.epilogue(%kind: index, %gate: vector<8xf32>, %up: vector<8xf32>, %gate_bias: vector<8xf32>, %up_bias: vector<8xf32>, %activation_limit: f32) -> (vector<8xf32>) {
   %one = index.constant 1 : index
   %two = index.constant 2 : index
   %three = index.constant 3 : index
@@ -45,7 +45,21 @@ func.def public pure inline @llm.experts.grouped_half.epilogue(%kind: index, %ga
       %value = scf.if %swiglu -> (vector<8xf32>) {
         %sigmoid = vector.logisticf<afn> %gate : vector<8xf32>
         %activation = vector.mulf %gate, %sigmoid : vector<8xf32>
-        %product = vector.mulf %activation, %up : vector<8xf32>
+        %minimum = scalar.constant 9.9999999747524271e-07 : f32
+        %limited = scalar.cmpf ogt, %activation_limit, %minimum : f32
+        %product = scf.if %limited -> (vector<8xf32>) {
+          %negative = scalar.negf %activation_limit : f32
+          %hi = vector.splat %activation_limit : vector<8xf32>
+          %lo = vector.splat %negative : vector<8xf32>
+          %gate_clamped = vector.minnumf %activation, %hi : vector<8xf32>
+          %up_high = vector.minnumf %up, %hi : vector<8xf32>
+          %up_clamped = vector.maxnumf %up_high, %lo : vector<8xf32>
+          %clamped = vector.mulf %gate_clamped, %up_clamped : vector<8xf32>
+          scf.yield %clamped : vector<8xf32>
+        } else {
+          %plain = vector.mulf %activation, %up : vector<8xf32>
+          scf.yield %plain : vector<8xf32>
+        }
         scf.yield %product : vector<8xf32>
       } else {
         %with_bias = vector.addf %gate, %gate_bias : vector<8xf32>

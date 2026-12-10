@@ -2,7 +2,53 @@
 // SPDX-License-Identifier: MIT
 // Exact direct indexed donor activation, shared with isolated stage checks.
 func.def public inline @llm.experts.swiglu(%gate: f32, %up: f32) -> (f32) {
-  %activated = scalar.siluf<afn> %gate : f32
-  %value = scalar.mulf %activated, %up : f32
+  %limit = scalar.constant 0.0 : f32
+  %value = func.call @llm.experts.swiglu_limited(%gate, %up, %limit) : (f32, f32, f32) -> (f32)
   func.return %value : f32
+}
+
+func.def public inline @llm.experts.swiglu_limited(%gate: f32, %up: f32, %limit: f32) -> (f32) {
+  %activated = scalar.siluf<afn> %gate : f32
+  %minimum = scalar.constant 9.9999999747524271e-07 : f32
+  %limited = scalar.cmpf ogt, %limit, %minimum : f32
+  %value = scf.if %limited -> (f32) {
+    %negative = scalar.negf %limit : f32
+    %gate_activation = scalar.minnumf %activated, %limit : f32
+    %up_high = scalar.minnumf %up, %limit : f32
+    %up_clamped = scalar.maxnumf %up_high, %negative : f32
+    %product = scalar.mulf %gate_activation, %up_clamped : f32
+    scf.yield %product : f32
+  } else {
+    %product = scalar.mulf %activated, %up : f32
+    scf.yield %product : f32
+  }
+  func.return %value : f32
+}
+
+func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
+
+kernel.def @llm.experts.active_swiglu_limited(%rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %limit: f32, %count: buffer, %gate: buffer, %up: buffer, %output: buffer) {
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %step = index.constant 256 : index
+  %group = kernel.workgroup.id<x> : index
+  %row = index.assume %group [lt(%group, %rows)] : index
+  %active = func.call @llm.experts.active(%rows, %one, %row, %count) : (index, index, index, buffer) -> (i1)
+  scf.if %active {
+    %gate_view = buffer.view %gate[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    %up_view = buffer.view %up[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    %output_view = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    %lane = kernel.workitem.id<x> : index
+    scf.for %column = [%lane to %width step %step] {
+      %g = view.load %gate_view[%row, %column] : view<[%rows]x[%width]xf32> -> f32
+      %u = view.load %up_view[%row, %column] : view<[%rows]x[%width]xf32> -> f32
+      %value = func.call @llm.experts.swiglu_limited(%g, %u, %limit) : (f32, f32, f32) -> (f32)
+      view.store %value, %output_view[%row, %column] : f32, view<[%rows]x[%width]xf32>
+    }
+  }
+  kernel.return
 }

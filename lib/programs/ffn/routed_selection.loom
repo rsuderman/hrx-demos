@@ -30,6 +30,22 @@ template.def<@llm.routing.sigmoid_bias_top8_scaled> @llm_routing_sigmoid_bias_to
   template.return
 }
 
+kernel.decl @llm.routing.sigmoid_wide_corrected(%tokens$81: index) launch(%tokens$82: index, %scale: f32, %logits: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer)
+
+kernel.decl @llm.projection.f32_rows_kernel(%rows: index) launch(%input_width: index, %output_width: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+template.def<@llm.routing.sigmoid_bias_top8_scaled> @llm_routing_sigmoid_wide_corrected(%C: index, %D: index, %X: index, %T: index, %scale: f32, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>) where [range(%C, 1, 512), range(%D, 512, 8192), multiple_of(%D, 32), eq(%X, 288), eq(%T, 8)] {
+  %word = index.constant 4 : offset
+  %stride = index.scale %X, %word : index, offset -> offset
+  %bytes = index.scale %C, %stride : index, offset -> offset
+  %logits = buffer.alloca<global> align(256) %bytes : buffer
+  %dynamic = scalar.constant -1 : i32
+  %origin = index.constant 0 : offset
+  kernel.launch @llm.projection.f32_rows_kernel[%C](%D, %X, %dynamic, %origin, %count, %input, %router, %logits) : [index](index, index, i32, offset, view<3xi32>, view<[%C]x[%D]xf32>, view<[%X]x[%D]xf32>, buffer)
+  kernel.launch @llm.routing.sigmoid_wide_corrected[%C](%C, %scale, %logits, %count, %bias, %ids, %weights) : [index](index, f32, buffer, view<3xi32>, view<[%X]xf32>, view<[%C]x[%T]xi32>, view<[%C]x[%T]xf32>)
+  template.return
+}
+
 template.decl @llm.routing.sigmoid_bias_top8(%C: index, %D: index, %X: index, %T: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
 
 template.def<@llm.routing.sigmoid_bias_top8> @llm_routing_sigmoid_bias_top8(%C: index, %D: index, %X: index, %T: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>) where [range(%C, 1, 512), range(%D, 512, 8192), multiple_of(%D, 32), range(%X, 32, 256), multiple_of(%X, 32), range(%T, 4, 8), multiple_of(%T, 2)] {

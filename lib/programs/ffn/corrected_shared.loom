@@ -61,9 +61,30 @@ template.def<@llm.ffn.corrected_shared_products> @llm_ffn_corrected_shared_produ
   template.return
 }
 
-template.decl @llm.ffn.corrected_routed(%layer: index, %rows: index, %scale: f32, %hidden: index, %parameters: buffer, %count: buffer, %normal: buffer, %result: buffer)
+kernel.decl @llm.experts.active_swiglu_limited(%rows$168: index) launch(%rows$169: index, %width: index, %limit: f32, %count: buffer, %gate: buffer, %up: buffer, %output: buffer)
 
-template.def<@llm.ffn.corrected_routed> @llm_ffn_corrected_routed(%layer: index, %rows: index, %scale: f32, %hidden: index, %parameters: buffer, %count: buffer, %normal: buffer, %result: buffer) {
+template.decl @llm.projection.matrix_pair(%rows: index, %input_width: index, %left_width: index, %right_width: index, %left_tag: index, %right_tag: index, %left_bytes: index, %right_bytes: index, %count: buffer, %input: buffer, %left: view<[%left_bytes]xi8>, %right: view<[%right_bytes]xi8>, %left_output: buffer, %right_output: buffer)
+
+template.decl @llm.ffn.swiglu_limited_products(%R: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer, %limit: f32)
+
+template.def<@llm.ffn.swiglu_limited_products> @llm_ffn_swiglu_limited_products(%R: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer, %limit: f32) where [range(%R, 1, 512)] {
+  %physical = func.call pure @llm.projection.matrix_output_rows(%R) : (index) -> (index)
+  %word = index.constant 4 : offset
+  %row_bytes = index.scale %F, %word : index, offset -> offset
+  %bytes = index.scale %physical, %row_bytes : index, offset -> offset
+  %gate_values = buffer.alloca<global> align(256) %bytes : buffer
+  %up_values = buffer.alloca<global> align(256) %bytes : buffer
+  template.apply<@llm.projection.matrix_pair>(%R, %D, %F, %F, %gt, %ut, %gb, %ub, %count, %input, %gate, %up, %gate_values, %up_values) : (index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer, buffer)
+  kernel.launch @llm.experts.active_swiglu_limited[%R](%R, %F, %limit, %count, %gate_values, %up_values, %gate_values) : [index](index, index, f32, buffer, buffer, buffer, buffer)
+  template.apply<@llm.projection.matrix>(%R, %F, %D, %dt, %db, %count, %gate_values, %down, %output) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
+  template.return
+}
+
+template.decl @llm.ffn.selected_experts_limited(%C: index, %D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer, %activation_limit: f32)
+
+template.decl @llm.ffn.corrected_routed_limited(%layer: index, %rows: index, %scale: f32, %hidden: index, %parameters: buffer, %count: buffer, %normal: buffer, %result: buffer, %activation_limit: f32)
+
+template.def<@llm.ffn.corrected_routed_limited> @llm_ffn_corrected_routed_limited(%layer: index, %rows: index, %scale: f32, %hidden: index, %parameters: buffer, %count: buffer, %normal: buffer, %result: buffer, %activation_limit: f32) {
   %origin = index.constant 0 : offset
   %word = index.constant 4 : offset
   %ffn = config.get @loomify.model.expert_width : index
@@ -84,13 +105,27 @@ template.def<@llm.ffn.corrected_routed> @llm_ffn_corrected_routed(%layer: index,
   %gate = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<[%gb]xi8>
   %up = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<[%ub]xi8>
   %down = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%db]xi8>
-  template.apply<@llm.ffn.selected_experts>(%rows, %hidden, %ffn, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %ids, %weights, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+  %minimum_limit = scalar.constant 9.9999999747524271e-07 : f32
+  %limited = scalar.cmpf ogt, %activation_limit, %minimum_limit : f32
+  scf.if %limited {
+    template.apply<@llm.ffn.selected_experts_limited>(%rows, %hidden, %ffn, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %ids, %weights, %gate, %up, %down, %result, %activation_limit) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer, f32)
+  } else {
+    template.apply<@llm.ffn.selected_experts>(%rows, %hidden, %ffn, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %ids, %weights, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+  }
   template.return
 }
 
-template.decl @llm.ffn.corrected_shared(%layer: index, %phase: index, %rows: index, %scale: f32, %hidden: index, %gamma: view<[%hidden]xf32>, %parameters: buffer, %residual: buffer, %count: buffer)
+template.decl @llm.ffn.corrected_routed(%layer: index, %rows: index, %scale: f32, %hidden: index, %parameters: buffer, %count: buffer, %normal: buffer, %result: buffer)
 
-template.def<@llm.ffn.corrected_shared> @llm_ffn_corrected_shared(%layer: index, %phase: index, %rows: index, %scale: f32, %hidden: index, %gamma: view<[%hidden]xf32>, %parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512)] {
+template.def<@llm.ffn.corrected_routed> @llm_ffn_corrected_routed(%layer: index, %rows: index, %scale: f32, %hidden: index, %parameters: buffer, %count: buffer, %normal: buffer, %result: buffer) {
+  %no_limit = scalar.constant 0.0 : f32
+  template.apply<@llm.ffn.corrected_routed_limited>(%layer, %rows, %scale, %hidden, %parameters, %count, %normal, %result, %no_limit) : (index, index, f32, index, buffer, buffer, buffer, buffer, f32)
+  template.return
+}
+
+template.decl @llm.ffn.corrected_shared_limited(%layer: index, %phase: index, %rows: index, %scale: f32, %hidden: index, %gamma: view<[%hidden]xf32>, %parameters: buffer, %residual: buffer, %count: buffer, %routed_limit: f32, %shared_limit: f32)
+
+template.def<@llm.ffn.corrected_shared_limited> @llm_ffn_corrected_shared_limited(%layer: index, %phase: index, %rows: index, %scale: f32, %hidden: index, %gamma: view<[%hidden]xf32>, %parameters: buffer, %residual: buffer, %count: buffer, %routed_limit: f32, %shared_limit: f32) where [range(%rows, 1, 512)] {
   %zero = index.constant 0 : index
   %word = index.constant 4 : offset
   %row_bytes = index.scale %hidden, %word : index, offset -> offset
@@ -103,7 +138,6 @@ template.def<@llm.ffn.corrected_shared> @llm_ffn_corrected_shared(%layer: index,
   %physical = scf.select %prefill, %padded, %rows : index
   %result_rows = scf.select %dense, %physical, %rows : index
   %result_bytes = index.scale %result_rows, %row_bytes : index, offset -> offset
-  %shared_bytes = index.scale %physical, %row_bytes : index, offset -> offset
   %result = buffer.alloca<global> align(256) %result_bytes : buffer
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
@@ -114,16 +148,32 @@ template.def<@llm.ffn.corrected_shared> @llm_ffn_corrected_shared(%layer: index,
     %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
     template.apply<@llm.ffn.corrected_shared_products>(%prefill, %rows, %hidden, %ffn, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %gate, %up, %down, %result) : (i1, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
   } else {
-    template.apply<@llm.ffn.corrected_routed>(%layer, %rows, %scale, %hidden, %parameters, %count, %normal, %result) : (index, index, f32, index, buffer, buffer, buffer, buffer)
+    template.apply<@llm.ffn.corrected_routed_limited>(%layer, %rows, %scale, %hidden, %parameters, %count, %normal, %result, %routed_limit) : (index, index, f32, index, buffer, buffer, buffer, buffer, f32)
     %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb = func.call pure @loomify.config.layer_shared_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
     %sgate = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<[%sgb]xi8>
     %sup = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<[%sub]xi8>
     %sdown = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<[%sdb]xi8>
+    %minimum_limit = scalar.constant 9.9999999747524271e-07 : f32
+    %limited = scalar.cmpf ogt, %shared_limit, %minimum_limit : f32
+    %shared_rows = scf.select %limited, %padded, %physical : index
+    %shared_bytes = index.scale %shared_rows, %row_bytes : index, offset -> offset
     %shared = buffer.alloca<global> align(256) %shared_bytes : buffer
-    template.apply<@llm.ffn.corrected_shared_products>(%prefill, %rows, %hidden, %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %sgate, %sup, %sdown, %shared) : (i1, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
+    scf.if %limited {
+      template.apply<@llm.ffn.swiglu_limited_products>(%rows, %hidden, %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %sgate, %sup, %sdown, %shared, %shared_limit) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer, f32)
+    } else {
+      template.apply<@llm.ffn.corrected_shared_products>(%prefill, %rows, %hidden, %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %sgate, %sup, %sdown, %shared) : (i1, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
+    }
     // Scratch branch sum, followed by the single actual residual update below.
     kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %shared, %result) : [index, index](index, buffer, buffer, buffer)
   }
   kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %result, %residual) : [index, index](index, buffer, buffer, buffer)
+  template.return
+}
+
+template.decl @llm.ffn.corrected_shared(%layer: index, %phase: index, %rows: index, %scale: f32, %hidden: index, %gamma: view<[%hidden]xf32>, %parameters: buffer, %residual: buffer, %count: buffer)
+
+template.def<@llm.ffn.corrected_shared> @llm_ffn_corrected_shared(%layer: index, %phase: index, %rows: index, %scale: f32, %hidden: index, %gamma: view<[%hidden]xf32>, %parameters: buffer, %residual: buffer, %count: buffer) {
+  %no_limit = scalar.constant 0.0 : f32
+  template.apply<@llm.ffn.corrected_shared_limited>(%layer, %phase, %rows, %scale, %hidden, %gamma, %parameters, %residual, %count, %no_limit, %no_limit) : (index, index, index, f32, index, view<[%hidden]xf32>, buffer, buffer, buffer, f32, f32)
   template.return
 }
