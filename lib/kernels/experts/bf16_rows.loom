@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // BF16 activation contractions adapted from the installed Flash-Next279afe36
 // kernel/{quantized,q8}.loom. Physical codes reuse the owned GGML decoders;

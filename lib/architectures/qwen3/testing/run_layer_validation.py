@@ -1,4 +1,4 @@
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Manual actual-GGUF composed numerical/state gate; run in an isolated venv.
 

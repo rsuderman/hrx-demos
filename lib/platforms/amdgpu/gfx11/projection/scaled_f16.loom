@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Complete 64x64 single-projection K loop, shared by compatible half codecs.
 // The codec owns block stride and half rounding. The caller selects static

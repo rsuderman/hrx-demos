@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Common F32 epoch gather. Geometry and encoding are operation facts; the
 // model supplies them without owning format-specific launch branches.

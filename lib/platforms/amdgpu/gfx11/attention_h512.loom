@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Sixteen-query/16-key online attention, adapted from loom-fun Gemma D512.
 // The shared H256/H512 body assigns128channels per wave32 partition.

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 template.decl @llm.ffn.matrix_swiglu_input(%input_kind: index, %input: buffer, %input_scales: buffer, %rows: index, %hidden: index, %ffn: index, %epsilon: f32, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>)
 

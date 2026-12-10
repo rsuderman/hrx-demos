@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Complete nongated/global native partition composition.
 // Enable the existing Wave32 producer for admitted four-query KV groups.

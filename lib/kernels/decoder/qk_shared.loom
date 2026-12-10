@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Thin ordinary H128 Q/K composition. Each workgroup owns one full query
 // head, then the same-numbered key head if present; reductions never mix heads.

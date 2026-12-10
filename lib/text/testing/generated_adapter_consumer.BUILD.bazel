@@ -1,4 +1,4 @@
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 # Pure public-module input/metadata facts. Full host checks use the unchanged
 # public a401 text_request_check binary through check_reference.py.

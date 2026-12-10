@@ -1,4 +1,4 @@
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """GPU setup for prepared-attention correctness fixtures, never timed subjects."""
 

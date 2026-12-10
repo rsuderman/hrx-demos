@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Small ordinary F32 projections, including unquantized per-head gate weights.
 // Each workitem owns output columns; inactive inputs are never read.

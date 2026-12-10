@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Qwen GDN speculative capture; accepted-prefix replay is a separate adapter.
 // Speculative recurrent-state capture and accepted-prefix replay. Epoch

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Exact power-of-two scaling and active-prefix padding witnesses."""
 
@@ -8,7 +8,7 @@ import sys
 
 
 def emit():
-    text = ["// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n"]
+    text = ["// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"]
     text.append(
         "kernel.decl @llm.projection.prepare_scaled_f16(%T:index,%Tp:index,%K:index) launch(%T:index,%Tp:index,%K:index,%origin:offset,%count:buffer,%input:buffer,%scales:buffer,%output:buffer)\n"
     )

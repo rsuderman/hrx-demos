@@ -1,3 +1,5 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 """Native aggregation for Loom modules whose configuration is supplied later."""
 
 def loom_merge(name, srcs, output_format = "bc", inline_callables = False, declarations = None, canonicalize = False, **kwargs):

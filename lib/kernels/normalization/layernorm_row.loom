@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 template.decl @llm.normalization.centered_row(%width: index, %capacity: index, %row: index, %epsilon: f32, %input: buffer, %gamma: buffer, %output_origin: offset, %output: buffer)
 
 template.def<@llm.normalization.centered_row> device @llm_normalization_centered_row(%width: index, %capacity: index, %row: index, %epsilon: f32, %input: buffer, %gamma: buffer, %output_origin: offset, %output: buffer) {

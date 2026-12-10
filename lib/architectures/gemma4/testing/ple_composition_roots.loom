@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Per-layer inputs use the same projection, embedding and GELU operations as
 // the ordinary path. Only the layer-slice normalization and selection are new.

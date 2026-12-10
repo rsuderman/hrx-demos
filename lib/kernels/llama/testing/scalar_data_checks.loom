@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Standalone leaf scalar sensitivity; no broader whole-model admission claim.
 config.def @loomify.model.hidden_size = 128 : index

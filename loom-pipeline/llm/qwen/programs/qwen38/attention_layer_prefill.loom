@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Qwen full-attention layer over a flat token matrix.
 //
 // The compile-time token count selects the grid; control[0] supplies the active

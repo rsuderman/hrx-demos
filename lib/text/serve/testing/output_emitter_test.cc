@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #include "lib/text/serve/testing/tool_dialects_fixture.h"
 #include "lib/text/analysis/selector.h"

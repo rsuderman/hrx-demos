@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Independent separate RMS, rank64 projections and gain/forget order."""
 

@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.def @decoder.expected.poison(%input: buffer) {
   %origin = index.constant 8192 : offset
   %zero = index.constant 0 : index
@@ -12,7 +14,7 @@ func.def @decoder.expected.poison(%input: buffer) {
   func.return
 }
 
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Independent Python/F64 anchors; inactive input rows contain NaNs.
 global.rodata.decl @decoder.oracle.rms.expected

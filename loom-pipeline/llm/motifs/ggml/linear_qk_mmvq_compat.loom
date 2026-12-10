@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Numerical policy selection for wave32 Q4_K/Q6_K projections.
 // Count view is one generic i32 at an explicit byte origin. A fixed count
 // bypasses the view, so callers can pass an unread decode-position buffer.

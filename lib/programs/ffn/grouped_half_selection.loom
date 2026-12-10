@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Actual-count selection is expressed through storage-backed launch grids.
 // Static small capacities retain only raw execution; no host readback.

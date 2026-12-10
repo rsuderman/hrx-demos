@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Predeclared independent Q1/canonical-Q8 data and gamma128 error budgets."""
 
@@ -263,7 +263,7 @@ check.scenario @{name}.pack_case {{
 
 
 if __name__ == "__main__":
-    text = """// Copyright 2026 AMD ROCm Software
+    text = """// Copyright 2026 AMD ROCm™ Software
     // SPDX-License-Identifier: MIT
     config.def @ggml.linear_q1_0_q8_1_x4.token_capacity = 512 : index
     config.def @ggml.linear_q1_0_q8_1_x4.output_capacity = 262144 : index

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Test-only input staging calls the actual production selection seam.
 func.decl @llm.routing.softmax_select(%C: index, %row: index, %experts: index, %topk: index, %biased: i1, %logits: buffer, %bias: buffer, %ids: buffer, %weights: buffer)

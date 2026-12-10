@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Independent GGML half-FMA staging policy for scaled-F16 matrix products.
 // Metadata is rounded to half before one fused code*scale+bias half rounding.

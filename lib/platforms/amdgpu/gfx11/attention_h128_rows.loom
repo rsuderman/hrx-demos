@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Finite one/two-query register schedules share one F32 causal traversal.
 target.decl @llm.platform.target.wave32

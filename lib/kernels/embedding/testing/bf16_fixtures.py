@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Exact BF16 wire/F32 bits, using the existing guarded gather fixture."""
 

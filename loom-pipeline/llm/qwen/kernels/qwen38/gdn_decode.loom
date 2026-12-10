@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Qwen3.8-27B token-one Gated DeltaNet primitives. The kernels consume the
 // model's native projection layout:
 //

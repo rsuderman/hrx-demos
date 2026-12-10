@@ -1,4 +1,4 @@
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 load("@hrx_system//build_tools/bazel:cc.bzl", "cc_binary")
 

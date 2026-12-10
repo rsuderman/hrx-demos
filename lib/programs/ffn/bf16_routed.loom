@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Operation-owned finite BF16 routed/shared FFN: format admission, exact byte
 // extents, scratch and dispatch order. Family assembly supplies GGUF bindings.

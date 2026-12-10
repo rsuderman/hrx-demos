@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright 2026 The HRX Authors
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)

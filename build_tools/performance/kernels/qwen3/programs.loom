@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Component control only: one active row in the same physical 128-row bank.
 // The existing attention kernel owns all attention arithmetic and KV routing.

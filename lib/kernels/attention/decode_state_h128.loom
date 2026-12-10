@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Isolated singleton H128 state interface. No default provider selects this entry.
 // State is F32[heads,storage_slots,130]: max, sum, unnormalized numerator.

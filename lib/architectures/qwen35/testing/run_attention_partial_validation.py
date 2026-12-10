@@ -1,4 +1,4 @@
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Finite actual attention3 partial-active witness using the retained harness.
 

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Exercise shared ABI admission against a real imported module, independently
 // of the numerical algorithm. The normalization mapping is just the fixture.

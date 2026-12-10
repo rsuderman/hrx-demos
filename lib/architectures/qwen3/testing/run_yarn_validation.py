@@ -1,4 +1,4 @@
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Actual Jan selected-weight projection/norm/YaRN/cache witness, SOURCE and BC.
 

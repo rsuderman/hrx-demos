@@ -1,4 +1,4 @@
-# Copyright 2026 The HRX Authors
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Resolve a standalone pinned formatter without borrowing caller Bazel state."""
 

@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Scalar/layout limits of the maintained adjacent-pair rotary recipe. These do
 // not identify a checkpoint; matrix encoding and dimensions are operation facts.
 func.decl pure @llm.projection.policy(%profile: index, %tag: index) -> (index)

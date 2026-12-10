@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Ordinary packet gather defines every inactive/invalid-position row as zero.
 func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)

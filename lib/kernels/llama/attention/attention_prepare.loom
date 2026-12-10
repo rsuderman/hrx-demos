@@ -1,5 +1,5 @@
-// Copyright 2026 The IREE Authors
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Curated from loom-pipeline; independently maintained by Loomify.
 // Exact Llama 3.2 3B attention preparation over the existing native storage ABI.
 // Prefill/span controls begin {active_count,absolute_base}; isolated decode uses

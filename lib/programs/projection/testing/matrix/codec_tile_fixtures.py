@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """One regular contraction interface over every storage codec and output tile.
 
@@ -184,7 +184,7 @@ def write_expected_rows(symbol, rows, columns, limit):
 
 def emit(destination, width=256, logical_capacity=0, public_route=False):
     out = [
-        "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
+        "// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n",
         h.fixture_config(tokens=512),
         "target.decl @llm.platform.target.wave32\n",
         "template.decl @ggml.qk.f16_fma16(%tag:index,%weight:buffer,%row:offset,%column:index) -> (vector<16xf16>)\n",

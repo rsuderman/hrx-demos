@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Curated from loom-pipeline/llm/qwen/kernels/qwen38/greedy_argmax.loom.
 // Numerical bounds and benchmark extent use the compiled caller capacity.
 

@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 func.decl @llm.platform.projection.split_q8_pair_active(%row: index, %C: index, %policy: index, %count: buffer) -> (i1)
 
 func.decl @llm.experts.q4_codes(%weight: buffer, %block: offset, %group: index) -> (vector<32xi8>, f32, f32)

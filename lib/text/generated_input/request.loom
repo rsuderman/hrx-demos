@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Source-driven request bindings. Adaptations read one immutable base snapshot;
 // this module neither formats chat text nor chooses a model/profile.

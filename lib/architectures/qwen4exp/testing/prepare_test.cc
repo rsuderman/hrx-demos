@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #include "lib/loom/native_linking.h"
 #include "lib/loomify/architectures/qwen4exp.h"

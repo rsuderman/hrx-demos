@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Pre-target specialization preserves explicit kernel dispatches; optional
 // callable expansion and device loop policies belong to target compilation.

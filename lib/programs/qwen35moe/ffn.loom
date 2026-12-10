@@ -1,7 +1,7 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 config.decl @loomify.model.expert_count : index
 
 config.decl @loomify.model.experts_per_token : index

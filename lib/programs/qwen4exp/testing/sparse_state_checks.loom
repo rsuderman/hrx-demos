@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Scalar independent pool/tail oracle and offline BF16 rotary anchors.
 // Constant-channel positive keys normalize to BF16 one. Coefficients below

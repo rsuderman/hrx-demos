@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Independent operand/policy FFN and live Qwen gate/up numerical witnesses."""
 
@@ -20,7 +20,7 @@ spec = importlib.util.spec_from_file_location("fixture_helpers", helper)
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
 h.out.clear()
-h.emit("// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n")
+h.emit("// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n")
 capacity_spec = importlib.util.spec_from_file_location(
     "projection_fixture_config",
     Path(__file__).resolve().parents[2] / "projection/testing/fixture_config.py",

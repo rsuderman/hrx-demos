@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #ifndef HRX_SOLUTIONS_TOOLS_MODEL_ARCHITECTURE_SPEC_H_
 #define HRX_SOLUTIONS_TOOLS_MODEL_ARCHITECTURE_SPEC_H_

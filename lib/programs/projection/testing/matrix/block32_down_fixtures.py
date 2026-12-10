@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Sparse logical anchors exercise full K2112 traversal and physical row strides."""
 
@@ -245,7 +245,7 @@ def fixture(
 
 def emit(output):
     text = [
-        "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
+        "// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n",
         fixture_config(tokens=512),
         """kernel.def @block32_down_compare(%elements:index) {
   %one = index.constant 1 : index

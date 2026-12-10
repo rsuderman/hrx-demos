@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Padded native KV layout must retain the ordinary Llama fallback.
 config.def @loomify.model.layer_count = 1 : index

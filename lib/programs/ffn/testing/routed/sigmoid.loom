@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Fixed-logit tests call the genuine production score and selection helpers.
 func.decl @llm.routing.sigmoid_score(%logit: f32, %bias: f32) -> (f32, f32)

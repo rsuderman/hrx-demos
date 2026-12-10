@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 config.decl @loomify.model.token_capacity : index
 
 config.decl @loomify.model.hidden_size : index

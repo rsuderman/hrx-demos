@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Manual actual-package regression. The caller supplies an exported T128/C512
 // LFM2-1.2B package and owns the shared GPU lock. No model download occurs.

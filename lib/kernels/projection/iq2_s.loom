@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // IQ2_S layout/table curated from ggml-common.h and dequantize_row_iq2_s
 // in llama.cpp dace2471abb49c118f95e6be09b4b8de2c1118b2 (MIT).

@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 template.decl @llm.projection.matrix_pair_prepacked(%C: index, %K: index, %LN: index, %RN: index, %lt: index, %rt: index, %LB: index, %RB: index, %count: buffer, %input: buffer, %canonical: buffer, %lw: view<[%LB]xi8>, %rw: view<[%RB]xi8>, %left: buffer, %right: buffer)
 
 func.decl pure @llm.projection.raw_tag(%tag: index) -> (i1)

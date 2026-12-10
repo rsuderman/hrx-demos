@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // F64 anchors are independent; shared functions below initialize test inputs only.
 func.decl @decoder.fixture.descriptor_values(%base: index, %epoch: buffer, %map: buffer)

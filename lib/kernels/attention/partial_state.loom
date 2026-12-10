@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Sequential unnormalized partial-state merge with explicit FMA and afn exp.
 // This unguarded vector8 policy preserves the finite-minimum/zero empty state;

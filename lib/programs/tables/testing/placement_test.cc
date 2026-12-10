@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 #include <cstdint>
 #include <cstdlib>
 #include <limits>

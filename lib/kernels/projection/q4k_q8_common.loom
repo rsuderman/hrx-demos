@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 template.decl @ggml.qk.unsigned_q8_1_dot(%q4: vector<16xi8>, %d: f32, %minimum: f32, %q8: vector<16xi8>, %q8_d: f32, %q8_s: f32) -> (f32)
 

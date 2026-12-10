@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Half-policy adapters; physical decoders remain with their encoding owners.
 func.decl @llm.experts.mxfp4_values(%weight: buffer, %origin: offset) -> (vector<32xf32>)

@@ -1,7 +1,7 @@
-template.decl @llm.projection.attention_output_add_residual(%rows: index, %k: index, %n: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %residual: buffer)
-
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+template.decl @llm.projection.attention_output_add_residual(%rows: index, %k: index, %n: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %residual: buffer)
+
 // Shared decoder assembly; the selected family supplies attention preparation.
 template.decl @llm.projection.matrix_attention_inputs(%parameters: buffer, %layer: index, %rows: index, %qwidth: index, %kv: index, %word: offset, %qb: index, %kb: index, %vb: index, %ob: index) -> (index, offset, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, buffer, buffer, buffer)
 

@@ -1,8 +1,8 @@
-// Copyright 2026 The IREE Authors
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 //
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 func.decl @generation.full_packet_transfers(%metadata: buffer, %tokens: buffer) -> (buffer)
 
 func.decl import("runner") @execute_3(%stage: i32, %b0: hal.buffer, %b1: hal.buffer, %b2: hal.buffer) -> (i64)

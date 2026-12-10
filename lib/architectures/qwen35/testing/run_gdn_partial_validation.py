@@ -1,4 +1,4 @@
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Actual complete GDN T3/N1 versus T1/N1, with poisoned inactive inputs.
 

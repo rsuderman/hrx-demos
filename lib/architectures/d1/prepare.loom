@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // One fixed complete-question stage and immutable admission/packet facts.
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)

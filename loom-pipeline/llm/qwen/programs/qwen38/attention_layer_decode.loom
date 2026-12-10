@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Qwen full-attention decode layer.
 //
 // The program consumes native UD-Q5_K_XL parameters, updates the selected

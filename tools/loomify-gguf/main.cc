@@ -1,6 +1,6 @@
-#include "lib/loomify/prefill_audit.h"
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+#include "lib/loomify/prefill_audit.h"
 #include "iree/base/tooling/flags.h"
 #include "lib/loomify/chat_policy.h"
 #include "lib/loomify/gguf_model_builder.h"

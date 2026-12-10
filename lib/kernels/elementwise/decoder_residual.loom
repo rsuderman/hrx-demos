@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Count-aware residual launch, independently linkable from attention programs.
 func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)

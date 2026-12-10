@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Shared finite F32 router projection; public operations admit exact profiles.
 // Caller supplies invocation-local logits, active guard and following barrier.

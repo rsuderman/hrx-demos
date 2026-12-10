@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 template.decl @ggml.q5k.gate_up.f16_wmma.c64t128.wave32.output_f16.body(%token_count_data: buffer, %input_size0: index, %output_size0: index, %input: buffer, %gate_weight: buffer, %up_weight: buffer, %output: buffer)
 
 template.decl @ggml.q5k.gate_up.f16_wmma.c64t128.wave32.owned_output_f16.body(%token_count_data: buffer, %input_size0: index, %output_size0: index, %input: buffer, %gate_weight: buffer, %up_weight: buffer, %output: buffer)

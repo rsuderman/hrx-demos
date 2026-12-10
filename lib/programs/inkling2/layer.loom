@@ -1,7 +1,7 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl pure @loomify.config.layer_attention(%p: index) -> (index, index, index, index, index, index, index, index)
 
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 template.decl @llm.projection.matrix(%T: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)

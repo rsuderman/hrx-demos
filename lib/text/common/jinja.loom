@@ -1,5 +1,5 @@
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT AND Unicode-3.0
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Data operations for generated template control flow. No template interpretation.
 // Native JSON kinds 0..6; kind 7 is Undefined. Strings are decoded UTF-8;
 // numbers/objects/arrays retain their JSON bytes. Buffers are invocation-local.

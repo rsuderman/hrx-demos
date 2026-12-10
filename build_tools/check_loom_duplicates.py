@@ -1,4 +1,4 @@
-# Copyright 2026 The HRX Authors
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Reject growth in large Loom clone groups between HEAD and the staged tree."""
 

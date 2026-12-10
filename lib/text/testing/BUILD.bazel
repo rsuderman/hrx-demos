@@ -1,3 +1,5 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 load("@hrx_system//build_tools/bazel:cc.bzl", "iree_cc_library")
 
 # Test-only source sets for the explicitly isolated SDK consumer.

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Request data projection for generated Jinja input. No chat framing lives here.
 func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)

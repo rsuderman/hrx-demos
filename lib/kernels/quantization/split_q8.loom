@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 // All packed rows precede the F32 metadata plane at byte offset rows * width.
 // Each group stores 32 signed codes and the pair (rounded scale, code sum).
 // Input and output are disjoint. The output holds rows * width * 5 / 4 bytes.

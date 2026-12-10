@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Fixed resident profiles retain their prepared storage for their lifetime.
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)

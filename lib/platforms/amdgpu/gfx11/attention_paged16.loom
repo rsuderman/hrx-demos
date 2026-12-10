@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Gemma4 E2B wide singleton schedules from Loom-fun revision
 // 1504485a07eaf6a85ac8fc5f9603026ae287ccc9. The adapter reuses Loomify's

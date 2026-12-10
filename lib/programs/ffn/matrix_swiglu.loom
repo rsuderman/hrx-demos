@@ -1,7 +1,7 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 template.decl @llm.projection.matrix_add_residual(%rows: index, %k: index, %n: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %residual: buffer)
 
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 // Shared matrix SwiGLU sequence; callers bind actual GGUF facts and weights.
 func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
 

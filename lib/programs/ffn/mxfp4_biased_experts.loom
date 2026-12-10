@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Finite GPT-OSS profile: D=F=2880, X=32, T=4, raw-F32 activations.
 // Caller owns selected IDs and per-expert output. The operation owns activation.

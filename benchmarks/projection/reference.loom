@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Extracted from loom-fun; MIT. See reference.json for immutable provenance.
 amdgpu.target<gfx11-generic> @rdna3
 

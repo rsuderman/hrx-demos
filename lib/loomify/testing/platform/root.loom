@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Deliberately separate authored requirements from their concrete provider.
 target.decl @platform_test_wave32

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Configured-product materialization resolves templates before target launch
 // specialization. Codec literals in these thin bindings make that contract

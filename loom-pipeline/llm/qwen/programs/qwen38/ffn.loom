@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Static FFN projection implementations for the shipped catalogs. Residency and schedules
 // remain architecture choices; these helpers do not discover tensor encodings.
 // projection_implementation: 0 retains the 27B prepared/optimized schedules; 1 uses

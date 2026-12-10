@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Independent Q1 bit/half/gather anchors; no production decoder as oracle."""
 
@@ -42,7 +42,7 @@ expected = b"".join(
     struct.pack("<I", word) for _, _, values in blocks for word in values
 )
 assert len(wire) == 160 * 18 and len(expected) == 160 * 128 * 4
-text = ["// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n"]
+text = ["// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"]
 text += [
     f'global.rodata.def @q1_fixture.wire = bytes("{wire.hex()}")\n',
     f'global.rodata.def @q1_fixture.expected = bytes("{expected.hex()}")\n',

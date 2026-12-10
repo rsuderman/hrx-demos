@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 target.decl @llm.platform.target.wave32
 
 template.decl @ggml.qk.f16_fma16(%tag: index, %weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)

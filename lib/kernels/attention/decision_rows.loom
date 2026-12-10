@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Complete finite questions. Ranges are source-validated question partitions;
 // device admission additionally prevents out-of-bounds and inactive reads.

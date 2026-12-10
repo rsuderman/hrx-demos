@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Exact original GGUF facts; offline fixture, not a production default.
 config.def @qwen4exp.model.ple_width = 160 : index
 

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Actual Llama3.2-3B attention geometry; bounded cache capacity for the fixture.
 config.def @loomify.model.layer_count = 1 : index

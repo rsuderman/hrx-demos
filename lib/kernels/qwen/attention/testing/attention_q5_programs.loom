@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.def public pure inline @loomify.config.attention_projections(%ordinal: index) -> (index, index, index, index, index, index, index, index) {
   %v0 = index.constant 13 : index
   %v1 = index.constant 13 : index

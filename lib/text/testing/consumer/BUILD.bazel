@@ -1,3 +1,5 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 # Historical request-aware component consumer retained for explicit assertion
 # transfer. It is NOT a fixed-a401 acceptance target and must not be
 # instantiated using a private SDK visibility bypass. Active package checks use

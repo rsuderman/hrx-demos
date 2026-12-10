@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 kernel.def @decoder.fixture.poison() {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
@@ -16,7 +18,7 @@ kernel.def @decoder.fixture.poison() {
   kernel.return
 }
 
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 kernel.decl @llm.decoder.rmsnorm_active(%rows$11: index, %width$12: index) launch(%rows$13: index, %width$14: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 

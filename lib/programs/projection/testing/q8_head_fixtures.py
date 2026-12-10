@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Shared output motif: Q8/raw-half, last row, independent tables and tails."""
 
@@ -9,7 +9,7 @@ import sys
 from fixture_config import fixture_config
 
 text = [
-    "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
+    "// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n",
     fixture_config(
         tokens=512,
         outputs=1,

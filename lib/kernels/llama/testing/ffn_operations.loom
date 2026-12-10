@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Test subjects for the retained compatible arithmetic and origined row anchors.
 // These expose actual operations, not the retired Boolean/shape provider API.

@@ -1,5 +1,5 @@
-// Copyright 2026 The IREE Authors
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Curated from loom-pipeline; independently maintained by Loomify.
 // Materialized attention with explicit half probability/product pair partials.
 // Callers select this family only for small active-query counts (at most3).

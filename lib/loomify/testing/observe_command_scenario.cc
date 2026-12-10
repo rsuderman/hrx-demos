@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Finite observer for one command comparison. Execution remains in the public
 // HAL/VM profiles; only selected post-execute byte spans are copied here.

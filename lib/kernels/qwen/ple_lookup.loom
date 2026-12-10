@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Quantized lookup for checkpoint n-gram features. Shared GGML carriers decode
 // the original packed table into BF16 rows selected by the checkpoint hash

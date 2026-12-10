@@ -1,7 +1,7 @@
-// Copyright 2026 The IREE Authors
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 //
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 config.decl @qwen.model.gdn_column_tiles : index
 

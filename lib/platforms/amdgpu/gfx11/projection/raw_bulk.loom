@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Raw-weight bindings for the M256/N128 full-K projection schedule.
 target.decl @llm.platform.target.wave32

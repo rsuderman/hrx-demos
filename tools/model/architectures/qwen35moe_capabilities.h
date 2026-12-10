@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #ifndef LOOMIFY_TOOLS_MODEL_QWEN35MOE_CAPABILITIES_H_
 #define LOOMIFY_TOOLS_MODEL_QWEN35MOE_CAPABILITIES_H_

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Ordinary full-F32 coefficient policy; no matrix/predictor conversion.
 config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]

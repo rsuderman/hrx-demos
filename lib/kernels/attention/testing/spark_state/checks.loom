@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Uniform zero-key attention has an independent F64 mean oracle. Physical
 // values depend separately on slot, KV head and lane. Reversed64-token pages

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Operation policy matches the existing FFN profile: 0 = qk_compat,
 // 1 = canonical. GGUF weight tags select encoding independently of policy.

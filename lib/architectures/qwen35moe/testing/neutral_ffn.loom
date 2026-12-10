@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Test-only final continuation: isolate the unedited production attention command
 // before routed FFN without reflecting or loading expert weights. Never combine

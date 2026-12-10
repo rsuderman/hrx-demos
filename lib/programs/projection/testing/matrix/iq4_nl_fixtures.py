@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 The HRX Authors
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Independent IQ4_NL canonical projection and nonlinear-codebook witnesses.
 
@@ -125,7 +125,7 @@ def emit(h, mode, destination):
             (1, 1, 5120, 7, False),
             (1, 1, 17408, 7, False),
         ]
-    out = ["// Copyright 2026 The HRX Authors\n// SPDX-License-Identifier: MIT\n"]
+    out = ["// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"]
     out.append(
         "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"
     )

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Thin raw-weight binding of the same complete body used by Q4_K and Q6_K.
 target.decl @llm.platform.target.wave32

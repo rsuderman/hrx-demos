@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl pure @llm.platform.projection.split_q8_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1)
 
 template.decl @llm.platform.projection.split_q8_gate_up_activation(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
@@ -12,7 +14,7 @@ template.decl @llm.projection.regular_store(%C: index, %P: index, %K: index, %N:
 
 template.decl @llm.projection.matrix_pair(%C: index, %K: index, %LN: index, %RN: index, %lt: index, %rt: index, %LB: index, %RB: index, %count: buffer, %input: buffer, %lw: view<[%LB]xi8>, %rw: view<[%RB]xi8>, %left: buffer, %right: buffer)
 
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 kernel.decl @llm.decoder.rmsnorm_active(%C: index, %E: index) launch(%C0: index, %E0: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 

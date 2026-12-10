@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Raw storage adapters for F16 MMA operands.
 // F16 storage is an identity codec: no scale, bias or additional half rounding.

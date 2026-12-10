@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 template.decl @llm.attention.decode_wide_padded(%map_count: index, %cache_bytes: index, %C: index, %H: index, %heads: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: view<5xi32>, %map: view<[%map_count]xi32>, %query: view<[%C]x[%heads]x[%H]xf32>, %cache: view<[%cache_bytes]xi8>, %output: view<[%C]x[%heads]x[%H]xf32>, %head_gate: i1, %gate_origin: offset, %gate: view<[%C]x[%heads]x[%H]xf32>) -> (index)
 

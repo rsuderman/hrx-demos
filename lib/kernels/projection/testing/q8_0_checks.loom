@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Independent logical fixture: A[t,k] = (((k+5t)%17)-8) * (1+(k/32)%4)*(t+1)/8.
 // W[c,k] = (((3k+7c)%19)-9) * (1+(k/32+c)%4)/4.

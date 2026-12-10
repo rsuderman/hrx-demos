@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 The HRX Authors
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Independent wide Q6_K wire, policy and padded-matrix witnesses.
 
@@ -157,7 +157,7 @@ def emit(h, mode, destination):
         cases.append((1, 1, 27648, 1))
     if mode == "late":
         cases = [(1, 1, k, 9) for k in (17408, 17664, 21504, 22016, 27648)]
-    out = ["// Copyright 2026 The HRX Authors\n// SPDX-License-Identifier: MIT\n"]
+    out = ["// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"]
     out.append(
         "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"
     )

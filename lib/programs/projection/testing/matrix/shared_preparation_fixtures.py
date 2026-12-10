@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Exact nonzero sibling projection anchors and matched preparation benchmarks.
 
@@ -20,7 +20,7 @@ QKV_ARGS = "%T:index,%K:index,%Q:index,%KV:index,%qt:index,%kt:index,%vt:index,%
 
 
 def emit():
-    out = ["// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n"]
+    out = ["// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"]
     out.append(f"template.decl @llm.projection.matrix_qkv({QKV_ARGS})\n")
     out.append(
         "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"

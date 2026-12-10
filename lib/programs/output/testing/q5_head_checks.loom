@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Real shared head with Q5_K/canonical projection, real last-row RMS and
 // independent ordering/tie expectation. Rows17/19 tie above every other row.

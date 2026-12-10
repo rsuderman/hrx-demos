@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // One whole-packet predicate gates model state and final publication.
 func.def public inline @llm.epoch.valid_chunk(%rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1) {

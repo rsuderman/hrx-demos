@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Independent host scalar oracle: raw NeoX64 followed by unchanged tail.
 func.def @raw.geometry.expected(%heads: index, %rope: index, %step: f32, %epoch: buffer, %input: buffer, %output: buffer) {

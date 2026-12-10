@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Emit a checked Qwen3.5-0.8B canonical multirow gate/up prefill workload.
 
@@ -72,7 +72,7 @@ def declarations():
         )
     )
     return (
-        """// Copyright 2026 AMD ROCm Software
+        """// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Synthetic correctness witness unless external NPY inputs are explicitly used.
 """

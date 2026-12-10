@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 template.decl @llm.platform.projection.raw_bulk_m256_store(%rows: index, %width: index, %columns: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
 

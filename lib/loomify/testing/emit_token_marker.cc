@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Generates the actual package data helper for the maintained control fixture.
 #include "lib/loomify/token_policy.h"

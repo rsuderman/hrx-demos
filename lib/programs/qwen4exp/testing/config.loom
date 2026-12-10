@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 config.def @loomify.model.hidden_size = 2560 : index
 
 config.def @qwen4exp.model.hyperconnection_rank = 320 : index

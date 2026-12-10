@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Qwen singleton adapter for the donor per-head wide backend. Validated C1
 // packets need no count preparation or complementary native submission.

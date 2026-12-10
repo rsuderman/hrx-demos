@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Sparse structured inputs give exact integer expectations independent of the
 // implementation's multiply/reduction loop. Guarded owners retain all inputs.

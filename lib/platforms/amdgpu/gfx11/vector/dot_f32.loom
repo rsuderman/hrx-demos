@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Keep lane-local accumulation separate from the collective finalization.
 func.def public inline @llm.platform.gfx11.dot32_f32_accumulate(%lhs: vector<32xf32>, %rhs: vector<32xf32>, %initial: f32) -> (f32) {

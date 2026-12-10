@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Independent single-block tables distinguish the final two vocabulary rows.
 // Q4: code2, scale1, d=.5/1 -> 1/2. Q5: code18 -> 9/18.

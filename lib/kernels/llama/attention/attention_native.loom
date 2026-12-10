@@ -1,5 +1,5 @@
-// Copyright 2026 The IREE Authors
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Curated from loom-pipeline; independently maintained by Loomify.
 // Llama 3.2 3B attention composition. Caller supplies normalized F32 input
 // and mutable residual rows; this operation has no Q/K norm or output gate.

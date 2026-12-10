@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Authored finite state witnesses; measured arithmetic stays in providers.
 
@@ -625,7 +625,7 @@ def complete_case(heads, repeat=1):
 
 def emit(family):
     text = (
-        "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n"
+        "// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"
         + DECLARATIONS
     )
     if family.startswith("gdn"):

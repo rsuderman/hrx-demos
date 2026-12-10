@@ -1,5 +1,5 @@
-// Copyright 2026 The IREE Authors
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Curated from loom-pipeline/llm/motifs/ggml/quantize_q8_1_x4.loom at0aed77a.
 // Independently maintained ordinary canonical Qwen closure.
 template.decl @ggml.quantize_q8_1_x4.group_body(%publish_output: i1, %group_count0: index, %group0: index, %input: buffer, %output: buffer)

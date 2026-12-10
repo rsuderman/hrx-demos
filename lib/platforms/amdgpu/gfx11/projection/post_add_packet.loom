@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 target.decl @llm.platform.target.wave32
 
 func.decl @llm.projection.packet_row_live(%row: index, %capacity: index, %origin: offset, %count: buffer) -> (i1)

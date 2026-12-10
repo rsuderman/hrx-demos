@@ -1,4 +1,4 @@
-// Copyright 2026 The HRX Authors
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Curated from loom-pipeline/llm/motifs/ggml/linear_q6k_q8_1_x4.loom; independently maintained by Loomify.
 

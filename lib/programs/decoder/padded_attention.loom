@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Finite mixed-width attention. Native setup validates plane origins/full arena
 // and live page ownership; this operation preserves those native cache planes.

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Device greedy acceptance and compact replay.
 // Qwen3.8 greedy draft acceptance and replay-control publication.

@@ -1,4 +1,4 @@
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 # Instantiate at an external package path's internal_consumer/BUILD.bazel.
 # This consumer uses the public compiler/JSON/input seams at the fixed pin.

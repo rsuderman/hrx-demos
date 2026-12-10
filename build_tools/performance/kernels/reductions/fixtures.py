@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Finite independent reduction anchors; no target arithmetic is copied here."""
 
@@ -10,7 +10,7 @@ import sys
 
 SIZES = {"f32": 4, "f16": 2, "i32": 4}
 POISON = -37
-HEADER = """// Copyright 2026 AMD ROCm Software
+HEADER = """// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 config.def @qwen38.greedy_argmax.output_capacity = 262208:index
 config.def @loomify.model.hidden_size = 3072:index

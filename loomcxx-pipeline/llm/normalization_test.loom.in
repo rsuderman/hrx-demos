@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Independent serial RMSNorm oracle; it does not call the C++ motif.
 config.decl @pilot.rows : index

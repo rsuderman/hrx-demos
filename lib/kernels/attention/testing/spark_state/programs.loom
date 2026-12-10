@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Fixture population is independent of the imported attention operation.
 kernel.def @spark.state.cache_fixture() {

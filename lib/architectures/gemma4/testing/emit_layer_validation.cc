@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Actual GGUF facts plus maintained wrappers; arithmetic/state oracles live in
 // the existing kernel tests. Old-versus-new parity is external migration

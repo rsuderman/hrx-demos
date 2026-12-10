@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Curated base64 schedule from the Qwen3-0.6B reference; no model config.
 // Target/fragment layout and tile ownership are platform implementation policy.

@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 config.def @llm.platform.projection.decode_rows_enabled = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
 kernel.decl @llm.platform.projection.pack_split_q8_pair(%C: index, %K: index, %policy$3: index) launch(%C0: index, %K0: index, %policy$6: index, %count: buffer, %input: buffer, %packed: buffer)

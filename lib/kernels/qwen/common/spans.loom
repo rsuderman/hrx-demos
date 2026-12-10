@@ -1,9 +1,9 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Curated from loom-pipeline/llm/qwen/kernels/qwen38/spans.loom at0aed77a.
 // Independently maintained shared Qwen addressing; numerical bodies unchanged.
-// Copyright 2026 The IREE Authors
 //
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 // Model-owned packed work. The header contains three I32 words: active token
 // count, span count, and selected output count. Each following span contains

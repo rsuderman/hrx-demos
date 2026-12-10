@@ -1,4 +1,4 @@
-# Copyright 2026 The HRX Authors
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Exercise formatter reuse without building or borrowing an SDK."""
 

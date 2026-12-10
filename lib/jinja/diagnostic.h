@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #ifndef HRX_SOLUTIONS_LIB_JINJA_DIAGNOSTIC_H_
 #define HRX_SOLUTIONS_LIB_JINJA_DIAGNOSTIC_H_

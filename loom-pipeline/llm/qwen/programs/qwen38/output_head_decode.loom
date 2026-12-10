@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Qwen greedy output head for tied and untied architecture catalogs.
 //
 // The final RMSNorm and native Q6_K vocabulary projection stay inside the

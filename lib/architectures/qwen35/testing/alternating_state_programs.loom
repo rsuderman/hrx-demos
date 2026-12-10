@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Generated GGUF route data selects actual stateful recurrence and attention
 // publication children. This is an ordinal/state witness, not an FFN/model oracle.

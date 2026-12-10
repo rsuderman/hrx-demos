@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Four waves contract 16 rows by 64 output channels per workgroup. Convert
 // each Q8 block to F16 and carry F32 accumulators across the reduction.

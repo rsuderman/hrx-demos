@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Physical router storage selects existing projection/selection operations.
 kernel.decl @llm.routing.sigmoid_topk(%tokens: index, %experts: index, %width: index, %topk: index) launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %scale: f32, %biased: i1, %x: buffer, %w: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer)

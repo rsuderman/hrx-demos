@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Count-only large launch adapters; numerical bodies belong to the shared engine.
 target.decl @llm.platform.target.wave32

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Bounded current-policy replay and exact operand staging observation.
 // No replacement expectations, arithmetic changes or alternative precision.

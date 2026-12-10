@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #ifndef LOOMCXX_PIPELINE_SUPPORT_MAPPING_H_
 #define LOOMCXX_PIPELINE_SUPPORT_MAPPING_H_

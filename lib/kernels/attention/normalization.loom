@@ -1,5 +1,5 @@
-// Copyright 2026 The IREE Authors
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Existing weighted Q/K RMS value helper; complete-head workgroups own reduction.
 template.decl @llm.attention.head_rms_value(%raw: f32, %head_divisor: f32, %epsilon: f32, %lane: index, %head_size: index, %norm_weight: buffer) -> (f32)
 

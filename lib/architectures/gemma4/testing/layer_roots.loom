@@ -1,7 +1,7 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 config.decl @loomify.model.layer_count : index
 
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 kernel.decl @llm.decoder.rmsnorm_active(%C: index, %E: index) launch(%C0: index, %E0: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
 kernel.decl @llm.decoder.residual(%C: index, %E: index) launch(%E0: index, %count: buffer, %source: buffer, %residual: buffer)
@@ -20,7 +20,7 @@ kernel.decl @gemma4_scale_rows(%C: index, %E: index) launch(%C0: index, %E0: ind
 
 command.decl @loomify.gemma4.attention(%layer: index, %C: index, %origin: offset) launch(%parameters: buffer, %normal: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer, %output: buffer)
 
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 config.decl @loomify.serving.token_capacity : index
 

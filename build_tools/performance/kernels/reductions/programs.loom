@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Thin authored wrappers: all reduction arithmetic stays with its provider.
 func.decl @llm.active_row(%row: index, %begin: index, %fixed: i32, %origin: offset, %count: buffer) -> (i1)

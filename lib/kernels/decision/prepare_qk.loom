@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Existing H128 normalization/rotation with complete-question positions.
 func.decl @d1.question_row(%row: index, %rows: index, %count: buffer, %ranges: buffer) -> (i1, index, index)

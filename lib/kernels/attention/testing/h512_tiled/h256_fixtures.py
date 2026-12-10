@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Windowed H256 anchors from logical cache rows, never device observations."""
 
@@ -480,7 +480,7 @@ def emit(output, profile, mode="checks"):
     from canonical_fixtures import bank
     from preparation_subjects_fixtures import scenario
 
-    text = ["// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n"]
+    text = ["// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"]
     for suffix in ("", "_small", "_bulk", "_tiled"):
         text.append(
             f"kernel.decl @llm.attention.attend_padded_h256{suffix}(%C:index,%heads:index) launch(%C:index,%heads:index,%KH:index,%capacity:index,%window:index,%pool:index,%stride:offset,%ko:offset,%vo:offset,%mo:offset,%co:offset,%qo:offset,%oo:offset,%control:buffer,%map:buffer,%query:buffer,%cache:buffer,%output:buffer)\n"

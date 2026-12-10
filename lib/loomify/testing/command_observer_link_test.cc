@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // O1 only: exercise the public profile setup and retain executor/oracle symbols
 // so shared-SDK linkage is checked before adding command observation.

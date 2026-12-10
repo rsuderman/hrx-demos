@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // kind0: down; kind1: biased down; kind2: biased OAI; kind3: GeGLU; kind4: SwiGLU.
 // Restore is performed by the schedule before these operations, in F32.

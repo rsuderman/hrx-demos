@@ -1,5 +1,5 @@
-// Copyright 2026 The HRX Authors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Split-head, transposed Flash2 from loom-fun Sage (cad981f1663bd84bcdbc420b66271d8290f82d03).
 // Two wave32s exchange the partial QK scores for one H256 query head. The
 // workgroup stages 32 K/V positions once, and each wave retains its half

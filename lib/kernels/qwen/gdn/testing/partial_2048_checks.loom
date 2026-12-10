@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Exact initialization/state contract through production clear, recurrence and
 // norm-gate children. This isolates the stateful numerical tail, not projection/FFN.

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Full numerical closure smoke; nonzero projected/state fixtures are separate.
 command.decl @qwen4exp_sparse_attention(%layer_origin: offset) launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer)

@@ -1,5 +1,4 @@
-// Copyright 2026 AMD ROCm Software
-// Copyright (c) 2026 Loom Fun contributors
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Per-head U16 split traversal adapted from loom-skills gen_llm.py at9df25ce.
 // F32 query/output/partial state, F16 cache. This is the donor block-max/FMA

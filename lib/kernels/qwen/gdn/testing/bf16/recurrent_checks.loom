@@ -1,9 +1,9 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl @test.packet(%n: index, %position: index, %begin: index, %epoch: buffer, %rows: buffer)
 
 kernel.decl @test.packet_kernel() launch(%n: index, %position: index, %begin: index, %epoch: buffer, %rows: buffer)
 
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 // One-hot scalar recurrence oracle; full state checks detect head routing.
 // Distinct writer poison makes wrong anchor selection observable.
 func.def @test.seed_writer(%state: buffer) {

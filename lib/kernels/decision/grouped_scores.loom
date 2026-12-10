@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // D1 alternate label tokens reduce by maximum logit within each option.
 // Source preparation owns disjoint question/output partitions.

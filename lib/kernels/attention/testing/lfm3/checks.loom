@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Independent scalar host RMS/rotation oracle. No device template calls.
 func.def @factored.qk.expected(%use_factors: i1, %step: f32, %epoch: buffer, %input: buffer, %gamma: buffer, %factors: buffer, %output: buffer) {

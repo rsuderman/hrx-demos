@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Qwen3.8 Gated DeltaNet head-layout primitives shared by prefill and decode.
 
 // Qwen stores sixteen Q/K heads and forty-eight V heads. ggml_repeat_4d tiles

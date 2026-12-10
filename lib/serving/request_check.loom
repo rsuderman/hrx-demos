@@ -1,8 +1,8 @@
-// Copyright 2026 The IREE Authors
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 //
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
 global.rodata.def @request_guard.error = bytes("696e76616c69642072657175657374206f7220657865637574696f6e207374617465")

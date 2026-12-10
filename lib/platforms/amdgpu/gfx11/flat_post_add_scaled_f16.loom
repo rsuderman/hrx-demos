@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 config.decl @qwen.model.hidden_divisor : f32
 
 target.decl @llm.platform.target.tuned_wave32

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Analytic zero-Q/K attention with nonzero V and gate1. IDs, exclusion,
 // pre-gate BF16 rounding, partial tails and inactive rows are observable.

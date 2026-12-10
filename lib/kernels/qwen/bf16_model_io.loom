@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Ordinary Q8 model endpoints. Logical IDs are distinct from stored rows.
 config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]

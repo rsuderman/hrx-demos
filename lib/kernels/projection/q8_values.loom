@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Packed access is shared; callers choose F16 or F32 multiplication.
 func.def public inline @ggml.q8_0.codes16(%weight: buffer, %row_origin: offset, %column: index) -> (vector<16xi8>, f16) {

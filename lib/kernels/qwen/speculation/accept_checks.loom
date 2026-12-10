@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Independent sequence-control fixtures and complete observable output checks.
 
 func.decl @sequence_input_words(%mixed: index, %capacity: index) -> (index)

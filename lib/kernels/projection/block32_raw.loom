@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Unchanged finite dense block32 F32 reduction and selected launch wrappers.
 // Historical symbols/target ABI retained; grouped expert execution stays separate.

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Exact sparse BF16 projection anchors select both ends of K2560;
 // signed per-head score inputs distinguish ReLU-before-head-sum.

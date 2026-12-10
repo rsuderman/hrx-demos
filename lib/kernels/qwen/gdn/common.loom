@@ -1,5 +1,5 @@
 // Copyright 2026 AMD ROCm™ Software
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// SPDX-License-Identifier: MIT
 // Curated unchanged numerical definitions from loom-pipeline/llm/qwen/kernels/qwen38/gdn_common.loom.
 // Independently maintained Loomify ordinary Qwen GDN closure.
 

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Deliberately changed scalar leaf data; full-model admission remains unchanged.
 config.def @loomify.model.rms_epsilon = 2.0000000000000002e-05 : f32

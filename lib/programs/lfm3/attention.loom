@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 template.decl @llm.attention.factored_head_gate_h128(%layer: index, %ordinal: index, %layers: index, %window: index, %rotary: index, %qh: index, %qwidth: index, %rows: index, %control_origin: offset, %rope_step: f32, %parameters: buffer, %normalized: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %output: buffer)
 

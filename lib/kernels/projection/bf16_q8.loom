@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Original K32 signed codes are exact BF16. Apply the stored scale only after
 // each complete block dot, accumulating F32 in caller-selected lane order.

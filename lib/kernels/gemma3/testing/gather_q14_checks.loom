@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Full physical IDs with sparse deterministic encoded rows, no checkpoint data.
 func.def @gemma3.gather.init(%weight: buffer, %ids: buffer, %epoch: buffer, %count: buffer) {

@@ -1,6 +1,6 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Explicit checkpoint values for these numerical fixtures only.
-// Copyright 2026 The IREE Authors
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Curated from loom-pipeline/llm/llama/llama_3b/config.loom; independently maintained by Loomify.
 
 config.def @loomify.model.hidden_size = 3072 : index

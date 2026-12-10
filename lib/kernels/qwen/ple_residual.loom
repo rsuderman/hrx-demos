@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // N-gram feature gating, normalization, and retained convolution. BF16
 // publications feed the residual composition, and reader/writer origins

@@ -1,7 +1,5 @@
-// Copyright 2026 AMD ROCm Software
-// Copyright 2026 The HRX Authors
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 func.def inline @llm.rmsnorm.inverse_from_sum(%thread_sum: f32, %element_count_f32: f32, %epsilon: f32) -> (f32) {
   %sum = kernel.workgroup.reduce<addf> %thread_sum : f32
   %mean = scalar.divf<nnan|ninf|nsz|arcp> %sum, %element_count_f32 : f32

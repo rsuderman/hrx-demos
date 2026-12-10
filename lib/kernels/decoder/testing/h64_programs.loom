@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 kernel.def @decoder.h64.fixture.poison_attention_input(%width: index) {
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
@@ -19,7 +21,7 @@ kernel.def @decoder.h64.fixture.poison_attention_input(%width: index) {
   kernel.return
 }
 
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 kernel.decl @llm.decoder.prepare_qk_h64(%rows: index, %heads: index) launch(%capacity: index, %epsilon: f32, %step: f32, %origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %output: buffer)
 

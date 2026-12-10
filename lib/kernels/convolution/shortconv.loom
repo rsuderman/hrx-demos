@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Seven-tap depthwise short convolution. Input is [rows,3,width] B,C,X.
 // R input/weights/count/epoch, W output, RW selected history only. No aliases.

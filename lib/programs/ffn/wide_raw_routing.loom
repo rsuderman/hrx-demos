@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // The ranked score is the F32 logit. Softmax over the retained ten gives
 // the same normalized selected weights as softmax over all experts then renormalizing.

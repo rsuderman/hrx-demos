@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Qwen packed speculative epoch encoding and semantic publication.
 // The service contract is shared; model-specific proposal and commit commands

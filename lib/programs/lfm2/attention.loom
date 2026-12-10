@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl pure @llm.projection.regular_eligible(%C: index, %K: index, %N: index, %tag: index) -> (i1)
 
 template.decl @llm.projection.matrix(%C: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
@@ -6,8 +8,6 @@ template.decl @llm.projection.matrix_qkv(%C: index, %K: index, %Q: index, %KV: i
 
 template.decl @llm.projection.matrix_attention_inputs(%parameters: buffer, %layer: index, %C: index, %Q: index, %KV: index, %word: offset, %QB: index, %KB: index, %VB: index, %OB: index) -> (index, offset, view<[%QB]xi8>, view<[%KB]xi8>, view<[%VB]xi8>, view<[%OB]xi8>, buffer, buffer, buffer)
 
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 template.decl @llm.attention.f32_workspace(%rows: index, %qwidth: index, %kv: index, %word: offset) -> (buffer, buffer, buffer, buffer, buffer, buffer)
 
 template.decl @llm.projection.canonical_rows(%rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)

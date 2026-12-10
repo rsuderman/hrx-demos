@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // One Wave32 traverses a KV head/partition for up to four adjacent query heads.
 // Singleton H64/H128 only; ordinary count/base, F32 queries/state, F16 cache.

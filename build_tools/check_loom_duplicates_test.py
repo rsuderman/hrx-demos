@@ -1,4 +1,4 @@
-# Copyright 2026 The HRX Authors
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Check declaration context and clone diagnostics without changing sources."""
 

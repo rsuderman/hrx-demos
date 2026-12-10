@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 // Prepare validates the deployment's table placement. Sampling has no model
 // defaults, so the deployment setting never becomes a request option.
 func.def public @request_defaults(%options: buffer) -> (buffer) {

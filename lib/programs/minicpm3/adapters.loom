@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // MiniCPM3 packing adapters. Arithmetic remains in shared helpers.
 config.decl @loomify.model.query_heads : index

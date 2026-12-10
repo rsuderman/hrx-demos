@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Normalize activation layout before convolution. Checkpoint rows stay raw.
 kernel.decl @llm.gdn.gather_projection_field(%rows: index, %groups: index, %field_width: index) launch(%group_stride: index, %field_begin: index, %width: index, %output_width: index, %output_begin: index, %count: buffer, %packed: buffer, %output: buffer)

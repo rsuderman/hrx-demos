@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Keep separate aligned F32 projection and prepared attention buffers.
 template.decl @llm.attention.f32_workspace(%rows: index, %qwidth: index, %kv: index, %word: offset) -> (buffer, buffer, buffer, buffer, buffer, buffer)

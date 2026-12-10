@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // GPT-OSS20B donor b597f33d: raw-F32 MXFP4, biased OAISwiGLU and down.
 // Retains the 96-thread/three-wave reduction; N parameterizes expert stride.

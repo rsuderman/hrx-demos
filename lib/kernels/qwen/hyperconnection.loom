@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Four-stream BF16 hyperconnection.
 config.decl @loomify.model.token_capacity : %value: index where [range(%value, 1, 32768)]

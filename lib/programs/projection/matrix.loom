@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl pure @llm.projection.q6_m128_shape(%rows: index, %width: index, %columns: index) -> (i1)
 
 kernel.decl @llm.platform.q6k_scaled_f16_store_m128(%rows$4: index, %width$5: index, %columns$6: index) launch(%rows$7: index, %width$8: index, %columns$9: index, %count: buffer, %input: buffer, %scales: buffer, %weight: buffer, %output: buffer)
@@ -14,7 +16,7 @@ template.decl @llm.projection.project_prepared(%policy: index, %rows: index, %ca
 
 template.decl @llm.projection.policy_rows(%profile: index, %rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index)
 

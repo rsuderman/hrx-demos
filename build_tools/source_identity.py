@@ -1,6 +1,6 @@
-# Copyright 2026 The HRX Authors
-# Licensed under the MIT License.
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
+# Licensed under the MIT License.
 """Capture current source bytes with independent, container-visible Git metadata."""
 
 import hashlib

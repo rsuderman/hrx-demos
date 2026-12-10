@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Partition token-major fused Q,K,V into disjoint compact F32 row buffers.
 func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)

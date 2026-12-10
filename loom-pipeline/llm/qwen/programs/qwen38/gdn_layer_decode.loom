@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Qwen Gated DeltaNet decode layer.
 //
 // The program consumes the model's native UD-Q5_K_XL parameters, updates the

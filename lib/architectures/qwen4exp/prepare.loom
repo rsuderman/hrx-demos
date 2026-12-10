@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Current ordinary native ABI; numerical state geometry is emitted from GGUF.
 func.decl @loomify.tokens.terminal_marker() -> (buffer)

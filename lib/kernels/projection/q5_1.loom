@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Q5_1 d/m and unsigned high-bit/nibble layout follow GGML block_q5_1 and
 // dequantize_row_q5_1 at llama.cpp dace2471. No runtime dependency.

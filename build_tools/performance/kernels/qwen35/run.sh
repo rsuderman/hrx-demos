@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 # Run only through the existing sole SDK/GPU owner and resource policy.
 set -euo pipefail

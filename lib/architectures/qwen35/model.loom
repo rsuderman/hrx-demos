@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Bounds belong to this implemented complete numerical recipe, independently
 // of checkpoint identity. Projection and FFN operations own their own formats.
 config.decl @loomify.model.hidden_size : index

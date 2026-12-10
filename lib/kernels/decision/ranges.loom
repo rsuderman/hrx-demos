@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Source owns consistent question partitions; this guards each consumed row.
 func.def public inline @d1.question_row(%row: index, %rows: index, %count: buffer, %ranges: buffer) -> (i1, index, index) {

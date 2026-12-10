@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 kernel.decl @qwen08_gdn_clear_raw(%tokens$0: index) launch(%tokens$1: index, %output: buffer)
 
 kernel.decl @qwen38_gdn_norm_gate_prefill(%tokens: index) launch(%capacity: index, %epsilon: f32, %raw: buffer, %weight: buffer, %z: buffer, %output: buffer)
@@ -6,8 +8,6 @@ kernel.decl @qwen38_gdn_recurrent_spans(%span_capacity: index) launch(%epoch: bu
 
 kernel.decl @qwen38_gdn_conv_spans(%span_capacity: index) launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: buffer, %state: buffer, %output: buffer, %inverse_norm: buffer)
 
-// Copyright 2026 AMD ROCm™ Software
-// SPDX-License-Identifier: MIT
 // Independent constant-channel state anchors, not copied recurrent math.
 func.def @test_gdn_epoch(%n: index, %epoch: buffer, %rows: buffer) {
   %origin = index.constant 0 : offset

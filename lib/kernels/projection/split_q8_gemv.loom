@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 target.decl @llm.platform.target.wave32
 
 config.decl @ggml.quantize_q8_1_x4.group_capacity : index

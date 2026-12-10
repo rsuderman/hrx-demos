@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 kernel.def @loomify.embedding.f32(%width: index, %vocab: index) {
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%width, %one, %one) workgroup_size(%one, %one, %one) : index

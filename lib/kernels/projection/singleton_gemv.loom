@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // R1 schedules from Loom-fun Gemma 4 E2B program/llm.loom at
 // 1504485a07eaf6a85ac8fc5f9603026ae287ccc9: g_quant_q8,

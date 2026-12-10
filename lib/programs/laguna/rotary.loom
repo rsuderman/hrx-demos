@@ -1,7 +1,5 @@
-// Copyright 2026 AMD ROCm Software
-
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 // Full H128 RMS, shared partial R64 YaRN; normalized tail is unchanged.
 
 func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #include "lib/serving/testing/ordinary_prepare_harness.h"
 #include "tools/model/testing/inkling2_fixture.h"

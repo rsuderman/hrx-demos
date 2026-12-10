@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Exact raw Q1_0 gather shares the owned decoder, never activation packing.
 func.decl @ggml_q1_0_values32(%weight: buffer, %origin: offset, %quarter: index) -> (vector<32xf32>)

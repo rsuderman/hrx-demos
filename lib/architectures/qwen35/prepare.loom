@@ -1,8 +1,8 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl @loomify.tokens.terminal_marker() -> (buffer)
 
-// Copyright 2026 The IREE Authors
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Curated from the ordinary Qwen0.8B source; independently maintained by Loomify.
 config.decl @loomify.serving.recurrent_origin : offset
 

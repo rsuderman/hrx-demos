@@ -1,5 +1,4 @@
-// Copyright 2026 The HRX Authors
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Curated from loom-pipeline/llm/common/ffn.loom; independently maintained by Loomify.
 // Existing activation launchers; residual launches remain independently owned.

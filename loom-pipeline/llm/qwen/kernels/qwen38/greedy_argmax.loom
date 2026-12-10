@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Numerical bounds and benchmark extent use the compiled caller capacity.
 
 template.decl @qwen38.greedy_argmax_f32.row(%row_count0: index, %row0: index, %output_size0: index, %workitem0: index, %logits: buffer, %token_ids: buffer)

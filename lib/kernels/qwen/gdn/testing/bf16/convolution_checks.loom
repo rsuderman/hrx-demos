@@ -1,9 +1,9 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl @test.packet(%n: index, %position: index, %begin: index, %epoch: buffer, %rows: buffer)
 
 kernel.decl @test.packet_kernel() launch(%n: index, %position: index, %begin: index, %epoch: buffer, %rows: buffer)
 
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 kernel.decl @qwen4exp_gdn_convolve(%spans: index) launch(%capacity: index, %epoch: buffer, %rows: buffer, %origin: offset, %input: buffer, %weight: buffer, %history: buffer, %output: buffer, %inverse: buffer)
 
 func.def @conv.inputs(%input: buffer, %weight: buffer) {

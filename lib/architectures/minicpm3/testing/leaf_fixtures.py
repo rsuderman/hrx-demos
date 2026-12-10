@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Independent interleaved-row and staged-F32 partial-factor rotary anchors."""
 
@@ -21,7 +21,7 @@ def floats(xs):
     return b"".join(struct.pack("<f", x) for x in xs)
 
 
-text = ["""// Copyright 2026 AMD ROCm Software
+text = ["""// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 kernel.decl @minicpm3.split_latent(%rows:index) launch(%count:buffer,%input:buffer,%latent:buffer,%positional:buffer)
 kernel.decl @minicpm3.pad_value(%rows:index) launch(%count:buffer,%input:buffer,%output:buffer)

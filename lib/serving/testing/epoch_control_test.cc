@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Actual SDK input.require plus maintained host execution products. The runner
 // records submissions only: this tests host admission/progress, never GPU math.

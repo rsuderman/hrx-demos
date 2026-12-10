@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Closed-form one-hot recurrence: tests all 48 value heads against 16 distinct
 // key heads. The full state oracle detects modulo-vs-contiguous head routing.

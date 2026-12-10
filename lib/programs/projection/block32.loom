@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Finite K2112/N2816 block32 projection. Actual count selects half-policy MMA
 // for bulk rows and the original F32 reduction for decode and short tails.

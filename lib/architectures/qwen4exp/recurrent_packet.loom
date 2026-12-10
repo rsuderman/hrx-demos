@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 // Internal numerical packet: counts[3] + spans[6]; origin rows[5xi64].
 // The family producer owns valid disjoint spans, unique writers and byte bounds.
 // No writer overlaps another active span's reader or writer. Shared read-only

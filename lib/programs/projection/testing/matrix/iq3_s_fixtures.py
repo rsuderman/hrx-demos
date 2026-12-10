@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 The HRX Authors
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """IQ3_S logical-grid/sign/odd-scale anchors for the canonical shared matrix.
 
@@ -161,7 +161,7 @@ def emit(
         ]
     if cases_override is not None:
         cases = cases_override
-    out = ["// Copyright 2026 The HRX Authors\n// SPDX-License-Identifier: MIT\n"]
+    out = ["// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"]
     out.append(
         "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"
     )

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Only nonfinite scalar witnesses use these entries: portable command scalar
 // arguments cannot represent NaN. Exact fixture bits reach the production body.

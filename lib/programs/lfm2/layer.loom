@@ -1,7 +1,7 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 kernel.decl @llm.decoder.rmsnorm_active(%rows$0: index, %width$1: index) launch(%rows$2: index, %width$3: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
 kernel.decl @llm.decoder.residual(%rows: index, %width$10: index) launch(%width$11: index, %count: buffer, %source: buffer, %residual: buffer)

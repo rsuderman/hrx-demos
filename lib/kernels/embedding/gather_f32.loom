@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Dense ID packets reuse the same row codecs as epoch/ordinary embedding.
 // Every launched ID is valid and produces one row; activity belongs to the caller.

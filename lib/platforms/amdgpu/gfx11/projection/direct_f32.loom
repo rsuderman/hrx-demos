@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 kernel.decl @llm.projection.q6k_direct_f32(%rows: index, %columns: index) launch(%capacity: index, %width: index, %output_width: index, %accumulate: i1, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
 

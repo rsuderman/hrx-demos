@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Raw Q5_K uses the maintained shared base64 schedule; no model config.
 // Target/fragment layout and tile ownership are platform implementation policy.

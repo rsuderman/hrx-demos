@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 template.decl @llm.projection.pack_input(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer)
 
 template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
@@ -8,8 +10,6 @@ template.decl @llm.projection.matrix_qkv(%capacity: index, %input_width: index, 
 
 template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
-// Copyright 2026 AMD ROCm™ Software
-// SPDX-License-Identifier: MIT
 // Curated from loom-pipeline/llm/qwen/programs/qwen38/attention_layer_prefill.loom.
 // Ordinary canonical 0.8B text branch; verification=0, positive epoch spans.
 // All complete-layer norms/residuals and shared FFN occur exactly once.

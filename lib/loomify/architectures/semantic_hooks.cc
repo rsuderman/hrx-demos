@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/architectures/ordinary_decoder.h"
 #include "lib/loomify/architectures/ffn_binding.h"

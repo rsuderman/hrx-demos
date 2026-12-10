@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Bounded growing-buffer mechanics. Generated code supplies every marker and
 // optional framing byte. Bits 0..2: content=1, reasoning=2, optional-open=3,

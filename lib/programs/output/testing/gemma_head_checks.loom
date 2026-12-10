@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Actual Gemma norm hook and shared canonical Q8 head. Stored block d=.5,
 // signed codes1/2 give .5/1 weights; rows17/19 tie and lowest ID17 wins.

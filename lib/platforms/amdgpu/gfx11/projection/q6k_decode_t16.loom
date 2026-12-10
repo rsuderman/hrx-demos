@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 target.decl @llm.platform.target.wave32
 
 func.decl @llm.experts.q6_codes(%weight: buffer, %origin: offset, %group: index) -> (vector<32xi8>, f32, f32)

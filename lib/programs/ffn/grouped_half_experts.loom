@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Finite prepared group64 operations. Producers own map association and grouping.
 // Valid assignments are a=token*T+slot; holes are -1. Factors restore the already

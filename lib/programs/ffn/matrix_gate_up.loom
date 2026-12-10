@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 config.decl @ggml.linear_q4k_q8_1_x4.token_capacity : index
 
 config.decl @ggml.linear_q4k_q8_1_x4.output_capacity : index
@@ -12,7 +14,7 @@ kernel.decl @llm.projection.q4k_swiglu_active(%rows: index, %width$12: index, %c
 
 template.decl @llm.projection.gated_base(%capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer)
 
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
 

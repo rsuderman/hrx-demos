@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Row-parallel Qwen3.8 prefill primitives. Token count is an issue-time
 // workload value; fixed row widths preserve exact launch geometry and let one
 // compiled entry cover every prefill length through 512.

@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Qwen3.8-27B tiled causal full-attention prefill.
 //
 // One four-wave workgroup computes 16 query rows for one query head. QK uses

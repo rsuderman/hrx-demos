@@ -1,9 +1,9 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl pure @llm.projection.method(%matrix: index, %policy: index, %tag: index, %capacity: index) -> (index)
 
 template.decl @llm.projection.prepared_packed_contract(%policy: index, %tag: index, %rows: index, %capacity: index)
 
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 // Bulk packed-Q8 selection preserves packet, scale and reduction policies.
 func.decl pure @llm.projection.bulk_shape(%rows: index, %width: index, %columns: index, %tag: index) -> (i1)
 

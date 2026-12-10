@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // State is chronological; parameters are physically shared across core passes.
 func.def public pure inline @llm.inkling2.physical_layer(%slot: index) -> (index) where [range(%slot, 0, 47)] {

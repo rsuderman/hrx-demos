@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Composition only: original RMS arithmetic, F32 publication, original packet.
 template.decl @llm.rmsnorm.row(%width: index, %divisor: f32, %rows: index, %row: index, %output_origin: offset, %half_output: i1, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)

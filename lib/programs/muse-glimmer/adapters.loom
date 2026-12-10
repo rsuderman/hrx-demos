@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Muse launch adapters; shared kernels own normalization/rotary/window math.
 template.decl @llm.rmsnorm.unweighted_row(%width: index, %divisor: f32, %rows: index, %row: index, %origin: offset, %half: i1, %epsilon: f32, %input: buffer, %output: buffer)

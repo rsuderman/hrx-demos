@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // IQ2_S and IQ3_S share the original IQ3 per-lane decoded-32 contraction.
 // A device template shares the launch body and keeps subgroup ops in the kernel.

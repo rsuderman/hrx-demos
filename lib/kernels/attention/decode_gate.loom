@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Post-normalization policy:0 head sigmoid logit,1 head softplus logit,
 // 2 elementwise factor (already prepared by its owner). Never gates raw state.

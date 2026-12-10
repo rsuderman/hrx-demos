@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Reuse each weight block across up to four assignments for the same expert.
 // Keep the per-token K32 dot, lane order and BF16 boundary of bf16_project.

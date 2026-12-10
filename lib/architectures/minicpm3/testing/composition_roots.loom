@@ -1,10 +1,8 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Observe the production low-rank attention sequence without new arithmetic.
 // The body preserves production call order/operands; only its scratch owners
 // become explicit test outputs. Independent host equations supply expectations.
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 config.decl @loomify.model.hidden_size : index
 
 config.decl @loomify.model.layer_count : index

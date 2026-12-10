@@ -1,3 +1,5 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 """Private C++ paths from the same declared Loom products used as runfiles."""
 
 def _loom_resources_impl(ctx):

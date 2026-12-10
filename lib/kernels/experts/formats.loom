@@ -1,7 +1,7 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl @llm.experts.block32_codes(%tag: index, %weight: buffer, %origin: offset) -> (vector<32xi8>, f32, f32)
 
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 // Physical weight adapters and precise group contractions for expert split-Q8.
 // This packet contains raw activation sums, not dense Q8_1_x4 scaled sums.
 func.decl @llm.experts.q4_codes(%w: buffer, %origin: offset, %group: index) -> (vector<32xi8>, f32, f32)

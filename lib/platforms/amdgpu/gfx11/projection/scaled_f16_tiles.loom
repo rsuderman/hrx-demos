@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // One full-K schedule for all supported storage codecs and legal output tiles.
 // The product owner allocates LDS; contraction returns registers and retires all

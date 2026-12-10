@@ -1,4 +1,4 @@
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Bounded LFM2 layer/state arithmetic using reflected sparse Q4/Q6 weights.
 

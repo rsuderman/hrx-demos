@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Guarded poison regression: every declared raw row must be initialized.
 kernel.decl @qwen38_attention_clear_attended(%tokens$0: index) launch(%tokens$1: index, %output: buffer)

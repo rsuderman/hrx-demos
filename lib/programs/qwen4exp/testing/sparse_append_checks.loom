@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Positive constant K normalizes to BF16 one; independent scalar V pattern
 // and offline per-position rotary anchors prove interleaved publication.

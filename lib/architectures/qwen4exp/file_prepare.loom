@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 config.decl @qwen4exp.model.ple_table_rows : index
 
 config.decl @qwen4exp.model.ple_table_bytes : i64

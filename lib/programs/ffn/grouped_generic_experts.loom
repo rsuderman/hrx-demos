@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // General grouped scaled-F16 SwiGLU experts. This API returns slot products;
 // routing weights, combination and residual ordering remain caller-owned.

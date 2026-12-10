@@ -1,4 +1,4 @@
-// Copyright 2026 The HRX Authors
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // IQ3_S block decoder curated from loom-fun/unsloth-Qwen3.8-27B-loom,
 // revision 2ade9e68feb42a115ad1ecea775a0b90ba717225, program/llm.loom.

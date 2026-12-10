@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Observable preparation subjects; expectations are independent logical bytes.
 
@@ -16,7 +16,7 @@ import sys
 
 from canonical_fixtures import bank, copy_body, f32, fixture_config
 
-HEADER = """// Copyright 2026 AMD ROCm Software
+HEADER = """// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 template.decl @llm.projection.pack_input(%policy:index,%launch:index,%capacity:index,%width:index,%row_origin:index,%fixed:i32,%count_origin:offset,%count:buffer,%input:buffer,%packed:buffer)
 kernel.decl @llm.projection.prepare_f32_prefix(%capacity:index,%width:index) launch(%capacity:index,%width:index,%count:buffer,%input:buffer,%output:buffer)

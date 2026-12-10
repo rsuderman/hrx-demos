@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Authored state-transition cuts. These wrappers contain no target arithmetic.
 config.decl @qwen.model.gdn_key_heads : index

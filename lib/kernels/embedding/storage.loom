@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Command-time encoding and signed-extent admission shared by F32 gathers.
 template.decl @llm.embedding.block_bytes(%tag: index) -> (index)

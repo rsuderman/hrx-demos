@@ -1,6 +1,6 @@
-load("@hrx_system//build_tools/bazel:cc.bzl", "iree_cc_library")
 # Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
+load("@hrx_system//build_tools/bazel:cc.bzl", "iree_cc_library")
 
 package(default_visibility = ["//visibility:public"])
 

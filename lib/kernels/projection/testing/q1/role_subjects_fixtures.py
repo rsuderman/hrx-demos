@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Current canonical Q1 subjects at two actual K/V role shapes.
 
@@ -14,7 +14,7 @@ import sys
 
 from contraction_fixtures import data, f32, half
 
-HEADER = """// Copyright 2026 AMD ROCm Software
+HEADER = """// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 template.decl @llm.projection.project_packed(%policy:index,%tag:index,%rows:index,%capacity:index,%K:index,%N:index,%bytes:index,%begin:index,%fixed:i32,%origin:offset,%count:buffer,%packed:buffer,%weight:view<[%bytes]xi8>,%product:buffer)
 template.decl @llm.projection.policy_rows(%profile:index,%rows:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%product:buffer)

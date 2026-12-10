@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Apply RMS to each branch result before it joins the residual.
 config.decl @loomify.model.hidden_size : index

@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 config.decl @qwen4exp.model.map_origin : offset
 
 config.decl @qwen4exp.model.qsa_state_bytes : i64

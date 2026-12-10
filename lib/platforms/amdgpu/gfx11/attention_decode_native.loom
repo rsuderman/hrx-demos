@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Raw-state projection using the maintained whole-head F32 native scan.
 func.decl readonly @llm.attention.descriptor_position(%row: index, %rows: index, %capacity: index, %co: offset, %control: buffer) -> (i1, index)

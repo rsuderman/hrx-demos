@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Singleton F32[QH,S,H+2] state contract, H64/H128, F16 cache.
 // Fixed storage S1..64 differs from active P. Capacity/window are <=262144.

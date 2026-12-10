@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Independent code0, scale9, delta anchor: raw -95.9765625, half-rounded -96.
 template.decl @llm.token_embedding_q6k_f32.row(%H: index, %row_bytes: index, %token: i32, %origin: offset, %weight: buffer, %output: buffer)

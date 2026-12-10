@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 func.def @test.packet(%n: index, %position: index, %begin: index, %epoch: buffer, %rows: buffer) {
   %o = index.constant 0 : offset

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // One wave32 contracts a 16x64 LHS and 32x64 RHS into two 16x16 F32 fragments.
 // Operands are caller-owned, ready LDS tiles, with independently padded strides.

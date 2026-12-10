@@ -1,3 +1,5 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 # Native contract inputs retained from the former authored serving catalog.
 # Generated model packages are built by //tools/loomify-gguf.
 

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Stream-major storage keeps the active stream contiguous for decoder layers.
 target.decl @llm.platform.target.wave32

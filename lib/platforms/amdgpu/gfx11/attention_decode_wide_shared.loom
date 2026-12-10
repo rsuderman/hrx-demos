@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Wide Wave32 split-KV attention. Singleton adapters share loads across
 // query slots. The row adapter tiles the same producer across query-head waves.

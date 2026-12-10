@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 template.decl @llm.attention.rope_temperature(%position: i32, %original: index, %scale: f32) -> (f32)
 

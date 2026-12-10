@@ -1,9 +1,9 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 template.decl @llm.projection.canonical_rows(%rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 func.decl pure @loomify.config.layer_attention_gate(%layer: index) -> (index, index)
 
-// Copyright 2026 AMD ROCm™ Software
-// SPDX-License-Identifier: MIT
 // Laguna allocation/projection order; existing kernels own the arithmetic.
 template.decl @llm.projection.matrix_attention_inputs(%parameters: buffer, %layer: index, %rows: index, %qwidth: index, %kv: index, %word: offset, %qb: index, %kb: index, %vb: index, %ob: index) -> (index, offset, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, buffer, buffer, buffer)
 

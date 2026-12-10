@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // M4xN8 Q8 matrix tiles reuse decoding and preserve row-policy arithmetic.
 template.decl @llm.platform.projection.packed_q8.compatible_lane(%tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row: offset, %lane: index, %one_row: i1, %relative_row: index) -> (f32)

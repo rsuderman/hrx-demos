@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Scalar fallback for the shared scaled H256 evaluator. Preparation, KV
 // publication and projections remain in the architecture-owned caller.

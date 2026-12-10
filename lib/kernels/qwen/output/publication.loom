@@ -1,7 +1,7 @@
-func.decl pure @llm.publication.map_effective_stops(%token: i32, %terminal: i32) -> (i32)
-
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+func.decl pure @llm.publication.map_effective_stops(%token: i32, %terminal: i32) -> (i32)
+
 // Bounded selected-ID publication; padding remains private and count0 is no-op.
 kernel.def @qwen08_publish_selected_ids(%output_capacity: index) {
   %one = index.constant 1 : index

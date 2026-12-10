@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Same known mathematical table/oracle and exterior guards as the former
 // converter fixture; actual work is the retained F32 kernel.

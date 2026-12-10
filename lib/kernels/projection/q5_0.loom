@@ -1,4 +1,4 @@
-// Copyright 2026 The HRX Authors
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Q5_0 launcher shares the owned Q8_0 schedule and signed block32 contraction.
 

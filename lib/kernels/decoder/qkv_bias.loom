@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Config-free ordinary QKV bias adapters. Q/K use full H64/H128 NeoX rotary
 // without head normalization. Bias is read; projected Q/K inputs are read;

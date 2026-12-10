@@ -1,4 +1,4 @@
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 load("//build_tools:model_assembly.bzl", "ordinary_products")
 load("//lib/architectures:assemblies.bzl", "assembly")

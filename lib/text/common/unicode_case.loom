@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Whole-string Unicode 16 casing. Native Unicode 15.1 mappings are corrected by
 // the shared version delta; Final_Sigma reads the original, validated string.

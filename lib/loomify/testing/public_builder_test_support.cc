@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/gguf_model_builder.h"
 #include "lib/loomify/testing/public_builder_test_support.h"

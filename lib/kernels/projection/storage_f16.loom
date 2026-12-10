@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Storage metadata and bridges for one tiled-half contraction. These bindings
 // own no K-loop, launch geometry or model policy. Existing wire decoders are

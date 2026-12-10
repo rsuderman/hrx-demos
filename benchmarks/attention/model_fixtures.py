@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Actual attention-command checks with independently assigned sparse weights.
 
@@ -64,7 +64,7 @@ def emit(helper, configuration, family, output):
     cache_bytes = cache_base + 2 * layers * capacity * KV * 2 + 64
     bank = 67108864
     mapping = [(p * 3 + 1) % 10 for p in range(10)]
-    text = ["// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n"]
+    text = ["// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"]
     text.append("""kernel.def @attention_fixture.fill(%n:index) {
  %one=index.constant 1:index
  %groups=index.constant 64:index

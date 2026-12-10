@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 template.decl @ggml.q6k.f16_wmma.metadata.direct_c64t128_o5120.body(%token_count_data: buffer, %input_size0: index, %output_size0: index, %input: buffer, %weight: buffer, %output: buffer)
 
 // Model geometry is supplied by the selected architecture catalog.

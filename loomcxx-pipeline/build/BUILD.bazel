@@ -1,3 +1,5 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 exports_files([
     "loomcxx.bzl",
     "testing.bzl",

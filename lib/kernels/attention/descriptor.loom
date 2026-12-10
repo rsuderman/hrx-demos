@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Nongated phase0 attention descriptor. This is not algorithm/precision selection.
 // F32 Q/O are dense [rows,QH,H] at independent qo/oo byte origins; F16 K/V

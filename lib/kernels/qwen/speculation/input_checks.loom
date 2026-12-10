@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Independent storage geometry for both sequence-control test roots.
 // Iota inputs distinguish ID words from every preserved media field.
 

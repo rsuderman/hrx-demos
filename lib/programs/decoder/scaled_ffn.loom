@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Shared matrix SwiGLU sequence; callers bind actual GGUF facts and weights.
 func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)

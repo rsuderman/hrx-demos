@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Test-only native SDK consumer. Generated code, its real helper closure and
 // serialized SOURCE/bytecode all execute here; Jinja itself runs independently.

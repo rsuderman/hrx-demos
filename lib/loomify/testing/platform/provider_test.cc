@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Native authored-target seam only; no claim of GPU numerical execution.
 #include "lib/loomify/linking.h"

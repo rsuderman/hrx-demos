@@ -1,4 +1,4 @@
-// Copyright 2026 The HRX Authors
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Q3_K scale/value decode curated from loom-fun/unsloth-Qwen3.8-27B-loom,
 // program/llm.loom revision 2ade9e68feb42a115ad1ecea775a0b90ba717225,

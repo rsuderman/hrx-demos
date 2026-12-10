@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Strict tool-mapping admission, bounded whitespace and tool-schema lookups.
 func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)

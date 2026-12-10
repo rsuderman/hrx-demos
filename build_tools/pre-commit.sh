@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright 2026 The HRX Authors
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 
@@ -69,6 +69,11 @@ git -C "$snapshot" update-index -z --index-info < "$state/index-info"
 cd -- "$snapshot"
 # Keep the lock in this parent only; persistent formatter children (Bazel)
 # must not keep it held after this hook exits.
+if ! python3 -I "$snapshot/build_tools/check_copyright_headers.py" --check 9>&-; then
+  echo 'Commit blocked by copyright headers. Run python3 build_tools/check_copyright_headers.py --fix, review, and stage the fixes.' >&2
+  exit 1
+fi
+
 if ! bash "$snapshot/build_tools/format.sh" --check 9>&-; then
   echo 'Commit blocked by formatting. Run bash build_tools/format.sh --fix, review, and stage the fixes.' >&2
   exit 1

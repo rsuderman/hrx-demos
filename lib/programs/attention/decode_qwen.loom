@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Complete prepared singleton evaluator. Other geometries retain native WMMA.
 config.decl @loomify.model.query_size : index

@@ -1,7 +1,6 @@
-load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
-
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
+load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
 load("@hrx_system//loom/build_tools/bazel:loom_library.bzl", "loom_library")
 load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE")
 

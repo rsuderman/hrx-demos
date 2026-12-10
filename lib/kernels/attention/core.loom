@@ -1,5 +1,5 @@
-// Copyright 2026 The IREE Authors
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Curated from loom-pipeline; independently maintained by Loomify.
 // Exact scalar online-softmax state update. The caller owns the QK reduction
 // and causal/cache traversal; accumulation order and F32 flags stay unchanged.

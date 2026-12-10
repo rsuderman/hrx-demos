@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Pure generated input/metadata hooks. Actual host acceptance uses the public
 // pinned text_request_check process in check_reference.py, not a private

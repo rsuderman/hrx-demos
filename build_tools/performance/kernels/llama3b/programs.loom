@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Only the complete residual/RMS/pack/fused-Q4 boundary and its checked oracle.
 kernel.decl @llm.projection.q4k_compat_swiglu(%rows: index, %width$14: index, %cols$15: index) launch(%capacity: index, %width$17: index, %cols$18: index, %begin: index, %fixed: i32, %origin: offset, %count: buffer, %packed: buffer, %gate: buffer, %up: buffer, %output: buffer)

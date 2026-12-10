@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Raw half tables use an exact extension, without projection arithmetic.
 template.decl @llm.token_embedding_f16_f32.row(%hidden: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)

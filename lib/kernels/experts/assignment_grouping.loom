@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Stable grouping shared by finite group16 and group64 profiles. Old entry
 // points omit invalid IDs; new expert profiles clamp them before both passes.

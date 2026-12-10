@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // M16/N64/K64 compressed expert product; two wave32 subgroups own32 columns each.
 // Target/fragment layout and tile ownership are platform implementation policy.

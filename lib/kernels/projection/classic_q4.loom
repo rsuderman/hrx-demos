@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Q4_0 nibble ordering/scale curated from @g_q4_0_icodes in the cached
 // unsloth-Qwen3-0.6B-loom program, source SHA256 d2f13ed8e84baacdc7885c15ee5d070fd836a590f8fa6fb12d751b996daf9f8d.

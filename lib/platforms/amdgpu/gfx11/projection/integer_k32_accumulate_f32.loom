@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Q8_0 rounds the weight-scaled integer dot before applying the activation scale.
 config.def @ggml.matmul.integer_k32.weight_scale_first = 1 : index

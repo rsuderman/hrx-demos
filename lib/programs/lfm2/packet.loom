@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Whole-chunk admission for this family. The maintained per-row attention
 // predicate does not reject a chunk whose last row crosses logical capacity.

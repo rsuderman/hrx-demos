@@ -1,7 +1,7 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl pure @llm.projection.q4k_pair_eligible(%rows: index, %width: index) -> (i1)
 
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 config.decl @ggml.linear_q4k_q8_1_x4.token_capacity : index
 
 config.decl @ggml.linear_q4k_q8_1_x4.output_capacity : index

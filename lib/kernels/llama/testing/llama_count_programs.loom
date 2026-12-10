@@ -1,6 +1,6 @@
-// Explicit checkpoint IDs for this existing independent numerical fixture.
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+// Explicit checkpoint IDs for this existing independent numerical fixture.
 // Count snapshots are immutable through observation and independent replay.
 kernel.decl @llm.epoch.snapshot_count() launch(%kind: index, %origin: offset, %packet: buffer, %count: buffer)
 

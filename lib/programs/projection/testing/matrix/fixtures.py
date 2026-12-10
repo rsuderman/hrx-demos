@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Independent GGML-byte and staged-half numerical anchors for matrix operations."""
 
@@ -100,7 +100,7 @@ def controlled_provider(name, tag, depth, factor):
 
 def emit(negative_controls=False):
     out = [
-        "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n// Generated independent anchors from fixtures.py; no production math called.\n"
+        "// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n// Generated independent anchors from fixtures.py; no production math called.\n"
     ]
     out.append(
         "template.decl @llm.projection.matrix(%T: index, %K: index, %N: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)\n"

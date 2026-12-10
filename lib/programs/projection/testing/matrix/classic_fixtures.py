@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Classic-Q4 witnesses from independent logical values and hand-encoded bytes.
 
@@ -57,7 +57,7 @@ def packed_activations(values, width):
 
 
 def emit(destination, tiny=False):
-    out = ["// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n"]
+    out = ["// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"]
     out.append(
         fixture_config(tokens=512, groups=None, formats=("q4_0", "q4_1"))
         if tiny

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Same-method residual epilogues, independent wire anchors and guarded parity."""
 
@@ -20,7 +20,7 @@ from canonical_fixtures import (
 
 def emit():
     out = [
-        "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
+        "// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n",
         fixture_config(tokens=512),
     ]
     out.append(

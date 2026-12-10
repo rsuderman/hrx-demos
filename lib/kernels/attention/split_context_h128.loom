@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // One active row, H128. Disjoint approximately 32-key partitions retain
 // the scalar core's QK reduction/update; a stable max/sum/acc combine follows.

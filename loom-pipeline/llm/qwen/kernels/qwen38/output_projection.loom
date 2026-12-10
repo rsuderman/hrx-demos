@@ -1,7 +1,7 @@
-// Copyright 2026 The IREE Authors
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 //
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 // Canonical 5120-channel, 248320-token Q6_K vocabulary projection. One wave
 // owns a vocabulary row and retains its decoded weight packets across all

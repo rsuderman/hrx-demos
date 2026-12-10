@@ -1,6 +1,5 @@
-// Copyright 2026 The IREE Authors
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Curated FFN orchestration; original canonical numerical bodies remain shared.
 // Projection operations select encoding independently of checkpoint geometry.
 kernel.decl @llm_ffn_swiglu_f32_decode(%ffn_size$0: index) launch(%ffn_size$1: index, %gate: buffer, %up: buffer, %output: buffer)

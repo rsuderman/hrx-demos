@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 The HRX Authors
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Independent signed Q3_K encodings and canonical-Q8 projection witnesses.
 
@@ -138,7 +138,7 @@ def emit(h, mode, destination):
             (17, 17, 512, 7),
             (65, 17, 256, 7),
         ]
-    out = ["// Copyright 2026 The HRX Authors\n// SPDX-License-Identifier: MIT\n"]
+    out = ["// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"]
     out.append(
         "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"
     )

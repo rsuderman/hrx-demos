@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Proportional NeoX keeps H/2 partner separation and denominator H.
 // Caller supplies normalized scratch after a complete-head workgroup barrier.

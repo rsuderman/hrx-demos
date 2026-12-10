@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 func.decl @file_backed_rows.plan_rows(%capacity: index, %row_bytes: index, %cache_slots: index, %active: index, %row_count: i64, %ids: buffer, %tags: buffer, %descriptors: buffer, %table_storage: buffer, %miss_storage: buffer, %row_map: buffer, %ids_origin: offset, %tags_origin: offset, %table_origin: offset, %miss_origin: offset, %map_origin: offset)
 
 kernel.decl @file_backed_rows.publish(%groups: index) launch(%capacity: index, %row_bytes: index, %cache_slots: index, %tags_origin: offset, %miss_origin: offset, %tags: buffer, %descriptors: buffer, %misses: buffer, %payload: buffer)

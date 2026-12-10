@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Candidates and learned queries are contiguous E2304 rows. Mixing normalizes
 // both scoring keys and values; it does not apply a learned RMS gamma.

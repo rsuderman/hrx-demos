@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Exact donor selected-probability denominator; no policy selection or bias.
 func.def public inline @llm.routing.normalize_selected(%probability: f32, %total: f32) -> (f32) {

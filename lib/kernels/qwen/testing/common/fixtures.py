@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 """Generate bounded deterministic common-provider anchors, using only stdlib.
 
 No GGUF decoder or model reference lives here. Whole-FFN bank initialization

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Llama packet/precision adapter around shared singleton split attention.
 config.def @llm.platform.attention.llama_short_split = 0 : %enabled: index where [range(%enabled, 0, 1)]

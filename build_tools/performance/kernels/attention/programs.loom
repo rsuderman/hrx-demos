@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Fixed authored cuts. All numerical work stays in maintained providers.
 kernel.decl @llm.decoder.prepare_qk_h128(%R: index, %H: index) launch(%C: index, %epsilon: f32, %step: f32, %origin: offset, %epoch: buffer, %input: buffer, %gamma: buffer, %output: buffer)

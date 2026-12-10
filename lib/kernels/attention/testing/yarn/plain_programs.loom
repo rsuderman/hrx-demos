@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Maintained none/linear regression adapter, shared with baseline measurements.
 template.decl @llm.attention.rope_neox_factor_value(%h: index, %half: index, %r: index, %step: f32, %position: i32, %lane: index, %factor: f32, %input: buffer) -> (f32)

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // F32 interval state over the existing padded F16 cache. The existing scalar
 // update and page lookup own their arithmetic and native addressing contracts.

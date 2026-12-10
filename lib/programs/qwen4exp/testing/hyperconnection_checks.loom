@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Sparse packed weights select every stream/rank coordinate without expanding
 // weight matrices; the scalar reference derives each selected product directly.

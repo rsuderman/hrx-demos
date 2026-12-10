@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Production Gemma Q/K wrapper at the 12B head geometry.
 config.def @loomify.model.layer_count = 48 : index

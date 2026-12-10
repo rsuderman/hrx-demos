@@ -1,6 +1,6 @@
-// Explicit checkpoint IDs for this existing independent numerical fixture.
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+// Explicit checkpoint IDs for this existing independent numerical fixture.
 // Maintained test call wiring; numerical bodies are linked from owned kernels.
 config.def @loomify.model.hidden_size = 3072 : index
 

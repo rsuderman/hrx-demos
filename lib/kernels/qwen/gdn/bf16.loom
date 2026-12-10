@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 // Gated delta-network convolution, recurrence, and output gating.
 // Reader/writer origins address F32 state followed by three BF16 convolution
 // rows. Ordinary nonempty spans publish only to their private writer.

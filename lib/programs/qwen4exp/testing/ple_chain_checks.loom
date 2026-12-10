@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Bounded nonzero PLE assembly with a16-row synthetic table. Original GGUF
 // hash/address/selected-row witnesses are distinct and retain full geometry.

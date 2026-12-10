@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 template.decl @llm.ffn.corrected_routed(%layer: index, %rows: index, %scale: f32, %hidden: index, %parameters: buffer, %count: buffer, %normal: buffer, %result: buffer)
 

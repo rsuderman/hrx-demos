@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Four static taps are oldest first; dynamic taps use current-first lag order.
 // Compute and history publication are separate ordered launches. No aliasing.

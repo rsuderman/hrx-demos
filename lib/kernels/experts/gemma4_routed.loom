@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Finite F32 adapters extracted from Gemma4 routed donor e0d397fb6423f3e03c520f1a920b04ac0c8a93fbb350396629a02d5f158a5adf.
 // Preserve physical fused expert strides and block32 tails; count guards are maintained adaptations.

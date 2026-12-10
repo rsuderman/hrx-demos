@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Test-owned call wiring for the retained F32 primitive, independent of GGUF
 // conversion, model products and the retired embedding demonstration.

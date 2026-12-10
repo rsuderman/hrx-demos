@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 command.decl @loomify.qwen.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
 
@@ -34,7 +34,7 @@ command.def public @real.qwen.ffn.layer1.decode() launch(%parameters: buffer, %r
   command.return
 }
 
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 command.def public @real.qwen.ffn.layer4.prefill() launch(%parameters: buffer, %residual: buffer, %count: buffer) {
   %layer = index.constant 4 : index

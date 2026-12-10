@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Pure wire geometry shared by selection and physical codec providers.
 // selection_sources supplies its sole definition to operation compositions;

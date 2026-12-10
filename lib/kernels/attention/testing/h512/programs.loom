@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Deterministic independent input construction, not an attention oracle.
 func.def public @h512.fixture_cache(%H: index, %KH: index, %M: index, %P: index, %pages: index, %position: index, %paged: i1, %cache: buffer, %map: buffer) {

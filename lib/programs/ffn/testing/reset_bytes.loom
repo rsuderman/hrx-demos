@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Benchmark-only exact-byte restoration. Seed and live storage must be disjoint.
 // The command subject orders this copy before the selected mutable operation.

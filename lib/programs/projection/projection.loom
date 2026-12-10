@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index)
 
 kernel.decl @llm.projection.pad_f32_rows(%rows$2: index, %width$3: index, %padded$4: index) launch(%rows$5: index, %width$6: index, %padded$7: index, %input: buffer, %output: buffer)

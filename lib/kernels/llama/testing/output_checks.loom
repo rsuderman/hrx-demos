@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Explicit checkpoint IDs for this existing independent numerical fixture.
 kernel.decl @qwen38_greedy_argmax_f32(%v$3: index) launch(%v$4: index, %logits: buffer, %ids: buffer)
 
@@ -5,7 +7,6 @@ kernel.decl @qwen38_greedy_argmax_partial_rows_f32(%r$7: index, %v$8: index) lau
 
 kernel.decl @qwen38_greedy_argmax_reduce_rows_f32(%r$14: index, %v$15: index) launch(%r$16: index, %v$17: index, %partial: buffer, %ids: buffer, %output: buffer)
 
-// SPDX-License-Identifier: MIT
 kernel.decl @llama32_publish_epoch_id() launch(%epoch: buffer, %private_ids: buffer, %output: buffer)
 
 kernel.def @init.publish_c1_s0_raw7() {

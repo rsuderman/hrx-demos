@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Unadopted Qwen2 candidate retained for its numerical and regression evidence.
 func.decl pure @llm.attention.descriptor_geometry(%rows: index, %qh: index, %kh: index, %h: index, %capacity: index, %pool: index, %stride: offset, %window: index, %gate: i1, %sink: i1) -> (i1)

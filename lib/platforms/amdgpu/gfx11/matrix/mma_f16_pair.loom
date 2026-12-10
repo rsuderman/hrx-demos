@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Ready LDS A16x64 times two independent transposed B32x64 operands.
 // One LHS fragment load feeds four F32 MMA updates per K16; serial depth1.

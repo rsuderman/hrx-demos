@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Copy one field out of a group-major projection into token-major rows.
 func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)

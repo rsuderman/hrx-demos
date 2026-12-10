@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // GGUF Q1_0/tag41: F16 scale followed by 128 consecutive low-bit-first signs.
 // Layout: llama.cpp dace2471, ggml-common.h block_q1_0 / dequantize_row_q1_0.

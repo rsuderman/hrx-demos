@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // One invocation owns grouping, scale restoration, SITU and slot-ordered mix.
 func.decl @llm.experts.group_capacity(%T: index) -> (index)

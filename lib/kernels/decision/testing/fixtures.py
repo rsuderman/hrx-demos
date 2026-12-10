@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Independent F64 finite attention and grouped-label probability witnesses."""
 
@@ -43,7 +43,7 @@ class SparseInput:
 class Fixtures:
     def __init__(self):
         self.parts = [
-            "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
+            "// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n",
             """kernel.decl @llm.attention.decision_rows_h128(%rows:index,%qh:index,%kh:index) launch(%window:index,%scale:f32,%count:buffer,%ranges:buffer,%q:buffer,%k:buffer,%v:buffer,%gate:buffer,%output:buffer)
 kernel.decl @llm.decision.grouped_probabilities(%questions:index) launch(%groups:index,%labels:index,%temperature:f32,%count:buffer,%qr:buffer,%gr:buffer,%logits:buffer,%output:buffer)
 kernel.decl @d1.nonfinite_attention(%rows:index) launch(%window:index,%scalars:buffer,%count:buffer,%ranges:buffer,%q:buffer,%k:buffer,%v:buffer,%gate:buffer,%output:buffer)

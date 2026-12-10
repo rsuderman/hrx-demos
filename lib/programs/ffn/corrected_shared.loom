@@ -1,9 +1,9 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 template.decl @llm.ffn.canonical_swiglu(%R: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
 
 func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
 
-// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
 config.decl @loomify.model.rms_epsilon : f32
 
 config.decl @loomify.model.hidden_size : index

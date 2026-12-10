@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Define private logical rows before a rejecting producer can feed a retained
 // fallback that reads the complete prefix. No persistent or padded rows change.

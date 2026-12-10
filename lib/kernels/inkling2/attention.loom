@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Inkling NoPE attention. Full-layer logarithmic Q/R scaling is exactly one
 // throughout the admitted context<=4096 (source scale floor8192).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Independent Q5_0 signed-code, metadata and half-rounding wire anchors."""
 
@@ -52,7 +52,7 @@ def fixture(width, rows):
 
 def emit(output):
     text = [
-        "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
+        "// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n",
         fixture_config(tokens=512),
     ]
     text.append(

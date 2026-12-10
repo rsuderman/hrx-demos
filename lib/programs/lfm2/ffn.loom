@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 command.decl @loomify.decoder.dense_ffn(%layer: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
 

@@ -1,5 +1,5 @@
-// Copyright 2026 The HRX Authors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Derived from the ggml-hrx Head128 chunked gated DeltaNet scan.
 
 config.decl @qwen.model.gdn_head_size : index

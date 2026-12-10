@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Q5_0/Q5_1 first/middle/final-row gathers from independent physical/value anchors."""
 
@@ -14,7 +14,7 @@ from iq3_s_fixtures import helpers
 
 h = helpers(sys.argv[1])
 text = [
-    "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
+    "// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n",
     "template.decl @llm.embedding.gather_f32(%R:index,%H:index,%V:index,%tag:index,%B:index,%ids:buffer,%weight:view<[%B]xi8>,%out:view<[%R]x[%H]xf32>)\n",
 ]
 for tag, hidden, vocabulary in (

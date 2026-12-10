@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 type.decl import("hal", "buffer") @HalBuffer
 
 type.decl import("hal", "fence") @HalFence

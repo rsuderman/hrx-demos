@@ -1,4 +1,4 @@
-# Copyright 2026 The HRX Authors
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Check the formatter runner's selection, failure, and write boundaries."""
 
@@ -33,10 +33,17 @@ class FormatRunnerTest(unittest.TestCase):
             "loom_format_cache.py",
             "pre-commit.sh",
             "check_loom_duplicates.py",
+            "check_copyright_headers.py",
         ):
             shutil.copyfile(
                 source / "build_tools" / name, self.root / "build_tools" / name
             )
+        self.header_checker_source = source / "build_tools/check_copyright_headers.py"
+        (self.root / "build_tools/check_copyright_headers.py").write_text(
+            "# Copyright 2026 AMD ROCm™ Software\n"
+            "# SPDX-License-Identifier: MIT\n"
+            "raise SystemExit(0)\n"
+        )
         self.pins = {}
         for line in (
             (self.root / "build_tools/format-tools.env").read_text().splitlines()
@@ -69,6 +76,7 @@ class FormatRunnerTest(unittest.TestCase):
         ):
             (self.bin / tool).symlink_to(shutil.which(tool))
         self.git("init", "-q")
+        self.git("add", "build_tools/check_copyright_headers.py")
         for tool in ("buildifier", "clang-format", "black", "bazel"):
             self.fake_tool(tool)
 
@@ -188,6 +196,7 @@ class FormatRunnerTest(unittest.TestCase):
             "loom-format.sh",
             "loom_format_cache.py",
             "pre-commit.sh",
+            "check_copyright_headers.py",
         ):
             self.git("add", "build_tools/" + name)
         module = self.track(
@@ -270,6 +279,34 @@ class FormatRunnerTest(unittest.TestCase):
         self.assertEqual(target.read_text(), "bad unstaged\n")
         self.assertEqual((self.root / ".git/index").read_bytes(), index)
         self.assertEqual(list((self.base / "hooks").glob("*/staged")), [])
+
+    def test_hook_copyright_check_uses_staged_snapshot(self):
+        self.track(
+            "build_tools/check_copyright_headers.py",
+            self.header_checker_source.read_text(),
+        )
+        self.track(
+            "build_tools/format.sh",
+            "#!/bin/bash\n"
+            "# Copyright 2026 AMD ROCm™ Software\n"
+            "# SPDX-License-Identifier: MIT\n"
+            "exit 0\n",
+        )
+        target = self.track(
+            "source.loom",
+            "// Copyright 2026 AMD ROCm™ Software\n"
+            "// SPDX-License-Identifier: MIT\n",
+        )
+        target.write_text("missing header in worktree\n")
+        passed = self.run_hook()
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.git("add", "source.loom")
+        target.write_text(
+            "// Copyright 2026 AMD ROCm™ Software\n" "// SPDX-License-Identifier: MIT\n"
+        )
+        blocked = self.run_hook()
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("Commit blocked by copyright headers", blocked.stderr)
 
     def test_hook_blocks_bad_index_even_when_worktree_is_fixed(self):
         self.track(

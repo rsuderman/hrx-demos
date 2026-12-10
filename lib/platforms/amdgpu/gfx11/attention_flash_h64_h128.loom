@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Donor: loom-fun Llama-3.2-3B c6defa4c/gen/flash2.loom g_attention_flash2.
 // Shared16Qx32K schedule, existing epoch/page ABI. The precise mode

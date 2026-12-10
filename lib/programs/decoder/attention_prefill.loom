@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Shared ordinary-decoder F32 prefill. Query preparation and cache publication
 // remain with the caller; singleton routing remains with decode adapters.

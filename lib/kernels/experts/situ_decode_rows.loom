@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 func.def public inline @llm.experts.decode_selected(%count: buffer, %ids: buffer, %slot: index) -> (i1, index) {
   %origin = index.constant 0 : offset

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 command.decl @loomify.decoder.attention_body(%layer: index, %phase: index, %rows: index, %origin: offset, %projection_only: i1) launch(%parameters: buffer, %normalized: buffer, %projection: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
 

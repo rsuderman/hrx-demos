@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Canonical paired Q4 dots: independent logical anchors and exact GPU parity."""
 
@@ -12,7 +12,7 @@ spec = importlib.util.spec_from_file_location("fixture_helpers", helper)
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
 h.out.clear()
-h.emit("// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n")
+h.emit("// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n")
 sys.path.insert(0, str(Path(__file__).parents[2] / "projection/testing/matrix"))
 from preparation_subjects_fixtures import scenario, bytes_of, bitwise_equal_kernel
 from canonical_fixtures import encoded_weight, fixture_config

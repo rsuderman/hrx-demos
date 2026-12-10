@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Independent host oracle uses direct causal indexing into the immutable chunk
 // and initial history. Device implementation instead advances six registers.

@@ -1,5 +1,5 @@
-// Copyright 2026 The IREE Authors
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Curated from loom-pipeline; independently maintained by Loomify.
 // Guarded adjacent-pair RoPE over explicit scalar positions and F32 rows.
 // The finite schedule has 64 or 128 workitems per head, head_width/2 F32 frequency

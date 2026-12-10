@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Shared row ownership, canonical reduction and guarded publication.
 template.decl @llm.platform.projection.packed_q8.block_bytes(%tag: index) -> (offset)

@@ -1,8 +1,8 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 #include "lib/loomify/platforms.h"
 #include "lib/loomify/testing/platform_fixture.h"
 #include "lib/loomify/rotary_frequencies.h"
-// Copyright 2026 AMD ROCm™ Software
-// SPDX-License-Identifier: MIT
 #include "loomc/pass.h"
 #include "loomc/link.h"
 #include "loomc/source.h"

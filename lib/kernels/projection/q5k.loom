@@ -1,5 +1,5 @@
-// Copyright 2026 The IREE Authors
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Curated from loom-pipeline/llm/motifs/ggml/linear_q5k_q8_1_x4.loom at0aed77a.
 // Independently maintained ordinary canonical Qwen closure.
 template.decl @ggml.q5k.q8_1_x4.single.body(%token_capacity: index, %output_capacity: index, %weight_channels: index, %token_count: index, %input_size: index, %output_size: index, %q8_input: buffer, %weight: buffer, %output: buffer)

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Shared JSON-envelope and JSON-like value mechanics. Wire spellings are inputs.
 // Preserve admitted number lexemes; only envelope parsing ignores incomplete tails.

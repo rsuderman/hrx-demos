@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Host partition oracle reads logical column ranges, never device helpers.
 func.def @split.expected(%qwidth: index, %kvwidth: index, %count: buffer, %input: buffer, %query: buffer, %key: buffer, %value: buffer) {

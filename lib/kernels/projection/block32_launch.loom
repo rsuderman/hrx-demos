@@ -1,7 +1,5 @@
-// Copyright 2026 The HRX Authors
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index)
 
 // Common output ownership for signed block32 projections. Format entrypoints

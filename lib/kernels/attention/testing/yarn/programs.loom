@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Test adapter calls the actual production value/phase helpers. It contains no
 // independent numerical implementation; the frozen host generator is the oracle.

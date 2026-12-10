@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Architecture-selected token embedding. The Q6 consumer retains the existing
 // F16 decode/extend arithmetic; the Q5 consumer retains its F32 arithmetic.
 config.decl @qwen.model.embedding_quantization : index

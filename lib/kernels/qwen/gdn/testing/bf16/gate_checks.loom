@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 kernel.decl @qwen4exp_gdn_gate(%live_rows: index) launch(%span: buffer, %raw: buffer, %z: buffer, %weight: buffer, %output: buffer)
 
 command.def public @test.gdn_gate() launch(%span: buffer, %raw: buffer, %z: buffer, %weight: buffer, %output: buffer) {

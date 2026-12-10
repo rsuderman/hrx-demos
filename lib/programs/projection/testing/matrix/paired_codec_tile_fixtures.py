@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Independent codec-role/tile coverage for the common fused product binding."""
 
@@ -42,7 +42,7 @@ def emit(
     if entrypoint == "dense":
         pairs = [(12, 14), (14, 12), (14, 14), (13, 13), (8, 8), (13, 8), (8, 13)]
     out = [
-        "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
+        "// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n",
         h.fixture_config(tokens=512),
         "kernel.decl @llm.projection.prepare_scaled_f16(%C:index,%P:index,%K:index) launch(%C:index,%P:index,%K:index,%origin:offset,%count:buffer,%input:buffer,%scales:buffer,%output:buffer)\n",
         "kernel.decl @llm.platform.paired_matmul(%gt:index,%ut:index,%M:index,%TN:index,%logical_capacity: index,%rows:index,%K:index,%N:index,%depth:index,%factor:index) launch(%gt:index,%ut:index,%M:index,%TN:index,%logical_capacity: index,%rows:index,%K:index,%N:index,%depth:index,%factor:index,%count:buffer,%input:buffer,%scales:buffer,%gate:buffer,%up:buffer,%output:buffer)\n",

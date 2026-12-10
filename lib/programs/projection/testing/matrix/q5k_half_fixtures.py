@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Independent logical Q5_K anchors for raw half fragments and bulk matrices."""
 
@@ -70,7 +70,7 @@ def product(row, channel, width):
 
 def emit(output):
     text = [
-        "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
+        "// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n",
         fixture_config(tokens=512),
         """
 template.decl @ggml.qk.f16_fma16(%tag:index,%w:buffer,%origin:offset,%column:index) -> (vector<16xf16>)

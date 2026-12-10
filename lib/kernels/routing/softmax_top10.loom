@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Selection/softmax tree from installed Flash-Next279afe36 kernel/routing.loom.
 // A uniform existing count guard replaces donor span/worker scheduling.

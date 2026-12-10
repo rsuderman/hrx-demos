@@ -1,4 +1,4 @@
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Raw F32 matrix routing reuses guarded raw-storage witnesses and scalar oracle."""
 

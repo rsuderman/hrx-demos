@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Synthetic Q6 rows: only token3 is initialized to -1; token0 stays different.
 func.def @decoder.fixture.embedding_inputs(%epoch: buffer, %tokens: buffer, %weight: buffer) {

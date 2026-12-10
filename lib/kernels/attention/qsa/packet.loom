@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Ordinary one-request adapter: same numerical packet as the GDN component.
 // Producer admits active==length, begin0, one span (or none when empty),

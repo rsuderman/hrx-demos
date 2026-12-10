@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 config.decl @loomify.model.token_capacity : %rows: index where [range(%rows, 1, 32768)]
 
 func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index) where [range(%width, 128, 32768), multiple_of(%width, 32)]

@@ -1,3 +1,5 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 """Exact-pin C++ import and ordinary verified module products, shared by families."""
 
 _HEADERS = [

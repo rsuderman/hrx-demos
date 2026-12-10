@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Test-only distinguishing provider: only decode selects the public Qwen
 // family. Other callers must continue to select the shared numerical family.
 config.decl @loomify.model.hidden_size : index

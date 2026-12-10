@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Model geometry is supplied by the selected architecture catalog.
 config.decl @qwen.model.gdn_column_tiles : index
 

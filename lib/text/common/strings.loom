@@ -1,8 +1,7 @@
-// Copyright 2026 The IREE Authors
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Protocol-independent bounded UTF-8 strings and native JSON field access.
 func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
 

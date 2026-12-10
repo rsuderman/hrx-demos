@@ -1,3 +1,5 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 """Generation recipes and runtime devices remain independent in local smoke."""
 
 from contextlib import redirect_stdout

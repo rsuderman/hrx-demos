@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Qwen3.8-27B base-model decode body.
 //
 // The 64 layers are expressed as sixteen architectural groups. Each group

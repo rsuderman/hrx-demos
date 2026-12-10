@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Qwen3.8-27B base-model prefill body.
 //
 // Four schedule-specialized command programs cover every prompt length through

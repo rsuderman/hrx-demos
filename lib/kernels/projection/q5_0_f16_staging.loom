@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Codes -16..15 are exactly representable in half. Multiply once in half,
 // matching F32 dequantization followed by a final half rounding for finite d.

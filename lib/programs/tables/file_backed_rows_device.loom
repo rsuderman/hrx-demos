@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 // One cache per immutable tensor. Tags are row IDs plus one, with zero meaning
 // empty. Each epoch has private descriptors, row map and miss metadata. The
 // payload starts with persistent cache slots, followed by private miss slots.

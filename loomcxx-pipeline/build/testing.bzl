@@ -1,3 +1,5 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 """Shared static-fixture matrix and existing AMDGPU test launcher."""
 
 load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")

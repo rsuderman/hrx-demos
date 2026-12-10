@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Dense addressing/publication adapters over the shared matrix panel.
 template.decl @llm.platform.matrix.f16.panel_tile_contract(%products: index, %m: index, %n: index, %rows: index, %columns: index)

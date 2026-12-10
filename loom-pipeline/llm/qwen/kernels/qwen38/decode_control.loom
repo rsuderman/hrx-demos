@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Device-resident generation control and a 128-token history ring. Slot zero
 // holds the current token; generated ordinal n occupies 1 + ((n - 1) % 128).
 // Consumers draining every step read slot zero and retain their own transcript.

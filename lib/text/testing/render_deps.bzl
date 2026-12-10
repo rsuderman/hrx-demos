@@ -1,3 +1,5 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 # Exact native dependencies of the test-only external SDK consumer.
 # chat/input/tool_xml are SDK-private. This list does not make them public.
 RENDER_DEPS = [

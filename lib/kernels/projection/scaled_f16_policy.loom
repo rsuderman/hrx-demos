@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Shared numerical policy; callers own row selection and valid input domains.
 func.def public inline @llm.projection.scaled_f16_factors(%maximum: f32) -> (f32, f32) {

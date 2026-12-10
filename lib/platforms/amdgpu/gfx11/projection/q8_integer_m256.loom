@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Adapted from the pinned ggml-hrx integer-WMMA projection donor. The public
 // kernels below specialize raw Q8_0 and Q5_K formats at their call sites.

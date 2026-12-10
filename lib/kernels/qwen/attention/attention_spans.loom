@@ -1,7 +1,7 @@
-// Copyright 2026 The IREE Authors
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 //
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 // Curated from loom-pipeline/llm/qwen/kernels/qwen38/attention_spans.loom.
 // Independently maintained by Loomify; ordinary Qwen text attention.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Physical codec bit witnesses using independent literal/encoded test values."""
 
@@ -12,7 +12,7 @@ from iq2_s_fixtures import weights as iq2_weights
 
 
 def emit(h, output):
-    text = ["// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n"]
+    text = ["// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"]
     text.append(h.fixture_config(tokens=512))
     text.append(
         "template.decl @ggml.block32.word(%tag:index,%w:buffer,%row:offset,%block:index,%word:index) -> (vector<4xi8>,f32,f32)\n"

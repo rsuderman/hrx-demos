@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Raw BF16 extension preserves every stored bit, including NaN payloads.
 template.decl @llm.token_embedding_bf16_f32.row(%hidden: index, %token: i32, %output_origin: offset, %weight: buffer, %output: buffer)

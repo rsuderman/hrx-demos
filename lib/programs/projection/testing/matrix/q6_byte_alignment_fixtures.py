@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Exact Q6 half staging across adjacent 210-byte blocks with uniform loads."""
 
@@ -15,7 +15,7 @@ from wide_q6_fixtures import weights
 def emit(destination):
     wire, values = weights(SimpleNamespace(f16=f16, f32=f32), 512, 1, fault="scaled")
     expected = struct.pack("<512e", *values[0])
-    text = f"""// Copyright 2026 AMD ROCm Software
+    text = f"""// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Odd 210-byte blocks are two-byte aligned, including with uniform addresses.
 template.decl @ggml.q6k.f16_fma16(%weight:buffer,%origin:offset,%column:index) -> (vector<16xf16>)

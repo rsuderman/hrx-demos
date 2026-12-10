@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# Copyright 2026 The HRX Authors
-# Licensed under the MIT License.
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
+# Licensed under the MIT License.
 """Run explicit Loomify validation batches in a caller-owned environment."""
 
 import argparse

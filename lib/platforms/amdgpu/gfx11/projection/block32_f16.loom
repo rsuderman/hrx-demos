@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Finite K2112 block32 adapter over the common K64 MMA traversal. The owning
 // operation validates tag6/8 and the complete encoded extent before launch.

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Periodic NoPE callers supply the layer rotary schedule.
 func.decl pure @loomify.config.layer_rotary(%layer: index) -> (index, index, f32)

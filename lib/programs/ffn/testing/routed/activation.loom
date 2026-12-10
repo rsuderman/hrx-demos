@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Isolated afn SiLU and multiply anchors; same two operations as indexed gate/up.
 func.decl @llm.experts.swiglu(%gate: f32, %up: f32) -> (f32)

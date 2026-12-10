@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Q1 public policy-row count/poison/guard cases over independent dot budgets."""
 
@@ -8,8 +8,7 @@ import struct
 import sys
 from contraction_fixtures import data
 
-text = ["""// Copyright 2026 AMD ROCm Software
-// SPDX-License-Identifier: MIT
+text = ["""// Copyright 2026 AMD ROCm™ Software
 template.decl @llm.projection.policy_rows(%profile:index,%rows:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)
 """]
 cases = [

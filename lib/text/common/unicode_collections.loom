@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Source-needed ordered consumers. Key scratch and permutations stay private;
 // tuple provenance for immediate dictsort rows belongs to compiler lowering.

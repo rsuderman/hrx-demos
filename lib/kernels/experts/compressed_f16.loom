@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Tile-local conversion only; no expanded checkpoint copy is retained.
 func.decl @ggml.q8_0.f16_values16(%weight: buffer, %row_origin: offset, %column: index) -> (vector<16xf16>)

@@ -1,6 +1,6 @@
-// Copyright 2026 The IREE Authors
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 // All mixed Q4_K/Q5_K/Q6_K tensors retain checkpoint byte order in residency.
 // No declared stage and zero result bytes means no transformation.

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Actual operation admission through normal configured product construction.
 // Numerical execution is covered by the accompanying GPU fixtures.

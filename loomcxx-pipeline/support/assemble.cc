@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Shared exact-pin raw-buffer ABI assembly; no numerical definitions.
 #include <cstdio>

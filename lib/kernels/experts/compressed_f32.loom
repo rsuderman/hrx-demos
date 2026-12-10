@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 func.decl @ggml.q8_0.values32(%weight: buffer, %origin: offset, %group: index) -> (vector<32xf32>)
 

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 kernel.decl @llm.platform.experts.situ_gate_up_decode() launch(%nv: i1, %raw: i1, %count: buffer, %ids: buffer, %input: buffer, %outer: buffer, %weight: buffer, %output: buffer)
 

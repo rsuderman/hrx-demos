@@ -1,5 +1,5 @@
-// Copyright 2026 The IREE Authors
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Existing shared NEOX value helper; family wrappers supply actual rotary facts.
 // Shared wide exp reduction; callers retain their exact power scaling and
 // finite-domain policy. The result represents polynomial * 2^power.

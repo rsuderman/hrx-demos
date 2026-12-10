@@ -1,3 +1,5 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
 module(
     name = "hrx_solutions",
     version = "0.0.0",

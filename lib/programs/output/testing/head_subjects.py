@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Full-vocabulary head cuts using maintained projection and scalar wire helpers.
 
@@ -62,7 +62,7 @@ def emit(prep, h, raw, family):
         out, "head.weights", [(i * row_bytes, wire) for i, (_, wire) in anchors]
     )
     text = [
-        "// Copyright 2026 AMD ROCm Software\n// SPDX-License-Identifier: MIT\n",
+        "// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n",
         prep.fixture_config(
             tokens=1,
             outputs=1,

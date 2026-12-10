@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #ifndef LOOMIFY_PREFILL_AUDIT_H_
 #define LOOMIFY_PREFILL_AUDIT_H_

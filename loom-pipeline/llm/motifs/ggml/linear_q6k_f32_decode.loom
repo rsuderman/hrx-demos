@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Contracts GGML Q6_K weight rows directly with resident F32 activation rows.
 // Sixteen lanes decode one 256-value weight block. A subgroup therefore
 // advances across two blocks on wave32 and four blocks on wave64 without

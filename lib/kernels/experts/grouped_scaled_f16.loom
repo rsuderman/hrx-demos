@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // The inverse map contains original token*8+slot assignments, or -1 holes.
 // Gate/up gathers input tokens; down reads SITU at the same grouped row.

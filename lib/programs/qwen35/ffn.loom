@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 func.decl pure @llm.projection.regular_eligible(%capacity: index, %width: index, %columns: index, %tag: index) -> (i1)
 
 template.decl @loomify.ffn.admit(%hidden: index, %ffn: index, %profile: index)

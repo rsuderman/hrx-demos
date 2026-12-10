@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // One stateless complete-question cohort. No causal cache or decode epoch.
 config.decl @d1.model.question_capacity : index

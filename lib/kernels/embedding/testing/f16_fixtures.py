@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 AMD ROCm Software
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """Emit gather checks from independently authored half wire/F32 value anchors."""
 
@@ -152,7 +152,7 @@ def emit_case(rows, hidden, vocab, tag=1, anchors=ANCHORS):
     return "\n".join(lines)
 
 
-header = """// Copyright 2026 AMD ROCm Software
+header = """// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Generated independent half wire/value, guarded dense gather checks.
 template.decl @llm.embedding.gather_f32(%rows: index, %hidden: index, %vocabulary: index, %tag: index, %weight_bytes: index, %ids: buffer, %weight: view<[%weight_bytes]xi8>, %output: view<[%rows]x[%hidden]xf32>)

@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Explicit scaled-F16 candidate. The caller supplies a stable count in [0,C]
 // and allocates matrix_output_rows(C)*N F32 elements. Existing routes are unchanged.

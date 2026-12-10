@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Exact Python unsigned-integer ngram oracle, distinct anchor/writer history.
 kernel.decl @qwen4exp_ple_hash(%spans: index) launch(%origin: offset, %epoch: buffer, %rows: buffer, %tokens: buffer, %state: buffer, %ids: buffer)

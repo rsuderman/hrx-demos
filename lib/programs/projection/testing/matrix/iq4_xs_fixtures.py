@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 The HRX Authors
+# Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
 """IQ4_XS anchors from logical codebook indices/scales and canonical rounding.
 
@@ -258,7 +258,7 @@ def emit(h, mode, destination):
             (17, 17, 3072, 9),
             (65, 17, 256, 9),
         ]
-    out = ["// Copyright 2026 The HRX Authors\n// SPDX-License-Identifier: MIT\n"]
+    out = ["// Copyright 2026 AMD ROCm™ Software\n// SPDX-License-Identifier: MIT\n"]
     out.append(
         "template.decl @llm.projection.matrix(%T:index,%K:index,%N:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"
     )

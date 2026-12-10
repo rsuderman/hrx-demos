@@ -1,7 +1,7 @@
-// Copyright 2026 The IREE Authors
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 //
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 // Fused Q5 gate/up and SwiGLU over complete 64-channel, 128-token tiles.
 // Configured model dimensions specialize the K256 read-ahead loop. Token

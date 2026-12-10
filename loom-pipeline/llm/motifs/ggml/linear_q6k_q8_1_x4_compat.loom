@@ -1,3 +1,5 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
 // Explicit small-MMVQ compatibility policy; canonical entrypoints are unchanged.
 // Wave32 is part of this arithmetic contract. Other logical counts and inactive
 // rows use the existing canonical contraction/reduction, with no new accuracy claim.

@@ -1,6 +1,5 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-
 #include "tools/model/architectures/qwen4exp.h"
 #include "lib/loomify/architectures/qwen4exp.h"
 #include "gtest/gtest.h"

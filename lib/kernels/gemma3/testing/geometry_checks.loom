@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Scalar oracle independently reduces each head and evaluates absolute-position
 // NeoX angles. It never imports the production normalization or rotary helper.

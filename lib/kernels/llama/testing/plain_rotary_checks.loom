@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Unit-factor adjacent RoPE at actual E2048/Q16/KV8/H128/theta1e8.
 // Independent gold: IEEE double angle=p*pow(1e8,-2*pair/128), then

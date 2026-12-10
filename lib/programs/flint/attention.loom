@@ -1,4 +1,4 @@
-// Copyright 2026 AMD ROCm Software
+// Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 // Model-specific policy for the shared sink-attention stage.
 kernel.decl @llm.attention.prepare_qk_padded_h128(%C$47: index, %heads$48: index) launch(%C$49: index, %heads$50: index, %capacity: index, %pairs: index, %step: f32, %epsilon: f32, %co: offset, %io: offset, %oo: offset, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer)
