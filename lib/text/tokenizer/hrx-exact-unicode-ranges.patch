@@ -1,0 +1,85 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
+diff --git a/runtime/src/iree/tokenizer/regex/exec.h b/runtime/src/iree/tokenizer/regex/exec.h
+--- a/runtime/src/iree/tokenizer/regex/exec.h
++++ b/runtime/src/iree/tokenizer/regex/exec.h
+@@ -171,13 +171,10 @@
+ // Exact Codepoint Ranges
+ //===----------------------------------------------------------------------===//
+ 
+-// Maximum number of exact codepoint ranges in a character class.
+-// This limit keeps the match_class structure cache-friendly (2 cache lines)
+-// while supporting the Unicode ranges found in HuggingFace tokenizers
+-// (e.g., DeepSeek's [一-龥] or BLOOM's multi-script punctuation).
+-// Exceeding this limit produces a compile-time error with guidance to
+-// use \p{L} for broad matching instead of many literal ranges.
+-#define IREE_TOKENIZER_UTIL_REGEX_MAX_CHAR_CLASS_RANGES 10
++// Bound exact ranges per character class and per DFA state. The compiler
++// stores individual counts in uint8_t and the serialized DFA uses a separate
++// uint16_t total. Large literal classes preserve tokenizer split boundaries.
++#define IREE_TOKENIZER_UTIL_REGEX_MAX_CHAR_CLASS_RANGES 96
+ 
+ // An exact Unicode codepoint range [start, end] (inclusive).
+ // Used for precise matching of literal Unicode ranges in character classes
+diff --git a/runtime/src/iree/tokenizer/regex/internal/dfa.c b/runtime/src/iree/tokenizer/regex/internal/dfa.c
+--- a/runtime/src/iree/tokenizer/regex/internal/dfa.c
++++ b/runtime/src/iree/tokenizer/regex/internal/dfa.c
+@@ -1259,7 +1259,7 @@
+   // Count accepting states, ranges, and build header flags.
+   uint16_t num_states = (uint16_t)dfa->state_count;
+   uint16_t num_accepting = 0;
+-  uint16_t num_ranges = 0;
++  uint32_t num_ranges = 0;
+   bool has_branch_tracking = false;
+   iree_tokenizer_regex_dfa_flags_t flags =
+       IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_NONE;
+@@ -1283,6 +1283,10 @@
+     }
+     // Count range transitions.
+     num_ranges += dfa->states[i]->range_count;
++  }
++  if (num_ranges > UINT16_MAX) {
++    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
++                            "DFA has too many serialized range transitions");
+   }
+   if (has_branch_tracking) {
+     flags |= IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_BRANCHES;
+@@ -1444,7 +1448,7 @@
+   if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_RANGES) {
+     // Write range header: num_ranges (u16) + reserved (u16).
+     uint16_t* range_header = (uint16_t*)(data + range_header_offset);
+-    range_header[0] = num_ranges;
++    range_header[0] = (uint16_t)num_ranges;
+     range_header[1] = 0;  // Reserved.
+ 
+     // Write range transitions as flat array.
+diff --git a/runtime/src/iree/tokenizer/regex/regex_test.cc b/runtime/src/iree/tokenizer/regex/regex_test.cc
+--- a/runtime/src/iree/tokenizer/regex/regex_test.cc
++++ b/runtime/src/iree/tokenizer/regex/regex_test.cc
+@@ -1316,10 +1316,23 @@
+   EXPECT_EQ(matches[0], "一二三四");  // 五 not matched.
+ }
+ 
++TEST(Regex, MoreThanTenExactCodepoints) {
++  CompiledPattern pat("[一二三四五六七八九十百]+");
++  ASSERT_TRUE(pat.ok()) << pat.error_message();
++  auto matches = pat.FindMatchTexts("一二三四五六七八九十百千一");
++  ASSERT_EQ(matches.size(), 2);
++  EXPECT_EQ(matches[0], "一二三四五六七八九十百");
++  EXPECT_EQ(matches[1], "一");
++}
++
+ TEST(Regex, ExceedingRangeLimitError) {
+-  // 11 single non-ASCII codepoints exceed the range limit.
+-  CompiledPattern pat("[一二三四五六七八九十百]+");
+-  EXPECT_FALSE(pat.ok());
++  std::string pattern = "[";
++  for (int i = 0; i <= IREE_TOKENIZER_UTIL_REGEX_MAX_CHAR_CLASS_RANGES; ++i) {
++    pattern += "一";
++  }
++  pattern += "]+";
++  CompiledPattern pat(pattern.c_str());
++  ASSERT_FALSE(pat.ok());
+   EXPECT_TRUE(strstr(pat.error_message(), "too many Unicode ranges") !=
+               nullptr);
+ }
