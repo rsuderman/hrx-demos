@@ -3649,6 +3649,66 @@ TEST_P(LinkedConfigTest, P256K2048UsesQualifiedQ4Donors) {
   }
 }
 
+TEST_P(LinkedConfigTest, Qwen2GroupedDecodeRequiresTunedGqa7Geometry) {
+  const auto *registered = SelectArchitecture("qwen2");
+  ASSERT_NE(registered, nullptr);
+  auto architecture = *registered;
+  if (!Bytecode())
+    architecture.implementation =
+        "lib/architectures/qwen2/implementation_text.loom";
+
+  struct Route {
+    const char *platform;
+    uint64_t hidden;
+    uint64_t context;
+    bool grouped;
+  };
+  for (const auto &route : {
+           Route{"amdgpu:gfx1151", 3584, 2048, true},
+           Route{"amdgpu:gfx11-generic", 3584, 2048, false},
+           Route{"amdgpu:gfx1151", 4096, 2048, false},
+           Route{"amdgpu:gfx1151", 3584, 256, false},
+       }) {
+    SCOPED_TRACE(std::string(route.platform) + "/" +
+                 std::to_string(route.hidden) + "/" +
+                 std::to_string(route.context));
+    const auto *platform = SelectPlatform(route.platform);
+    ASSERT_NE(platform, nullptr);
+    const auto catalog =
+        hrx::loomify_gguf::testing::qwen2::Catalog(route.hidden, 1, 18944, 4);
+    hrx::model::ModelDescriptor descriptor;
+    std::string error;
+    ASSERT_TRUE(hrx::model::LoadModelDescriptor(catalog, &descriptor, &error))
+        << error;
+    ConfigurationFacts facts;
+    ASSERT_TRUE(DeriveConfiguration(descriptor, "fixture", {32, route.context},
+                                    &facts, &error))
+        << error;
+    facts.source += hrx::loomify_gguf::testing::StopFacts({});
+    loomc_module_t *raw = nullptr;
+    ASSERT_TRUE(LinkNumericalProducts(context.get(), workspace.get(),
+                                      root.string(), facts.source, architecture,
+                                      *platform, &raw, &error, false, nullptr,
+                                      nullptr, facts.runtime_pool_defaults, 32))
+        << error;
+    Module module(raw, loomc_module_release);
+    const auto text = Text(module.get());
+    EXPECT_EQ(
+        text.find("kernel.launch @llm.platform.attention.decode_state[") !=
+            std::string::npos,
+        route.grouped);
+    EXPECT_EQ(text.find("kernel.launch @llm.platform.attention."
+                        "combine_decode_state_grouped[") != std::string::npos,
+              route.grouped);
+    EXPECT_NE(text.find("kernel.launch @llm.platform.attention."
+                        "native_partition_h128["),
+              std::string::npos);
+    EXPECT_NE(text.find("kernel.launch @llm.platform.attention."
+                        "combine_decode_state["),
+              std::string::npos);
+  }
+}
+
 TEST_P(LinkedConfigTest, Qwen2VlG7PrefillUsesCanonicalTextProductsAndLatePool) {
   // Reuse the owned ordinary fixture and the existing text-MRoPE conversion.
   auto catalog = hrx::loomify_gguf::testing::qwen2::Catalog(3584, 2, 18944, 4);

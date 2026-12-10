@@ -34,6 +34,7 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
       "llm.platform.normalization.post_add",
       "llm.platform.attention.paged16.enabled",
       "llm.platform.attention.grouped_h128_decode",
+      "loomify.attention.grouped_h128_gqa7",
       "llm.platform.attention.wide_split_rows",
       "llm.platform.projection.singleton_qkv",
       "llm.platform.projection.gemma4_singleton_gemv",

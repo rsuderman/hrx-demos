@@ -278,12 +278,31 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.decode_st
   kernel.return
 }
 
+template.decl @llm.platform.attention.combine_decode_body(%shared_fold: i1, %H0: index, %QH0: index, %capacity: index, %window: index, %slots0: index, %co: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %state: buffer, %sinks: buffer, %output: buffer)
+
 kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.combine_decode_state(%heads0: index) {
   %one = index.constant 1 : index
   %thirtytwo = index.constant 32 : index
   %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
   kernel.launch.config workgroups(%heads, %one, %one) workgroup_size(%thirtytwo, %one, %one) : index
 } launch(%H0: index, %QH0: index, %capacity: index, %window: index, %slots0: index, %co: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %state: buffer, %sinks: buffer, %output: buffer) {
+  %shared_fold = scalar.constant false : i1
+  template.apply<@llm.platform.attention.combine_decode_body>(%shared_fold, %H0, %QH0, %capacity, %window, %slots0, %co, %so, %oo, %has_sink, %sink_origin, %control, %state, %sinks, %output) : (i1, index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.combine_decode_state_grouped(%heads0: index) {
+  %one = index.constant 1 : index
+  %thirtytwo = index.constant 32 : index
+  %heads = index.assume %heads0 [range(%heads0, 0, 128)] : index
+  kernel.launch.config workgroups(%heads, %one, %one) workgroup_size(%thirtytwo, %one, %one) : index
+} launch(%H0: index, %QH0: index, %capacity: index, %window: index, %slots0: index, %co: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %state: buffer, %sinks: buffer, %output: buffer) {
+  %shared_fold = scalar.constant true : i1
+  template.apply<@llm.platform.attention.combine_decode_body>(%shared_fold, %H0, %QH0, %capacity, %window, %slots0, %co, %so, %oo, %has_sink, %sink_origin, %control, %state, %sinks, %output) : (i1, index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+template.def<@llm.platform.attention.combine_decode_body> @llm_attention_combine_decode_body(%shared_fold: i1, %H0: index, %QH0: index, %capacity: index, %window: index, %slots0: index, %co: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %state: buffer, %sinks: buffer, %output: buffer) {
   %H = index.assume %H0 [range(%H0, 64, 128), multiple_of(%H0, 64)] : index
   %QH = index.assume %QH0 [range(%QH0, 1, 128)] : index
   %slots = index.assume %slots0 [range(%slots0, 1, 64)] : index
@@ -318,25 +337,56 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.combine_d
       %next = scalar.maxnumf %m, %value : f32
       scf.yield %next : f32
     }
-    scf.for %j = [%zero to %columns step %one] unroll {
-      %column = index.add %lane_base, %j : index
-      %acc_column = index.add %column, %two : index
-      %l, %n = scf.for %part = [%zero to %parts step %one](%old_l = %zero_value : f32, %old_n = %zero_value : f32) -> (f32, f32) {
+    scf.if %shared_fold {
+      %zero_columns = vector.splatf 0.0 : vector<[%columns]xf32>
+      %l, %numerators = scf.for %part = [%zero to %parts step %one](%old_l = %zero_value : f32, %old_n = %zero_columns : vector<[%columns]xf32>) -> (f32, vector<[%columns]xf32>) {
         %m = view.load %partials[%head, %part, 0] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
         %den = view.load %partials[%head, %part, 1] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
-        %num = view.load %partials[%head, %part, %acc_column] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
         %shift = scalar.subf %m, %maximum : f32
         %weight = scalar.expf<afn> %shift : f32
         %wl = scalar.mulf<reassoc|nnan|ninf|nsz> %weight, %den : f32
-        %wn = scalar.mulf<reassoc|nnan|ninf|nsz> %weight, %num : f32
         %next_l = scalar.addf<reassoc|nnan|ninf|nsz> %old_l, %wl : f32
-        %next_n = scalar.addf<reassoc|nnan|ninf|nsz> %old_n, %wn : f32
-        scf.yield %next_l, %next_n : f32, f32
+        %next_n = scf.for %j = [%zero to %columns step %one](%acc = %old_n : vector<[%columns]xf32>) -> (vector<[%columns]xf32>) unroll {
+          %column = index.add %lane_base, %j : index
+          %acc_column = index.add %column, %two : index
+          %num = view.load %partials[%head, %part, %acc_column] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
+          %wn = scalar.mulf<reassoc|nnan|ninf|nsz> %weight, %num : f32
+          %prev = vector.extract %acc[%j] : vector<[%columns]xf32> -> f32
+          %sum = scalar.addf<reassoc|nnan|ninf|nsz> %prev, %wn : f32
+          %updated = vector.insert %sum into %acc[%j] : f32, vector<[%columns]xf32>
+          scf.yield %updated : vector<[%columns]xf32>
+        }
+        scf.yield %next_l, %next_n : f32, vector<[%columns]xf32>
       }
-      %value = func.call @llm.attention.decode_normalize(%maximum, %l, %n, %has_sink, %sink) : (f32, f32, f32, i1, f32) -> (f32)
-      %element0 = index.add %head_base, %column : index
-      %element = index.assume %element0 [range(%element0, 0, 16383), lt(%element0, %width)] : index
-      view.store %value, %out[%element] : f32, view<[%width]xf32>
+      scf.for %j = [%zero to %columns step %one] unroll {
+        %column = index.add %lane_base, %j : index
+        %n = vector.extract %numerators[%j] : vector<[%columns]xf32> -> f32
+        %value = func.call @llm.attention.decode_normalize(%maximum, %l, %n, %has_sink, %sink) : (f32, f32, f32, i1, f32) -> (f32)
+        %element0 = index.add %head_base, %column : index
+        %element = index.assume %element0 [range(%element0, 0, 16383), lt(%element0, %width)] : index
+        view.store %value, %out[%element] : f32, view<[%width]xf32>
+      }
+    } else {
+      scf.for %j = [%zero to %columns step %one] unroll {
+        %column = index.add %lane_base, %j : index
+        %acc_column = index.add %column, %two : index
+        %l, %n = scf.for %part = [%zero to %parts step %one](%old_l = %zero_value : f32, %old_n = %zero_value : f32) -> (f32, f32) {
+          %m = view.load %partials[%head, %part, 0] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
+          %den = view.load %partials[%head, %part, 1] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
+          %num = view.load %partials[%head, %part, %acc_column] : view<[%QH]x[%slots]x[%record_values]xf32> -> f32
+          %shift = scalar.subf %m, %maximum : f32
+          %weight = scalar.expf<afn> %shift : f32
+          %wl = scalar.mulf<reassoc|nnan|ninf|nsz> %weight, %den : f32
+          %wn = scalar.mulf<reassoc|nnan|ninf|nsz> %weight, %num : f32
+          %next_l = scalar.addf<reassoc|nnan|ninf|nsz> %old_l, %wl : f32
+          %next_n = scalar.addf<reassoc|nnan|ninf|nsz> %old_n, %wn : f32
+          scf.yield %next_l, %next_n : f32, f32
+        }
+        %value = func.call @llm.attention.decode_normalize(%maximum, %l, %n, %has_sink, %sink) : (f32, f32, f32, i1, f32) -> (f32)
+        %element0 = index.add %head_base, %column : index
+        %element = index.assume %element0 [range(%element0, 0, 16383), lt(%element0, %width)] : index
+        view.store %value, %out[%element] : f32, view<[%width]xf32>
+      }
     }
   } else {
     scf.for %j = [%zero to %columns step %one] unroll {
@@ -346,5 +396,5 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.combine_d
       view.store %zero_value, %out[%element] : f32, view<[%width]xf32>
     }
   }
-  kernel.return
+  template.return
 }

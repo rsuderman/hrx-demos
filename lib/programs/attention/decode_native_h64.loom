@@ -4,6 +4,8 @@
 // Enable the existing Wave32 producer for admitted four-query KV groups.
 config.def @llm.platform.attention.grouped_h128_decode = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
+config.decl @loomify.attention.grouped_h128_gqa7 : %enabled: index where [range(%enabled, 0, 1)]
+
 kernel.decl @llm.platform.attention.decode_state(%H$44: index, %QH$45: index, %KH$46: index, %parts: index) launch(%H$48: index, %QH$49: index, %KH$50: index, %capacity: index, %window: index, %pool: index, %slots: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %sinks: buffer, %out: buffer)
 
 func.decl readonly @llm.attention.descriptor_position(%row: index, %rows: index, %capacity: index, %co: offset, %control: buffer) -> (i1, index)
@@ -15,6 +17,8 @@ func.decl pure @llm.attention.descriptor_cache_plane_bytes(%capacity: index, %po
 func.decl readonly @llm.attention.decode_counts(%capacity: index, %window: index, %qh: index, %slots: index, %co: offset, %control: buffer) -> (index, index)
 
 kernel.decl @llm.platform.attention.combine_decode_state(%heads: index) launch(%H: index, %QH: index, %capacity: index, %window: index, %slots: index, %co: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %state: buffer, %sinks: buffer, %out: buffer)
+
+kernel.decl @llm.platform.attention.combine_decode_state_grouped(%heads: index) launch(%H: index, %QH: index, %capacity: index, %window: index, %slots: index, %co: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %state: buffer, %sinks: buffer, %out: buffer)
 
 kernel.decl @llm.platform.attention.native_partition_h64(%QH: index, %parts: index) launch(%KH0: index, %capacity0: index, %pool0: index, %slots0: index, %scale: f32, %stride0: offset, %ko: offset, %vo: offset, %co: offset, %mo: offset, %qo: offset, %so: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %state: buffer, %output: buffer)
 
@@ -44,8 +48,25 @@ template.def<@llm.attention.decode_native> @llm_attention_decode_native(%H: inde
   %parts, %combine = func.call readonly @llm.attention.decode_counts(%capacity, %zero, %QH, %slots, %co, %control) : (index, index, index, index, offset, buffer) -> (index, index)
   %h64 = index.constant 64 : index
   %small = index.cmp eq, %H, %h64 : index
-  scf.if %small {
+  %seven = index.constant 7 : index
+  %heads7 = index.mul %KH, %seven : index
+  %group7 = index.cmp eq, %QH, %heads7 : index
+  %h128 = index.constant 128 : index
+  %wide = index.cmp eq, %H, %h128 : index
+  %seven_wide = scalar.andi %wide, %group7 : i1
+  %minimum_visible = index.constant 512 : index
+  %capacity_fits = index.cmp uge, %capacity, %minimum_visible : index
+  %seven_shape = scalar.andi %seven_wide, %capacity_fits : i1
+  %seven_route = scf.if %seven_shape -> (i1) {
+    %setting = config.get @loomify.attention.grouped_h128_gqa7 : index
+    %enabled = index.cmp ne, %setting, %zero : index
+    scf.yield %enabled : i1
+  } else {
+    scf.yield %no : i1
+  }
+  %grouped_combine = scf.if %small -> (index) {
     kernel.launch @llm.platform.attention.native_partition_h64[%QH, %parts](%KH, %capacity, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %zero_offset, %zero_offset, %zero_offset, %control, %map, %query, %cache, %state, %out) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.yield %zero : index
   } else {
     %setting = config.get @llm.platform.attention.grouped_h128_decode : index
     %enabled = index.cmp ne, %setting, %zero : index
@@ -53,16 +74,18 @@ template.def<@llm.attention.decode_native> @llm_attention_decode_native(%H: inde
     %four = index.constant 4 : index
     %group_heads = index.mul %KH, %four : index
     %fits = index.cmp eq, %QH, %group_heads : index
-    %minimum_visible = index.constant 512 : index
-    %capacity_fits = index.cmp uge, %capacity, %minimum_visible : index
     %shape = scalar.andi %fits, %capacity_fits : i1
-    %route = scalar.andi %enabled, %shape : i1
+    %group4_route = scalar.andi %enabled, %shape : i1
+    %route = scalar.ori %group4_route, %seven_route : i1
     // The grouped and whole-head producers publish the same partial format.
     // Device-derived grids keep the unselected producer from writing it.
-    %native_parts = scf.if %route -> (index) {
+    %native_parts, %shared_heads = scf.if %route -> (index, index) {
       %valid, %position = func.call readonly @llm.attention.descriptor_position(%zero, %one, %capacity, %co, %control) : (index, index, index, offset, buffer) -> (i1, index)
       %first_position = index.sub %minimum_visible, %one : index
-      %end_position = index.constant 32768 : index
+      %group4_end = index.constant 32768 : index
+      // The GQA7 crossover was qualified through a 32-token decode at 2048.
+      %group7_end = index.constant 2080 : index
+      %end_position = scf.select %seven_route, %group7_end, %group4_end : index
       %above = index.cmp uge, %position, %first_position : index
       %below = index.cmp ult, %position, %end_position : index
       %in_range = scalar.andi %above, %below : i1
@@ -70,13 +93,21 @@ template.def<@llm.attention.decode_native> @llm_attention_decode_native(%H: inde
       %grouped_parts = scf.select %grouped, %parts, %zero : index
       kernel.launch @llm.platform.attention.decode_state[%H, %QH, %KH, %grouped_parts](%H, %QH, %KH, %capacity, %zero, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %zero_offset, %zero_offset, %zero_offset, %no, %zero_offset, %control, %map, %query, %cache, %state, %query, %out) : [index, index, index, index](index, index, index, index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
       %fallback_parts = scf.select %grouped, %zero, %parts : index
-      scf.yield %fallback_parts : index
+      %shared_fold = scalar.andi %grouped, %seven_route : i1
+      %heads = scf.select %shared_fold, %combine, %zero : index
+      scf.yield %fallback_parts, %heads : index, index
     } else {
-      scf.yield %parts : index
+      scf.yield %parts, %zero : index, index
     }
     kernel.launch @llm.platform.attention.native_partition_h128[%QH, %native_parts](%KH, %capacity, %pool, %slots, %scale, %stride, %ko, %vo, %co, %mo, %zero_offset, %zero_offset, %zero_offset, %control, %map, %query, %cache, %state, %out) : [index, index](index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.yield %shared_heads : index
   }
-  kernel.launch @llm.platform.attention.combine_decode_state[%combine](%H, %QH, %capacity, %zero, %slots, %co, %zero_offset, %zero_offset, %no, %zero_offset, %control, %state, %query, %out) : [index](index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer)
+  scf.if %seven_route {
+    kernel.launch @llm.platform.attention.combine_decode_state_grouped[%grouped_combine](%H, %QH, %capacity, %zero, %slots, %co, %zero_offset, %zero_offset, %no, %zero_offset, %control, %state, %query, %out) : [index](index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer)
+  }
+  %shared = index.cmp ne, %grouped_combine, %zero : index
+  %separate_combine = scf.select %shared, %zero, %combine : index
+  kernel.launch @llm.platform.attention.combine_decode_state[%separate_combine](%H, %QH, %capacity, %zero, %slots, %co, %zero_offset, %zero_offset, %no, %zero_offset, %control, %state, %query, %out) : [index](index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer)
   template.return
 }
 

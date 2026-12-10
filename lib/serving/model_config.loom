@@ -3,6 +3,8 @@
 // Shared facts only; importing this file adds no serving execution.
 config.def @llm.platform.attention.direct_flash2 = 0 : %enabled: index where [range(%enabled, 0, 1)]
 
+config.def @loomify.attention.grouped_h128_gqa7 = 0 : %enabled: index where [range(%enabled, 0, 1)]
+
 config.decl @loomify.attention.cache_base : offset
 
 config.decl @loomify.attention.cache_capacity : index
