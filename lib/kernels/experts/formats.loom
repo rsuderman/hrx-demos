@@ -19,18 +19,21 @@ template.decl @llm.experts.group_dot32(%tag: index, %weight: buffer, %row_origin
 // All callers establish supported encoding and block divisibility first.
 // One physical encoding table serves both stride validation and device wrappers.
 func.def public pure inline @llm.experts.encoding_block(%tag: index) -> (index, index) {
+  %q4_0 = index.constant 2 : index
   %q8 = index.constant 8 : index
   %q5_0 = index.constant 6 : index
   %q5_1 = index.constant 7 : index
   %q5_k = index.constant 13 : index
   %q6_k = index.constant 14 : index
+  %is_q4_0 = index.cmp eq, %tag, %q4_0 : index
   %is_q8 = index.cmp eq, %tag, %q8 : index
   %is_q5_0 = index.cmp eq, %tag, %q5_0 : index
   %is_q5_1 = index.cmp eq, %tag, %q5_1 : index
   %is_q5_k = index.cmp eq, %tag, %q5_k : index
   %is_q6_k = index.cmp eq, %tag, %q6_k : index
   %signed32 = scalar.ori %is_q8, %is_q5_0 : i1
-  %block32 = scalar.ori %signed32, %is_q5_1 : i1
+  %q5_or_q8 = scalar.ori %signed32, %is_q5_1 : i1
+  %block32 = scalar.ori %q5_or_q8, %is_q4_0 : i1
   %v32 = index.constant 32 : index
   %v256 = index.constant 256 : index
   %values = scf.select %block32, %v32, %v256 : index
@@ -44,7 +47,9 @@ func.def public pure inline @llm.experts.encoding_block(%tag: index) -> (index, 
   %k_bytes = scf.select %is_q6_k, %b210, %k_other : index
   %q5_bytes = scf.select %is_q5_1, %b24, %b22 : index
   %small_bytes = scf.select %is_q8, %b34, %q5_bytes : index
-  %bytes = scf.select %block32, %small_bytes, %k_bytes : index
+  %b18 = index.constant 18 : index
+  %classic_bytes = scf.select %is_q4_0, %b18, %small_bytes : index
+  %bytes = scf.select %block32, %classic_bytes, %k_bytes : index
   func.return %values, %bytes : index, index
 }
 
@@ -199,6 +204,18 @@ template.def<@llm.experts.group_dot32> device @llm_experts_q5_0_group_dot32(%tag
   template.return %result : f32
 }
 
+template.def<@llm.experts.group_dot32> device @llm_experts_q4_0_group_dot32(%tag: index, %weight: buffer, %row_origin: offset, %group32: index, %activation_codes: vector<32xi8>, %activation_scale: f32, %raw_activation_sum: f32) -> (f32) where [eq(%tag, 2)] {
+  %block_bytes = index.constant 18 : offset
+  %block_add = index.scale %group32, %block_bytes : index, offset -> offset
+  %origin = index.add %row_origin, %block_add : offset
+  %codes, %scale, %other = func.call @llm.experts.block32_codes(%tag, %weight, %origin) : (index, buffer, offset) -> (vector<32xi8>, f32, f32)
+  %integer = func.call @llm.experts.dot_i8x32(%codes, %activation_codes) : (vector<32xi8>, vector<32xi8>) -> (i32)
+  %dot = scalar.sitofp %integer : i32 to f32
+  %weighted = scalar.mulf %dot, %scale : f32
+  %result = scalar.mulf %weighted, %activation_scale : f32
+  template.return %result : f32
+}
+
 // Indexed launches specialize the codec; every template sees a literal tag.
 func.def public inline @llm.experts.group_dot32_dispatch(%tag: index, %weight: buffer, %row_origin: offset, %group32: index, %activation_codes: vector<32xi8>, %activation_scale: f32, %raw_activation_sum: f32) -> (f32) {
   %tag12 = index.constant 12 : index
@@ -231,8 +248,16 @@ func.def public inline @llm.experts.group_dot32_dispatch(%tag: index, %weight: b
             %dot = template.apply<@llm.experts.group_dot32>(%tag6, %weight, %row_origin, %group32, %activation_codes, %activation_scale, %raw_activation_sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
             scf.yield %dot : f32
           } else {
-            %zero = scalar.constant 0.0 : f32
-            scf.yield %zero : f32
+            %tag2 = index.constant 2 : index
+            %is2 = index.cmp eq, %tag, %tag2 : index
+            %dot2 = scf.if %is2 -> (f32) {
+              %dot = template.apply<@llm.experts.group_dot32>(%tag2, %weight, %row_origin, %group32, %activation_codes, %activation_scale, %raw_activation_sum) : (index, buffer, offset, index, vector<32xi8>, f32, f32) -> (f32)
+              scf.yield %dot : f32
+            } else {
+              %zero = scalar.constant 0.0 : f32
+              scf.yield %zero : f32
+            }
+            scf.yield %dot2 : f32
           }
           scf.yield %dot6 : f32
         }

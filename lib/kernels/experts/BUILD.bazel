@@ -30,6 +30,7 @@ filegroup(
         "swiglu.loom",
         "//lib/kernels/quantization:split_q8.loom",
         "//lib/kernels/projection:block32.loom",
+        "//lib/kernels/projection:classic_q4.loom",
         "//lib/kernels/projection:q5k_codec.loom",
         "//lib/kernels/projection:qk_common.loom",
     ],

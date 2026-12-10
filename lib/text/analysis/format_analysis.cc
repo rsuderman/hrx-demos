@@ -6293,6 +6293,10 @@ private:
               parent.origin == Origin::Message &&
               (member == "thinking" || member == "reasoning");
           if (missing || historical_alias) {
+            if (missing && !historical_alias && expr.args.size() == 3 &&
+                expr.args[2].kind == Expr::Kind::String &&
+                expr.args[2].text.empty())
+              return Constant("", expr);
             if (expr.args.size() != 2) {
               Fail(
                   expr.offset,
@@ -8874,10 +8878,35 @@ private:
           if (sequence.origin != Origin::Messages)
             continue;
           if (node.predicate) {
-            Fail(
-                node.predicate->offset,
-                "filtered message iteration is unsupported in output format analysis");
-            continue;
+            // The appended assistant (or continued user) survives an
+            // exclusion of system messages. The original renderer still
+            // owns the filtering of history. A filtered loop's counters
+            // would refer to a different sequence, so keep those unsupported.
+            const auto &predicate = *node.predicate;
+            bool supported = node.otherwise.empty() &&
+                             predicate.kind == Expr::Kind::Binary &&
+                             predicate.text == "!=" &&
+                             predicate.args.size() == 2;
+            if (supported) {
+              const auto *receiver = RoleReceiver(predicate.args[0]);
+              supported = receiver && receiver->kind == Expr::Kind::Name &&
+                          receiver->text == node.text &&
+                          predicate.args[1].kind == Expr::Kind::String &&
+                          predicate.args[1].text == "system";
+            }
+            jinja::VisitSyntax(
+                node.body, [](const Node &) {},
+                [&](const Expr &expression) {
+                  if (expression.kind == Expr::Kind::Name &&
+                      expression.text == "loop")
+                    supported = false;
+                });
+            if (!supported) {
+              Fail(
+                  predicate.offset,
+                  "filtered message iteration is unsupported in output format analysis");
+              continue;
+            }
           }
           if (!projection_mode_ && !continuation_mode_)
             completion_message_loops_.insert(node.offset);
@@ -8921,7 +8950,15 @@ private:
           path.bindings["loop"] = {Origin::Loop, Name("loop")};
           path.bindings["loop"].loop_owner = node.offset;
           path.parts.clear();
+          if (projection_mode_ && node.predicate)
+            path.guards.push_back(
+                Resolve(*node.predicate, path, context).expression);
           auto emitted = Walk(node.body, {std::move(path)}, context);
+          if (node.predicate && recursive_history_guards_.count(node.offset)) {
+            Fail(node.predicate->offset,
+                 "filtered message iteration cannot guard recursive history");
+            continue;
+          }
           for (auto &item : emitted)
             if (projection_mode_)
               projection_paths_.push_back(std::move(item));
@@ -9738,6 +9775,12 @@ private:
       // a reasoning boundary still owns its explicit body-close delimiter.
       if (!prefix.empty() && ending.compare(0, prefix.size(), prefix) == 0)
         ending.erase(0, prefix.size());
+      if (boundary == SuffixBoundary::Open && !out->reasoning_open.empty() &&
+          !out->reasoning_close.empty()) {
+        const auto empty_reasoning = out->reasoning_open + out->reasoning_close;
+        if (ending.compare(0, empty_reasoning.size(), empty_reasoning) == 0)
+          ending.erase(0, empty_reasoning.size());
+      }
       endings.insert(std::move(ending));
     }
     if (failed_)

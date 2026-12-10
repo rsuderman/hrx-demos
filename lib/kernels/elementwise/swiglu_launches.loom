@@ -38,11 +38,13 @@ kernel.def @llm_ffn_swiglu_f32_prefill(%token_count: index, %ffn_size: index) {
 kernel.def @llm.projection.active_swiglu(%capacity: index, %output_width: index) {
   %threads = index.constant 256 : index
   %one = index.constant 1 : index
-  %groups = index.div %output_width, %threads : index
+  %round = index.constant 255 : index
+  %rounded = index.add %output_width, %round : index
+  %groups = index.div %rounded, %threads : index
   kernel.launch.config workgroups(%groups, %capacity, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%capacity_arg: index, %width_arg: index, %count: buffer, %gate: buffer, %up: buffer, %output: buffer) {
   %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
-  %width = index.assume %width_arg [range(%width_arg, 256, 32768), multiple_of(%width_arg, 256)] : index
+  %width = index.assume %width_arg [range(%width_arg, 32, 32768), multiple_of(%width_arg, 32)] : index
   %row_id = kernel.workgroup.id<y> : index
   %row = index.assume %row_id [lt(%row_id, %capacity)] : index
   %origin = index.constant 0 : offset
@@ -96,6 +98,55 @@ kernel.def @llm.projection.split_gate_up(%capacity0: index, %width0: index) {
     }
     view.store %gv, %g[%row, %column] : f32, view<[%capacity]x[%width]xf32>
     view.store %uv, %u[%row, %column] : f32, view<[%capacity]x[%width]xf32>
+  }
+  kernel.return
+}
+
+// The fused projection stores the gate half first and the up half second.
+// Protect the final workgroup so block32 down projections can use their
+// original FFN width even when it is not a multiple of 256.
+kernel.def @llm.projection.active_fused_swiglu(%capacity: index, %width: index) {
+  %threads = index.constant 256 : index
+  %round = index.constant 255 : index
+  %one = index.constant 1 : index
+  %rounded = index.add %width, %round : index
+  %groups = index.div %rounded, %threads : index
+  kernel.launch.config workgroups(%groups, %capacity, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity_arg: index, %width_arg: index, %count: buffer, %fused: buffer, %output: buffer) {
+  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
+  %width = index.assume %width_arg [range(%width_arg, 32, 32768), multiple_of(%width_arg, 32)] : index
+  %row0 = kernel.workgroup.id<y> : index
+  %row = index.assume %row0 [lt(%row0, %capacity)] : index
+  %group = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %threads = index.constant 256 : index
+  %first = index.mul %group, %threads : index
+  %column0 = index.add %first, %lane : index
+  %origin = index.constant 0 : offset
+  %active_index = index.constant 0 : index
+  %control = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %active32 = view.load %control[%active_index] : view<3xi32> -> i32
+  %active = index.cast %active32 : i32 to index
+  %live_row = index.cmp ult, %row, %active : index
+  %live_col = index.cmp ult, %column0, %width : index
+  scf.if %live_col {
+    %column = index.assume %column0 [lt(%column0, %width)] : index
+    %two = index.constant 2 : index
+    %fused_width = index.mul %width, %two : index
+    %up_column = index.add %column, %width : index
+    %source = buffer.view %fused[%origin] : buffer -> view<[%capacity]x[%fused_width]xf32>
+    %destination = buffer.view %output[%origin] : buffer -> view<[%capacity]x[%width]xf32>
+    %value = scf.if %live_row -> (f32) {
+      %gate = view.load %source[%row, %column] : view<[%capacity]x[%fused_width]xf32> -> f32
+      %up = view.load %source[%row, %up_column] : view<[%capacity]x[%fused_width]xf32> -> f32
+      %activated = scalar.siluf<afn> %gate : f32
+      %product = scalar.mulf<nnan|ninf|nsz> %activated, %up : f32
+      scf.yield %product : f32
+    } else {
+      %zero = scalar.constant 0.0 : f32
+      scf.yield %zero : f32
+    }
+    view.store %value, %destination[%row, %column] : f32, view<[%capacity]x[%width]xf32>
   }
   kernel.return
 }

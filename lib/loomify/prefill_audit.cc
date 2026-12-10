@@ -63,10 +63,12 @@ std::optional<Mapping> Classify(const std::string &name,
     return Mapping{"unquantized_rows", 1, 0, 0, 1, true, 2};
   // Fixed wave size, followed by the small-prefix minimum/control workload.
   if (name == "llm.experts.indexed_swiglu_w2_small" ||
-      name == "llm.experts.indexed_swiglu_w3_small")
+      name == "llm.experts.indexed_swiglu_w3_small" ||
+      name == "llm.experts.indexed_swiglu_w4_small")
     return Mapping{"indexed_expert", 9, 3, 4, 2};
   if (name == "llm.experts.indexed_gate_w2_small" ||
       name == "llm.experts.indexed_gate_w3_small" ||
+      name == "llm.experts.indexed_gate_w4_small" ||
       name == "llm.experts.indexed_down_w1_small" ||
       name == "llm.experts.indexed_down_w2_small")
     return Mapping{"indexed_expert", 8, 2, 3, 1};

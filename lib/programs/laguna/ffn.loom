@@ -1,100 +1,11 @@
-template.decl @llm.ffn.canonical_swiglu(%R: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
-
-func.decl pure @llm.projection.matrix_output_rows(%C: index) -> (index)
-
 // Copyright 2026 AMD ROCm Software
 // SPDX-License-Identifier: MIT
-config.decl @loomify.model.rms_epsilon : f32
-
-config.decl @loomify.model.hidden_size : index
-
-config.decl @loomify.model.expert_width : index
-
-config.decl @loomify.model.expert_count : index
-
-config.decl @loomify.model.experts_per_token : index
-
-config.decl @loomify.model.leading_dense_layers : index
-
-func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
-
-func.decl pure @loomify.config.layer_experts(%layer: index) -> (index, index, index, index, index, index)
-
-func.decl pure @loomify.config.layer_shared_ffn(%layer: index) -> (index, index, index, index, index, index, index)
-
-kernel.decl @llm.decoder.rmsnorm_active(%R: index, %D: index) launch(%R0: index, %D0: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
-
-kernel.decl @llm.decoder.residual(%R: index, %D: index) launch(%D0: index, %count: buffer, %source: buffer, %residual: buffer)
-
-template.decl @llm.ffn.matrix_swiglu_products(%R: index, %D: index, %F: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
-
-template.decl @llm.routing.sigmoid_bias_top8(%C: index, %D: index, %X: index, %T: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
-
-template.decl @llm.ffn.selected_experts(%C: index, %D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %ids: buffer, %weights: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
+template.decl @llm.ffn.corrected_shared(%layer: index, %phase: index, %rows: index, %scale: f32, %hidden: index, %gamma: view<[%hidden]xf32>, %parameters: buffer, %residual: buffer, %count: buffer)
 
 command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512)] {
   %hidden = config.get @loomify.model.hidden_size : index
-  %zero = index.constant 0 : index
-  %origin = index.constant 0 : offset
-  %word = index.constant 4 : offset
-  %row_bytes = index.scale %hidden, %word : index, offset -> offset
-  %bytes = index.scale %rows, %row_bytes : index, offset -> offset
-  %normal = buffer.alloca<global> align(256) %bytes : buffer
-  %leading = config.get @loomify.model.leading_dense_layers : index
-  %dense = index.cmp ult, %layer, %leading : index
-  %prefill = index.cmp eq, %phase, %zero : index
-  %padded = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
-  %physical = scf.select %prefill, %padded, %rows : index
-  %result_rows = scf.select %dense, %physical, %rows : index
-  %result_bytes = index.scale %result_rows, %row_bytes : index, offset -> offset
-  %shared_bytes = index.scale %physical, %row_bytes : index, offset -> offset
-  %result = buffer.alloca<global> align(256) %result_bytes : buffer
-  %epsilon = config.get @loomify.model.rms_epsilon : f32
-  %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
-  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
-  scf.if %dense {
-    %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
-    %gate = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
-    %up = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
-    %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
-    scf.if %prefill {
-      template.apply<@llm.ffn.matrix_swiglu_products>(%rows, %hidden, %ffn, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
-    } else {
-      template.apply<@llm.ffn.canonical_swiglu>(%rows, %hidden, %ffn, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
-    }
-  } else {
-    %ffn = config.get @loomify.model.expert_width : index
-    %experts = config.get @loomify.model.expert_count : index
-    %top = config.get @loomify.model.experts_per_token : index
-    %selected_row_bytes = index.scale %top, %word : index, offset -> offset
-    %selected_bytes = index.scale %rows, %selected_row_bytes : index, offset -> offset
-    %ids = buffer.alloca<global> align(256) %selected_bytes : buffer
-    %weights = buffer.alloca<global> align(256) %selected_bytes : buffer
-    %count_view = buffer.view %count[%origin] : buffer -> view<3xi32>
-    %input_view = buffer.view %normal[%origin] : buffer -> view<[%rows]x[%hidden]xf32>
-    %ids_view = buffer.view %ids[%origin] : buffer -> view<[%rows]x[%top]xi32>
-    %weight_view = buffer.view %weights[%origin] : buffer -> view<[%rows]x[%top]xf32>
-    %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<[%experts]x[%hidden]xf32>
-    %bias = command.parameter %parameters, "blk.{}.exp_probs_b.bias"[%layer] : view<[%experts]xf32>
-    template.apply<@llm.routing.sigmoid_bias_top8>(%rows, %hidden, %experts, %top, %count_view, %input_view, %router, %bias, %ids_view, %weight_view) : (index, index, index, index, view<3xi32>, view<[%rows]x[%hidden]xf32>, view<[%experts]x[%hidden]xf32>, view<[%experts]xf32>, view<[%rows]x[%top]xi32>, view<[%rows]x[%top]xf32>)
-    %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_experts(%layer) : (index) -> (index, index, index, index, index, index)
-    %gate = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<[%gb]xi8>
-    %up = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<[%ub]xi8>
-    %down = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%db]xi8>
-    template.apply<@llm.ffn.selected_experts>(%rows, %hidden, %ffn, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %ids, %weights, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
-    %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb = func.call pure @loomify.config.layer_shared_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
-    %sgate = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<[%sgb]xi8>
-    %sup = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<[%sub]xi8>
-    %sdown = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<[%sdb]xi8>
-    %shared = buffer.alloca<global> align(256) %shared_bytes : buffer
-    scf.if %prefill {
-      template.apply<@llm.ffn.matrix_swiglu_products>(%rows, %hidden, %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %sgate, %sup, %sdown, %shared) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
-    } else {
-      template.apply<@llm.ffn.canonical_swiglu>(%rows, %hidden, %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %sgate, %sup, %sdown, %shared) : (index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
-    }
-    // Scratch branch sum, followed by the single actual residual update below.
-    kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %shared, %result) : [index, index](index, buffer, buffer, buffer)
-  }
-  kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %result, %residual) : [index, index](index, buffer, buffer, buffer)
+  %scale = scalar.constant 2.5 : f32
+  %norm = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+  template.apply<@llm.ffn.corrected_shared>(%layer, %phase, %rows, %scale, %hidden, %norm, %parameters, %residual, %count) : (index, index, index, f32, index, view<[%hidden]xf32>, buffer, buffer, buffer)
   command.return
 }

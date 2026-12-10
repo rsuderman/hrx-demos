@@ -39,7 +39,7 @@ func.def inline @llm.experts.load_indexed_activation(%x: buffer, %width: index, 
   %ok = index.cmp ult, %workitem, %cgroups : index
   %g_last = index.sub %cgroups, %c1 : index
   %g_c = index.min %workitem, %g_last : index
-  %g = index.assume %g_c [range(%g_c, 0, 95), lt(%g_c, %cgroups)] : index
+  %g = index.assume %g_c [range(%g_c, 0, 127), lt(%g_c, %cgroups)] : index
   %q0, %da0, %xs0 = scf.if %ok -> (vector<32xi8>, f32, f32) {
     %tk0 = index.assume %xr [lt(%xr, %xrows)] : index
     %cw = vector.load %xq_view[%tk0, %g, %c0] : view<[%xrows]x[%cgroups]x8xi32> -> vector<8xi32>
@@ -55,7 +55,7 @@ func.def inline @llm.experts.load_indexed_activation(%x: buffer, %width: index, 
 }
 
 func.def public inline @llm.experts.indexed_swiglu_body(%n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %gate_tag: index, %up_tag: index, %gate_row_bytes: offset, %gate_expert_bytes: offset, %up_row_bytes: offset, %up_expert_bytes: offset, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %y: buffer, %rows_per: index) {
-  %width = index.assume %width_arg [range(%width_arg, 2048, 3072), multiple_of(%width_arg, 256)] : index
+  %width = index.assume %width_arg [range(%width_arg, 2048, 4096), multiple_of(%width_arg, 256)] : index
   %shape32 = index.constant 32 : index
   %shape31 = index.constant 31 : index
   %groups = index.div %width, %shape32 : index
@@ -70,16 +70,16 @@ func.def public inline @llm.experts.indexed_swiglu_body(%n_arg: index, %tokens_a
   %active = func.call @llm.experts.active(%tokens, %multiplier, %a, %count) : (index, index, index, buffer) -> (i1)
   scf.if %active {
     %workitem_id = kernel.workitem.id<x> : index
-    %workitem = index.assume %workitem_id [range(%workitem_id, 0, 95)] : index
+    %workitem = index.assume %workitem_id [range(%workitem_id, 0, 127)] : index
     %wave_id = kernel.subgroup.id : index
-    %wave = index.assume %wave_id [range(%wave_id, 0, 2)] : index
+    %wave = index.assume %wave_id [range(%wave_id, 0, 3)] : index
     %lane_id = kernel.subgroup.lane.id : index
     %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
     %zero = index.constant 0 : offset
     %c0 = index.constant 0 : index
     %c1 = index.constant 1 : index
     %cKU = index.assume %fanout_arg [range(%fanout_arg, 4, 8), multiple_of(%fanout_arg, 2)] : index
-    %cW = index.assume %waves [range(%waves, 2, 3)] : index
+    %cW = index.assume %waves [range(%waves, 2, 4)] : index
     %zero_f = scalar.constant 0.0 : f32
     %zero32 = vector.splatf 0.0 : vector<32xf32>
     %c0_i32 = scalar.constant 0 : i32
@@ -94,7 +94,7 @@ func.def public inline @llm.experts.indexed_swiglu_body(%n_arg: index, %tokens_a
     %e = index.cast %eb32 : i32 to index
     %gate_e_off = index.scale %e, %gate_expert_bytes : index, offset -> offset
     %up_e_off = index.scale %e, %up_expert_bytes : index, offset -> offset
-    %cgroups = index.assume %groups [range(%groups, 64, 96), multiple_of(%groups, 8)] : index
+    %cgroups = index.assume %groups [range(%groups, 64, 128), multiple_of(%groups, 8)] : index
     %row_base = index.mul %group_id, %rows_per : index
     %ok, %g, %q0, %da0, %xs0 = func.call @llm.experts.load_indexed_activation(%x, %width, %cgroups, %tokens, %a, %cKU, %workitem) : (buffer, index, index, index, index, index, index) -> (i1, index, vector<32xi8>, f32, f32)
     %part_word_pair = index.constant 8 : offset
@@ -137,13 +137,13 @@ func.def public inline @llm.experts.indexed_swiglu_body(%n_arg: index, %tokens_a
     scf.for %wr0 = [%workitem to %rows_per step %lanes_step] {
       %rr = index.assume %wr0 [range(%wr0, 0, 7), lt(%wr0, %rows_per)] : index
       %t0 = scf.for %ww = [%c0 to %cW step %c1](%acc = %zero_f : f32) -> (f32) {
-        %bw = index.assume %ww [range(%ww, 0, 2), lt(%ww, %cW)] : index
+        %bw = index.assume %ww [range(%ww, 0, 3), lt(%ww, %cW)] : index
         %p = view.load %pv[0, %bw, %rr] : view<2x[%cW]x[%rows_per]xf32> -> f32
         %nx = scalar.addf %acc, %p : f32
         scf.yield %nx : f32
       }
       %t1 = scf.for %ww = [%c0 to %cW step %c1](%acc = %zero_f : f32) -> (f32) {
-        %bw = index.assume %ww [range(%ww, 0, 2), lt(%ww, %cW)] : index
+        %bw = index.assume %ww [range(%ww, 0, 3), lt(%ww, %cW)] : index
         %p = view.load %pv[1, %bw, %rr] : view<2x[%cW]x[%rows_per]xf32> -> f32
         %nx = scalar.addf %acc, %p : f32
         scf.yield %nx : f32
@@ -171,14 +171,14 @@ func.def public inline @llm.experts.indexed_swiglu_body(%n_arg: index, %tokens_a
 }
 
 func.def public inline @llm.experts.indexed_single_body(%n_arg: index, %tokens_arg: index, %experts_arg: index, %fanout_arg: index, %width_arg: index, %input_repeat: index, %tag: index, %row_bytes: offset, %expert_bytes: offset, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %y: buffer, %rows_per: index) {
-  %n = index.assume %n_arg [range(%n_arg, 512, 3072), multiple_of(%n_arg, 128)] : index
-  %width = index.assume %width_arg [range(%width_arg, 512, 3072), multiple_of(%width_arg, 128)] : index
+  %n = index.assume %n_arg [range(%n_arg, 512, 4096), multiple_of(%n_arg, 128)] : index
+  %width = index.assume %width_arg [range(%width_arg, 512, 4096), multiple_of(%width_arg, 128)] : index
   %shape32 = index.constant 32 : index
   %shape31 = index.constant 31 : index
   %group_count = index.div %width, %shape32 : index
   %rounded_groups = index.add %group_count, %shape31 : index
   %wave_count = index.div %rounded_groups, %shape32 : index
-  %cW = index.assume %wave_count [range(%wave_count, 1, 3)] : index
+  %cW = index.assume %wave_count [range(%wave_count, 1, 4)] : index
   %threads = index.mul %cW, %shape32 : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 4, 4096), multiple_of(%tokens_arg, 2)] : index
   %group_id = kernel.workgroup.id<y> : index
@@ -188,9 +188,9 @@ func.def public inline @llm.experts.indexed_single_body(%n_arg: index, %tokens_a
   %active = func.call @llm.experts.active(%tokens, %multiplier, %a, %count) : (index, index, index, buffer) -> (i1)
   scf.if %active {
     %workitem_id = kernel.workitem.id<x> : index
-    %workitem = index.assume %workitem_id [range(%workitem_id, 0, 95), lt(%workitem_id, %threads)] : index
+    %workitem = index.assume %workitem_id [range(%workitem_id, 0, 127), lt(%workitem_id, %threads)] : index
     %wave_id = kernel.subgroup.id : index
-    %wave = index.assume %wave_id [range(%wave_id, 0, 2), lt(%wave_id, %cW)] : index
+    %wave = index.assume %wave_id [range(%wave_id, 0, 3), lt(%wave_id, %cW)] : index
     %lane_id = kernel.subgroup.lane.id : index
     %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
     %zero = index.constant 0 : offset
@@ -209,7 +209,7 @@ func.def public inline @llm.experts.indexed_single_body(%n_arg: index, %tokens_a
     %eb32 = scalar.assume %ehi [range(%ehi, 0, 255)] : i32
     %e = index.cast %eb32 : i32 to index
     %e_off = index.scale %e, %expert_bytes : index, offset -> offset
-    %cgroups = index.assume %group_count [range(%group_count, 16, 96), multiple_of(%group_count, 4)] : index
+    %cgroups = index.assume %group_count [range(%group_count, 16, 128), multiple_of(%group_count, 4)] : index
     %row_base = index.mul %group_id, %rows_per : index
     %ok, %g, %q0, %da0, %xs0 = func.call @llm.experts.load_indexed_activation(%x, %width, %cgroups, %tokens, %a, %input_repeat, %workitem) : (buffer, index, index, index, index, index, index) -> (i1, index, vector<32xi8>, f32, f32)
     %part_word = index.constant 4 : offset
@@ -240,7 +240,7 @@ func.def public inline @llm.experts.indexed_single_body(%n_arg: index, %tokens_a
     scf.for %wr0 = [%workitem to %rows_per step %lanes_step] {
       %rr = index.assume %wr0 [range(%wr0, 0, 7), lt(%wr0, %rows_per)] : index
       %t0 = scf.for %ww = [%c0 to %cW step %c1](%acc = %zero_f : f32) -> (f32) {
-        %bw = index.assume %ww [range(%ww, 0, 2), lt(%ww, %cW)] : index
+        %bw = index.assume %ww [range(%ww, 0, 3), lt(%ww, %cW)] : index
         %p = view.load %pv[0, %bw, %rr] : view<1x[%cW]x[%rows_per]xf32> -> f32
         %nx = scalar.addf %acc, %p : f32
         scf.yield %nx : f32
@@ -288,7 +288,7 @@ func.def inline @llm.experts.indexed_gate_binding(%tag: index, %n_arg: index, %t
 }
 
 func.def public inline @llm.experts.indexed_down_binding(%tag: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %y: buffer, %rows_per: index) {
-  %n = index.assume %n_arg [range(%n_arg, 2048, 3072), multiple_of(%n_arg, 256)] : index
+  %n = index.assume %n_arg [range(%n_arg, 2048, 4096), multiple_of(%n_arg, 256)] : index
   %repeat = index.constant 1 : index
   %row_bytes = func.call pure @llm.experts.row_bytes(%tag, %width_arg) : (index, index) -> (offset)
   %expert_bytes = index.scale %n, %row_bytes : index, offset -> offset
@@ -332,6 +332,24 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_swiglu_w3_sm
   kernel.return
 }
 
+kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_swiglu_w4_small(%gate_tag: index, %up_tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 128 : index
+  %rows_per = index.constant 2 : index
+  %row_groups = index.div %n, %rows_per : index
+  %selection_M = index.div %tokens, %fanout : index
+  %selection_large = scalar.constant false : i1
+  %selection_active = view.load %control[0] : view<3xi32> -> i32
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%tokens, %selection_M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  kernel.launch.config workgroups(%bounded_x, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%gate_tag: index, %up_tag: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %w2: buffer, %y: buffer) {
+  %width = index.assume %width_arg [range(%width_arg, 3328, 4096), multiple_of(%width_arg, 256)] : index
+  %rows_per = index.constant 2 : index
+  func.call @llm.experts.indexed_swiglu_binding(%gate_tag, %up_tag, %n_arg, %tokens_arg, %width, %experts_arg, %fanout_arg, %count, %ids, %x, %w, %w2, %y, %rows_per) : (index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, index)
+  kernel.return
+}
+
 kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_gate_w2_small(%tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
   %c1 = index.constant 1 : index
   %lanes = index.constant 64 : index
@@ -362,6 +380,23 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_gate_w3_smal
   kernel.launch.config workgroups(%bounded_x, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
 } launch(%tag: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %y: buffer) {
   %width = index.assume %width_arg [range(%width_arg, 2304, 3072), multiple_of(%width_arg, 256)] : index
+  func.call @llm.experts.indexed_gate_binding(%tag, %n_arg, %tokens_arg, %width, %experts_arg, %fanout_arg, %count, %ids, %x, %w, %y) : (index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.experts.indexed_gate_w4_small(%tag: index, %n: index, %tokens: index, %width: index, %experts: index, %fanout: index, %minimum: index, %control: view<3xi32>) {
+  %c1 = index.constant 1 : index
+  %lanes = index.constant 128 : index
+  %rows_per = index.constant 2 : index
+  %row_groups = index.div %n, %rows_per : index
+  %selection_M = index.div %tokens, %fanout : index
+  %selection_large = scalar.constant false : i1
+  %selection_active = view.load %control[0] : view<3xi32> -> i32
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%tokens, %selection_M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
+  kernel.launch.config workgroups(%bounded_x, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%tag: index, %n_arg: index, %tokens_arg: index, %width_arg: index, %experts_arg: index, %fanout_arg: index, %count: buffer, %ids: buffer, %x: buffer, %w: buffer, %y: buffer) {
+  %width = index.assume %width_arg [range(%width_arg, 3328, 4096), multiple_of(%width_arg, 256)] : index
   func.call @llm.experts.indexed_gate_binding(%tag, %n_arg, %tokens_arg, %width, %experts_arg, %fanout_arg, %count, %ids, %x, %w, %y) : (index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }

@@ -31,7 +31,8 @@ enum class LayerRope {
   kLocalBase,
   kLocalWidth,
   kIndependent,
-  kPartial
+  kPartial,
+  kFixedPartial
 };
 struct RopeSchedule {
   LayerRope layers = LayerRope::kGlobal;
@@ -88,6 +89,9 @@ struct AllowedFormats {
 struct RoutingSpec {
   RoutingScore score = RoutingScore::kNone;
   RoutingDispatch dispatch = RoutingDispatch::kNone;
+  double corrected_scale = 2.5;
+  bool allow_trivial_groups = false;
+  bool shared_width_from_count = false;
   const AllowedFormats &ExpertFormats() const;
 };
 
@@ -142,6 +146,7 @@ struct ArchitectureSpec {
   DecoderMixer mixer;
   const char *feed_forward_key = "feed_forward_length";
   bool raw_publication = false;
+  bool auxiliary_tail = false;
 };
 const ArchitectureSpec *FindArchitectureSpec(std::string_view family);
 } // namespace hrx::model

@@ -426,16 +426,14 @@ template.def<@llm.platform.attention.flash_grouped_body> device @llm_flash_group
   %head_policy = index.cmp ult, %gate_policy, %three : index
   %has_gate = index.cmp ne, %gate_policy, %z : index
   %has_head_gate = scalar.andi %has_gate, %head_policy : i1
-  // Existing literal groups1..8 retain one workgroup/KV. Logical G16 uses
-  // two disjoint eight-wave shards, retaining the same K/V/residual layout.
+  // Wider logical groups use two disjoint wave shards over the same K/V head.
   %group = index.assume %group0 [range(%group0, 1, 16)] : index
   %eight = index.constant 8 : index
-  %logical16 = index.constant 16 : index
-  %split_group = index.cmp eq, %group, %logical16 : index
-  %physical0 = scf.select %split_group, %eight, %group : index
-  // The private literal-leaf contract admits1..8 or16, never9..15.
-  %physical_group = index.assume %physical0 [range(%physical0, 1, 8)] : index
+  %split_group = index.cmp ugt, %group, %eight : index
   %shards = scf.select %split_group, %two, %one : index
+  %physical0 = index.div %group, %shards : index
+  // Literal launchers admit 1..8, 12 and 16 heads per K/V head.
+  %physical_group = index.assume %physical0 [range(%physical0, 1, 8)] : index
   %wave_size = index.constant 32 : index
   %threads = index.mul %physical_group, %wave_size : index
   %c15 = index.constant 15 : index
@@ -1107,6 +1105,30 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_pre
   %bounded_kh = index.assume %KH [range(%KH, 1, 8)] : index
   %precise = scalar.constant true : i1
   %group = index.constant 16 : index
+  %h = index.constant 128 : index
+  %gate_disabled = index.constant 0 : index
+  %gate_origin = index.constant 0 : offset
+  %window_disabled = index.constant 0 : index
+  %no_sink = scalar.constant false : i1
+  %no_sink_origin = index.constant 0 : offset
+  template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %gate_disabled, %gate_origin, %query, %window_disabled, %no_sink, %no_sink_origin, %query) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, index, offset, buffer, index, i1, offset, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_prefill_h128_gqa12_precise_bulk(%C: index, %launch_kh: index, %prefix_limit: index) {
+  %one = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %threads = index.constant 192 : index
+  %rounded = index.add %C, %c15 : index
+  %tiles = index.div %rounded, %c16 : index
+  %two = index.constant 2 : index
+  %sharded_kh = index.mul %launch_kh, %two : index
+  kernel.launch.config workgroups(%tiles, %sharded_kh, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%C: index, %KH: index, %prefix_limit: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %bounded_kh = index.assume %KH [range(%KH, 1, 10)] : index
+  %precise = scalar.constant true : i1
+  %group = index.constant 12 : index
   %h = index.constant 128 : index
   %gate_disabled = index.constant 0 : index
   %gate_origin = index.constant 0 : offset

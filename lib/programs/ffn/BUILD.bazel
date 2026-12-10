@@ -12,6 +12,7 @@ exports_files([
     "ffn.loom",
     "down_rows.loom",
     "matrix_swiglu.loom",
+    "corrected_shared.loom",
     "canonical_swiglu.loom",
     "gate_up.loom",
     "matrix_gate_up.loom",

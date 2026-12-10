@@ -113,6 +113,45 @@ void Reject(const GgufCatalog &c, const std::string &message) {
   EXPECT_EQ(m.name, "unchanged");
   EXPECT_NE(error.find(message), std::string::npos) << error;
 }
+TEST(ModelDescriptor, Glm4BindsBiasedTrunkAndOmitsPredictor) {
+  auto c = Model();
+  c.architecture = "glm4";
+  for (auto &field : c.metadata)
+    field.key.replace(0, 5, "glm4");
+  Scalar(c, "glm4.nextn_predict_layers", uint64_t(1));
+  Scalar(c, "glm4.rope.dimension_count", uint64_t(2));
+  const std::string prefix = "blk.0.";
+  c.tensors.erase(
+      std::remove_if(c.tensors.begin(), c.tensors.end(),
+                     [&](const auto &tensor) {
+                       return tensor.name == prefix + "ffn_up.weight" ||
+                              tensor.name == prefix + "ffn_gate.weight";
+                     }),
+      c.tensors.end());
+  Tensor(c, prefix + "ffn_up.weight", {8, 32});
+  Tensor(c, prefix + "post_attention_norm.weight", {8});
+  Tensor(c, prefix + "post_ffw_norm.weight", {8});
+  Tensor(c, prefix + "attn_q.bias", {8});
+  Tensor(c, prefix + "attn_k.bias", {4});
+  Tensor(c, prefix + "attn_v.bias", {4});
+  Tensor(c, "blk.1.attn_q.bias", {8});
+  Tensor(c, "blk.1.nextn.eh_proj.weight", {16, 8});
+  ModelDescriptor model;
+  std::string error;
+  ASSERT_TRUE(LoadModelDescriptor(c, &model, &error)) << error;
+  EXPECT_EQ(model.stored_layer_count, 2u);
+  ASSERT_EQ(model.layers.size(), 1u);
+  EXPECT_EQ(model.rope.width, 2u);
+  for (const auto &binding : model.layers.front().tensors)
+    EXPECT_EQ(binding.tensor.name.find(prefix), 0u);
+  auto mrope = c;
+  Array(mrope, "glm4.rope.dimension_sections",
+        {uint64_t(1), uint64_t(1), uint64_t(0), uint64_t(0)});
+  Reject(mrope, "rope.dimension_sections");
+  Tensor(c, prefix + "unbound.bias", {8});
+  Reject(c, "unsupported");
+}
+
 TEST(ModelDescriptor, DenseLlamaAndOwnedDtypeBindings) {
   auto c = Model();
   c.tensors[0].storage_type = 14;

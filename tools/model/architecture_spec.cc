@@ -63,6 +63,36 @@ constexpr ArchitectureSpec RawPublication(ArchitectureSpec s) {
   s.raw_publication = true;
   return s;
 }
+constexpr ArchitectureSpec Glm4Decoder() {
+  ArchitectureSpec s{"glm4",
+                     "glm4",
+                     kBiasedAttention,
+                     DecoderRotary::kAdjacent,
+                     TextVision::kNone,
+                     10000};
+  s.publication = SourcePublication::kEos;
+  s.rope_schedule.layers = LayerRope::kFixedPartial;
+  s.layout.fused_ffn = true;
+  s.layout.norm.sandwich = true;
+  s.auxiliary_tail = true;
+  return s;
+}
+constexpr ArchitectureSpec Glm4MoeDecoder() {
+  auto s = Glm4Decoder();
+  s.family = "glm4moe";
+  s.backbone = "glm4moe";
+  s.rotary = DecoderRotary::kPlain;
+  s.ffn = FeedForward::kRouted;
+  s.layout.fused_ffn = false;
+  s.layout.norm.sandwich = false;
+  s.layout.norm.post_suffix = "post_attention_norm.weight";
+  s.routing = {RoutingScore::kSigmoid, RoutingDispatch::kCorrectedTop8, 1.0,
+               true, true};
+  s.shared_experts = true;
+  s.required_routing_metadata = true;
+  s.expert_correction_role = "expert_correction_bias";
+  return s;
+}
 constexpr ArchitectureSpec PaddedDecoder() {
   ArchitectureSpec s{"gemma4",
                      "gemma4",
@@ -107,7 +137,11 @@ const AllowedFormats &RoutingSpec::ExpertFormats() const {
   // The selected-expert operations publish separate gate/up and down format
   // domains. The MXFP4 route reads a separate fixed-format expert view.
   static constexpr AllowedFormats selected{{12, 13, 14, 8}, {12, 13, 14, 8, 6}};
+  static constexpr AllowedFormats selected_classic_down{{12, 13, 14, 8},
+                                                        {12, 13, 14, 8, 6, 2}};
   static constexpr AllowedFormats mxfp4{{39}, {39}};
+  if (dispatch == RoutingDispatch::kCorrectedTop8 && allow_trivial_groups)
+    return selected_classic_down;
   return dispatch == RoutingDispatch::kMxfp4 ? mxfp4 : selected;
 }
 const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
@@ -117,6 +151,8 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
       {"qwen2vl", "qwen2", kBiasedAttention, DecoderRotary::kPlain,
        TextVision::kSections, 10000},
       LoopDecoder(),
+      Glm4Decoder(),
+      Glm4MoeDecoder(),
       {"smollm3",
        "smollm3",
        {},
@@ -580,6 +616,14 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
       spec.routing.dispatch == RoutingDispatch::kCorrectedTop4;
   e.shared_expert_count =
       l.Int("expert_shared_count", corrected ? 1 : 0, false);
+  if (spec.routing.shared_width_from_count) {
+    const auto shared_width =
+        Product(e.feed_forward_width, e.shared_expert_count);
+    if (e.shared_feed_forward_width &&
+        e.shared_feed_forward_width != shared_width)
+      l.Fail("shared expert width does not match the source expert count");
+    e.shared_feed_forward_width = shared_width;
+  }
   e.leading_dense_layers = l.Int(
       "leading_dense_block_count",
       (corrected || corrected4) ? std::nullopt : std::optional<uint64_t>(0),
@@ -606,7 +650,7 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
       l.Real("expert_weights_scale", spec.required_routing_metadata
                                          ? std::nullopt
                                          : std::optional<double>(1)) !=
-          (corrected ? 2.5 : 1))
+          (corrected ? spec.routing.corrected_scale : 1))
     l.Fail("unsupported decoder routing policy");
   const auto *field = l.Field("expert_weights_norm");
   const auto *normalized = field ? std::get_if<bool>(&field->scalar) : nullptr;
@@ -615,7 +659,7 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
        (field->source_type != 7 || !normalized || *normalized == selected)))
     l.Fail("unsupported selected expert normalization policy");
   for (const char *key : {"expert_group_count", "expert_group_used_count"})
-    if (l.Int(key, 0, false))
+    if (l.Int(key, 0, false) > (spec.routing.allow_trivial_groups ? 1 : 0))
       l.Fail(std::string("unsupported expert grouping: ") + key);
   if (!gated && !spec.expert_bias && !spec.expert_correction_role)
     for (const auto &t : l.catalog.tensors)
@@ -679,13 +723,15 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   const bool gated = spec.mixer.gated_delta;
   if (spec.window.pattern == WindowPattern::kNone && !mixed)
     l.Unsupported("attention.sliding_window");
+  if (spec.rope_schedule.layers == LayerRope::kFixedPartial)
+    l.Unsupported("rope.dimension_sections");
   if (spec.ffn == FeedForward::kRouted)
-    ReadDecoderGeometry(l, m, taps != 0, gated, spec.feed_forward_key, false,
-                        causality);
+    ReadDecoderGeometry(l, m, taps != 0, gated || spec.auxiliary_tail,
+                        spec.feed_forward_key, false, causality);
   else
-    ReadDecoderDimensions(l, m, taps != 0, gated, causality,
-                          spec.attention.geometry ==
-                              AttentionGeometry::kLowRank);
+    ReadDecoderDimensions(
+        l, m, taps != 0, gated || spec.auxiliary_tail, causality,
+        spec.attention.geometry == AttentionGeometry::kLowRank);
   const bool low_rank = spec.attention.geometry == AttentionGeometry::kLowRank;
   if (low_rank)
     m.low_rank_attention = LowRankAttentionDescriptor{
@@ -710,6 +756,7 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   } else {
     if (m.rope.width != m.key_head_width &&
         spec.rope_schedule.layers != LayerRope::kLocalWidth &&
+        spec.rope_schedule.layers != LayerRope::kFixedPartial &&
         spec.rope_schedule.layers != LayerRope::kPartial && !low_rank && !gated)
       l.Fail("invalid RoPE width");
     ReadRope(l, m, l.Real("rope.freq_base", spec.default_rope_base));
@@ -891,7 +938,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
       if (!bound)
         l.Fail("unsupported hybrid decoder tensor: " + t.name);
     }
-    if (spec.layout.norm.sandwich && t.name.find(".bias") != std::string::npos)
+    if (spec.layout.norm.sandwich && !spec.attention.qkv_bias &&
+        t.name.find(".bias") != std::string::npos)
       l.Fail("unsupported decoder bias tensor: " + t.name);
     if (spec.layout.qkv_role && spec.layout.gate == AttentionGate::kPerHead &&
         (t.name.find(".attn_q.weight") != std::string::npos ||

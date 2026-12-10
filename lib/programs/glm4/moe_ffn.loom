@@ -1,0 +1,11 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+template.decl @llm.ffn.corrected_shared(%layer: index, %phase: index, %rows: index, %scale: f32, %hidden: index, %gamma: view<[%hidden]xf32>, %parameters: buffer, %residual: buffer, %count: buffer)
+
+command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512)] {
+  %hidden = config.get @loomify.model.hidden_size : index
+  %scale = scalar.constant 1.0 : f32
+  %norm = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden]xf32>
+  template.apply<@llm.ffn.corrected_shared>(%layer, %phase, %rows, %scale, %hidden, %norm, %parameters, %residual, %count) : (index, index, index, f32, index, view<[%hidden]xf32>, buffer, buffer, buffer)
+  command.return
+}

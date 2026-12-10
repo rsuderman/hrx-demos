@@ -1,0 +1,55 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+command.decl @loomify.decoder.attention_body(%layer: index, %phase: index, %rows: index, %origin: offset, %projection_only: i1) launch(%parameters: buffer, %normalized: buffer, %projection: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+template.decl @llm.decoder.attention_ffn(%layer: index, %phase: index, %rows: index, %origin: offset, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index)
+
+func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
+
+template.decl @llm.projection.matrix(%rows: index, %K: index, %N: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %source: buffer, %residual: buffer)
+
+kernel.decl @llm.projection.active_fused_swiglu(%capacity: index, %width: index) launch(%capacity_arg: index, %width_arg: index, %count: buffer, %fused: buffer, %output: buffer)
+
+// Normalize each projected branch before adding it to the residual stream.
+template.def<@llm.decoder.attention_ffn> priority(10) @llm_glm4_attention_ffn(%layer: index, %phase: index, %rows: index, %origin: offset, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %word = index.constant 4 : offset
+  %elements = index.mul %physical, %hidden : index
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %projected = buffer.alloca<global> align(256) %bytes : buffer
+  %norm = buffer.alloca<global> align(256) %bytes : buffer
+  %attention_post = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden]xf32>
+  %only = scalar.constant true : i1
+  command.launch @loomify.decoder.attention_body[%layer, %phase, %rows, %origin, %only](%parameters, %normalized, %projected, %count, %epoch, %map, %cache) : [index, index, index, offset, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %projected, %attention_post, %norm) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %norm, %residual) : [index, index](index, buffer, buffer, buffer)
+
+  %ffn_in = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+  %ffn_post = command.parameter %parameters, "blk.{}.post_ffw_norm.weight"[%layer] : view<[%hidden]xf32>
+  %width, %up_tag, %down_tag, %up_bytes, %down_bytes = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index)
+  %up = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%up_bytes]xi8>
+  %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%down_bytes]xi8>
+  %two = index.constant 2 : index
+  %fused_width = index.mul %width, %two : index
+  %fused_elements = index.mul %physical, %fused_width : index
+  %fused_bytes = index.scale %fused_elements, %word : index, offset -> offset
+  %fused = buffer.alloca<global> align(256) %fused_bytes : buffer
+  %ffn_elements = index.mul %rows, %width : index
+  %ffn_bytes = index.scale %ffn_elements, %word : index, offset -> offset
+  %activated = buffer.alloca<global> align(256) %ffn_bytes : buffer
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %ffn_in, %norm) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  template.apply<@llm.projection.matrix>(%rows, %hidden, %fused_width, %up_tag, %up_bytes, %count, %norm, %up, %fused) : (index, index, index, index, index, buffer, buffer, view<[%up_bytes]xi8>, buffer)
+  kernel.launch @llm.projection.active_fused_swiglu[%rows, %width](%rows, %width, %count, %fused, %activated) : [index, index](index, index, buffer, buffer, buffer)
+  template.apply<@llm.projection.matrix>(%rows, %width, %hidden, %down_tag, %down_bytes, %count, %activated, %down, %projected) : (index, index, index, index, index, buffer, buffer, view<[%down_bytes]xi8>, buffer)
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %projected, %ffn_post, %norm) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %norm, %residual) : [index, index](index, buffer, buffer, buffer)
+  template.return
+}

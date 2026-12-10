@@ -178,6 +178,26 @@ ASSEMBLIES = [
         implementation_srcs = _ORDINARY_DECODER_BASE_DEPS + _ORDINARY_COMMON_TAIL,
     ),
     ordinary_assembly(
+        family = "glm4",
+        resource_stem = "Glm4",
+        unsupported = "GLM4 requires the ordinary biased H128 text trunk",
+        architecture_srcs = [
+            "//lib/programs/decoder:model.loom",
+            "//lib/programs/glm4:implementation_sources",
+        ],
+        implementation_srcs = _ORDINARY_DECODER_BASE_DEPS + _ORDINARY_COMMON_TAIL,
+    ),
+    ordinary_assembly(
+        family = "glm4moe",
+        resource_stem = "Glm4Moe",
+        unsupported = "GLM4 MoE requires biased H128 attention and corrected sigmoid routed experts",
+        architecture_srcs = [
+            "//lib/programs/decoder:model.loom",
+            "//lib/programs/glm4:moe_sources",
+        ],
+        implementation_srcs = _ORDINARY_DECODER_BASE_DEPS + _ORDINARY_COMMON_TAIL,
+    ),
+    ordinary_assembly(
         family = "phi3",
         publisher_symbol = "phi3_publish_epoch_id",
         resource_stem = "Phi3",

@@ -2469,6 +2469,10 @@ TEST(TextFormatAnalysisTest, FrameEndingsPreserveChoicesAndOpaqueTransforms) {
       {"{{ (m.content+' ')|trim }}", {""}},
       {"{% if m.reasoning_content %}<reason>{{ m.reasoning_content }}</reason>{% endif %}"
        "{% if m.content %}{{ m.content }}{% endif %}<end>",
+       {"<end>"}},
+      {"{% if m.reasoning_content %}<reason>{{ m.reasoning_content }}</reason>"
+       "{% else %}<reason></reason>{% endif %}"
+       "{% if m.content %}{{ m.content }}{% endif %}<end>",
        {"<end>"}}};
   for (const auto &[body, expected] : cases) {
     const auto source =
@@ -4601,6 +4605,14 @@ TEST(TextFormatAnalysisTest, RecursiveCallIgnoresUnreachedNamespaceStatement) {
     EXPECT_EQ(original_text, "<turn>assistant:[[[]]]PAYLOAD</turn>");
     EXPECT_EQ(recipe_text, original_text);
   }
+  auto filtered = source;
+  const std::string loop = "{% for m in messages";
+  ASSERT_NE(filtered.find(loop), std::string::npos);
+  filtered.insert(filtered.find(loop) + loop.size(), " if m.role != 'system'");
+  EXPECT_FALSE(AnalyzeTextFormat(filtered, "filtered-recursion.jinja", {},
+                                 &analysis, &diagnostic));
+  EXPECT_NE(diagnostic.message.find("filtered message iteration"),
+            std::string::npos);
 }
 
 TEST(TextFormatAnalysisTest, RecursiveRequestCannotHideFutureCaptures) {
@@ -5756,6 +5768,39 @@ TEST(TextFormatAnalysisTest, UnsupportedFilteredMessageLoopLocatesPredicate) {
   EXPECT_NE(diagnostic.message.find("filtered message iteration"),
             std::string::npos);
   EXPECT_EQ(diagnostic.offset, source.find("m.role"));
+}
+
+TEST(TextFormatAnalysisTest, FilteredSystemHistoryPreservesAssistantFrame) {
+  const std::string source =
+      "{% for m in messages if m.role != 'system' %}"
+      "{% if m.role == 'assistant' and not m.get('metadata', '') %}"
+      "<assistant>{{ m.content }}</turn>{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}<assistant>{% endif %}";
+  TextFormatAnalysis analysis;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "filtered-system.jinja", {}, &analysis,
+                                &diagnostic))
+      << diagnostic.message;
+  ASSERT_FALSE(analysis.alternatives.empty());
+  for (const auto &alternative : analysis.alternatives) {
+    EXPECT_EQ(alternative.assistant_header, "<assistant>");
+    EXPECT_EQ(alternative.frame_suffix, "</turn>");
+  }
+
+  auto uses_filtered_index = source;
+  uses_filtered_index.insert(source.find("{{ m.content }}"),
+                             "{{ loop.index }}");
+  EXPECT_FALSE(AnalyzeTextFormat(uses_filtered_index, "filtered-index.jinja",
+                                 {}, &analysis, &diagnostic));
+  EXPECT_NE(diagnostic.message.find("filtered message iteration"),
+            std::string::npos);
+
+  auto emits_when_empty = source;
+  emits_when_empty.insert(source.find("{% endfor %}"), "{% else %}EMPTY");
+  EXPECT_FALSE(AnalyzeTextFormat(emits_when_empty, "filtered-else.jinja", {},
+                                 &analysis, &diagnostic));
+  EXPECT_NE(diagnostic.message.find("filtered message iteration"),
+            std::string::npos);
 }
 
 TEST(TextFormatAnalysisTest, OmittedElseEmptyEmissionKeepsContent) {

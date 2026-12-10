@@ -221,14 +221,16 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
   const auto &e = *m.routed_experts;
   const auto E = m.embedding_width, F = e.feed_forward_width;
   const auto X = e.expert_count, T = e.experts_per_token;
+  const bool fixed_partial =
+      spec.rope_schedule.layers == model::LayerRope::kFixedPartial;
   const bool corrected =
       spec.routing.dispatch == model::RoutingDispatch::kCorrectedTop8;
   const bool corrected4 =
       spec.routing.dispatch == model::RoutingDispatch::kCorrectedTop4;
-  const bool selected_profile = E >= 2048 && E <= 3072 && E % 256 == 0 &&
-                                F >= 512 && F <= 1536 && F % 128 == 0 &&
-                                X >= 64 && X <= 256 && X % 64 == 0 && T >= 4 &&
-                                T <= 8 && T % 2 == 0;
+  const bool selected_profile =
+      E >= 2048 && E <= (fixed_partial ? 4096 : 3072) && E % 256 == 0 &&
+      F >= 512 && F <= 1536 && F % 128 == 0 && X >= 64 && X <= 256 &&
+      X % 64 == 0 && T >= 4 && T <= 8 && T % 2 == 0;
   const bool yarn = m.rope.scaling_kind == "yarn" && m.rope.original_context;
   bool supported = false;
   switch (spec.routing.dispatch) {
@@ -240,7 +242,8 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
     supported = selected_profile && yarn;
     break;
   case model::RoutingDispatch::kCorrectedTop8:
-    supported = selected_profile && m.rope.width == 64 && yarn;
+    supported = selected_profile && m.rope.width == 64 &&
+                (fixed_partial ? !yarn : yarn);
     break;
   case model::RoutingDispatch::kCorrectedTop4:
     // The shortconv3 provider retains a fixed hidden width.
@@ -253,18 +256,19 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
     break;
   }
   if (!supported || e.leading_dense_layers >= m.layers.size() ||
-      (spec.shared_experts ? ((!corrected && (!e.shared_expert_count ||
-                                              e.shared_feed_forward_width %
-                                                  e.shared_expert_count)) ||
-                              !e.shared_feed_forward_width ||
-                              e.shared_feed_forward_width > 32768 ||
-                              e.shared_feed_forward_width % 256 ||
-                              (!corrected && !e.leading_dense_layers))
-                           : ((!corrected4 && e.shared_expert_count) ||
-                              e.shared_feed_forward_width ||
-                              (spec.routing.dispatch !=
-                                   model::RoutingDispatch::kCorrectedTop4 &&
-                               e.leading_dense_layers))))
+      (spec.shared_experts
+           ? ((!corrected &&
+               (!e.shared_expert_count ||
+                e.shared_feed_forward_width % e.shared_expert_count)) ||
+              !e.shared_feed_forward_width ||
+              e.shared_feed_forward_width > 32768 ||
+              e.shared_feed_forward_width % (fixed_partial ? 128 : 256) ||
+              (!corrected && !e.leading_dense_layers))
+           : ((!corrected4 && e.shared_expert_count) ||
+              e.shared_feed_forward_width ||
+              (spec.routing.dispatch !=
+                   model::RoutingDispatch::kCorrectedTop4 &&
+               e.leading_dense_layers))))
     return Fail(error, "unsupported selected routing operation geometry");
   return true;
 }
@@ -302,8 +306,11 @@ bool BindDecoderExpertLayer(Producer &p, const model::LayerDescriptor &l,
       return true;
     }
     if (corrected) {
+      const auto alignment =
+          spec.rope_schedule.layers == model::LayerRope::kFixedPartial ? 32
+                                                                       : 256;
       if (l.feed_forward_width < 256 || l.feed_forward_width > 32768 ||
-          l.feed_forward_width % 256 ||
+          l.feed_forward_width % alignment ||
           !BindCanonicalFfnProjections(p, l, E, dense))
         return false;
       experts.push_back(std::vector<uint64_t>(6, 0));
@@ -562,10 +569,13 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
   const bool longrope = spec.rotary == model::DecoderRotary::kLongRope;
   const bool temperature = spec.rotary == model::DecoderRotary::kTemperature;
   const std::string_view backbone = spec.backbone;
+  const bool fixed_partial =
+      spec.rope_schedule.layers == model::LayerRope::kFixedPartial;
   if (backbone == "qwen2" || backbone == "qwen3" || backbone == "mistral3" ||
-      backbone == "smollm3" || backbone == "qwen3moe") {
+      fixed_partial || backbone == "smollm3" || backbone == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
-    const uint64_t mode = temperature                ? 3
+    const uint64_t mode = fixed_partial              ? 4
+                          : temperature              ? 3
                           : spec.attention.head_norm ? 2
                           : spec.attention.qkv_bias  ? 1
                                                      : 0;
@@ -592,8 +602,9 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
     if (!layers.experts.empty())
       p.Lookup("loomify.config.layer_experts", layers.experts);
     if (!layers.ffn.empty())
-      p.Lookup((partial || hybrid) ? "loomify.config.layer_ffn"
-                                   : "loomify.config.layer_dense_ffn",
+      p.Lookup((partial || fixed_partial || hybrid)
+                   ? "loomify.config.layer_ffn"
+                   : "loomify.config.layer_dense_ffn",
                layers.ffn);
     if (!layers.shared.empty())
       p.Lookup("loomify.config.layer_shared_ffn", layers.shared);
@@ -676,6 +687,8 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
   const bool variable_rope =
       spec.rope_schedule.layers == model::LayerRope::kLocalWidth;
   const bool partial = spec.rope_schedule.layers == model::LayerRope::kPartial;
+  const bool fixed_partial =
+      spec.rope_schedule.layers == model::LayerRope::kFixedPartial;
   const bool direct_softmax =
       spec.routing.dispatch == model::RoutingDispatch::kDirect;
   const bool yarn = m.rope.scaling_kind == "yarn";
@@ -698,9 +711,10 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
       (spec.untied_output_required && m.output_tied_to_embedding) ||
       (routed != bool(m.routed_experts)) ||
       (bool(m.low_rank_attention) != low_rank) ||
-      (!longrope &&
-       (!m.rope.width || m.rope.width > H || m.rope.width % 2 ||
-        (!variable_rope && !partial && !low_rank && m.rope.width != H))) ||
+      (!longrope && (!m.rope.width || m.rope.width > H || m.rope.width % 2 ||
+                     (!variable_rope && !partial && !fixed_partial &&
+                      !low_rank && m.rope.width != H))) ||
+      (fixed_partial && (H != 128 || m.rope.width != 64 || yarn)) ||
       (!yarn && !longrope && !periodic_rope && m.rope.scaling_factor != 1) ||
       (!longrope && m.rope.scaling_kind != "none" &&
        m.rope.scaling_kind != "linear" && !yarn) ||
@@ -846,8 +860,9 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   const auto local_window = m.layers.front().attention_window;
   const auto &l = m.layers[i];
   const auto F = l.feed_forward_width;
+  const auto alignment = layout.fused_ffn && layout.norm.sandwich ? 32 : 256;
   if (l.index != i || (!direct_softmax && l.recurrent_ordinal) ||
-      ((hybrid || !routed) && (!F || F > 32768 || F % 256)))
+      ((hybrid || !routed) && (!F || F > 32768 || F % alignment)))
     return Fail(error, "unsupported decoder layer identity or FFN geometry");
   for (const auto &binding : l.tensors)
     if (!roles.count(binding.role))
@@ -920,7 +935,7 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
         (l.attention_ordinal && *l.attention_ordinal != i))) ||
       (!direct_softmax && (l.recurrent_ordinal || l.convolution_ordinal)) ||
       (!partial && l.query_heads != QH) || l.kv_heads != KH ||
-      (!routed && (!F || F > 32768 || F % 256)) ||
+      (!routed && (!F || F > 32768 || F % alignment)) ||
       (!hybrid && !direct_softmax && !partial && l.rope_enabled != enabled) ||
       !PositiveF32(base) || base < 1 ||
       ((direct_softmax || partial) && base <= 1) ||

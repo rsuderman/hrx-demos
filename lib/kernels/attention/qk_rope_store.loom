@@ -29,19 +29,26 @@ template.decl @llm.decoder.prepare_qk_head_value(%raw: f32, %h: index, %lane: in
 template.decl @llm.decoder.prepare_qk_head(%rows: index, %heads: index, %h: index, %row: index, %head0: index, %lane: index, %valid: i1, %epsilon: f32, %sine: f32, %cosine: f32, %projection: buffer, %gamma: buffer, %output: buffer, %scratch: buffer)
 
 // The preparation mode selects 0 bias/NeoX, 1 RMS/NeoX, 2 RMS/YaRN,
-// 3 adjacent YaRN with query temperature, and 4 RMS/proportional.
+// 3 adjacent YaRN with query temperature, 4 RMS/proportional,
+// 5 bias/adjacent on the first half, and 6 bias/NeoX on the first half.
 func.def inline @llm_attention_qk_store_value(%mode: index, %h: index, %lane: index, %position: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %is_query: i1, %raw: f32, %element: index, %width: index, %parameter: buffer) -> (f32) {
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %two = index.constant 2 : index
   %three = index.constant 3 : index
   %four = index.constant 4 : index
+  %five = index.constant 5 : index
   %origin = index.constant 0 : offset
-  %biased = index.cmp eq, %mode, %zero : index
+  %partial = index.cmp uge, %mode, %five : index
+  %full_bias = index.cmp eq, %mode, %zero : index
+  %biased = scalar.ori %full_bias, %partial : i1
   %plain_rms = index.cmp eq, %mode, %one : index
   %adjacent = index.cmp eq, %mode, %three : index
   %proportional = index.cmp eq, %mode, %four : index
-  %half = index.div %h, %two : index
+  %partial_adjacent = index.cmp eq, %mode, %five : index
+  %rotary_size = index.div %h, %two : index
+  %rotary = scf.select %partial, %rotary_size, %h : index
+  %half = index.div %rotary, %two : index
   %value = scf.if %biased -> (f32) {
     %bias = buffer.view %parameter[%origin] : buffer -> view<[%width]xf32>
     %bias_value = view.load %bias[%element] : view<[%width]xf32> -> f32
@@ -58,7 +65,10 @@ func.def inline @llm_attention_qk_store_value(%mode: index, %h: index, %lane: in
     }
     scf.yield %v : f32
   }
-  %rope_lane0 = scf.if %adjacent -> (index) {
+  %in_rotary = index.cmp ult, %lane, %rotary : index
+  %adjacent_map = scalar.ori %adjacent, %partial_adjacent : i1
+  %needs_mapping = scalar.andi %adjacent_map, %in_rotary : i1
+  %rope_lane0 = scf.if %needs_mapping -> (index) {
     %pair = index.div %lane, %two : index
     %odd = index.rem %lane, %two : index
     %offset = index.mul %odd, %half : index
@@ -76,7 +86,7 @@ func.def inline @llm_attention_qk_store_value(%mode: index, %h: index, %lane: in
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %p32 = index.cast %position : index to i32
   %result = scf.if %biased -> (f32) {
-    %rotated = template.apply<@llm.attention.rope_neox_value>(%h, %half, %h, %step, %p32, %rope_lane, %scratch) : (index, index, index, f32, i32, index, buffer) -> (f32)
+    %rotated = template.apply<@llm.attention.rope_neox_value>(%h, %half, %rotary, %step, %p32, %rope_lane, %scratch) : (index, index, index, f32, i32, index, buffer) -> (f32)
     scf.yield %rotated : f32
   } else {
     %rotated = scf.if %plain_rms -> (f32) {
@@ -161,7 +171,10 @@ func.def inline @llm_attention_qk_rope_store(%h: index, %mode: index, %qh0: inde
       %raw = view.load %vin[%row, %head, %lane] : view<[%rows]x[%kh]x[%h]xf32> -> f32
       %zero = index.constant 0 : index
       %four = index.constant 4 : index
-      %biased = index.cmp eq, %mode, %zero : index
+      %five = index.constant 5 : index
+      %full_bias = index.cmp eq, %mode, %zero : index
+      %partial_bias = index.cmp uge, %mode, %five : index
+      %biased = scalar.ori %full_bias, %partial_bias : i1
       %normalized = index.cmp eq, %mode, %four : index
       %value = scf.if %biased -> (f32) {
         %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)

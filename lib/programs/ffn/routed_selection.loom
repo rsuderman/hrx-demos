@@ -22,12 +22,19 @@ template.def<@llm.routing.sigmoid_top6> @llm_routing_sigmoid_top6(%C: index, %D:
   template.return
 }
 
+template.decl @llm.routing.sigmoid_bias_top8_scaled(%C: index, %D: index, %X: index, %T: index, %scale: f32, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
+
+template.def<@llm.routing.sigmoid_bias_top8_scaled> @llm_routing_sigmoid_bias_top8_scaled(%C: index, %D: index, %X: index, %T: index, %scale: f32, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>) where [range(%C, 1, 512), range(%D, 512, 8192), multiple_of(%D, 32), range(%X, 32, 256), multiple_of(%X, 32), range(%T, 4, 8), multiple_of(%T, 2)] {
+  %biased = scalar.constant true : i1
+  kernel.launch @llm.routing.sigmoid_topk[%C, %X, %D, %T](%C, %X, %D, %T, %scale, %biased, %input, %router, %count, %bias, %ids, %weights) : [index, index, index, index](index, index, index, index, f32, i1, view<[%C]x[%D]xf32>, view<[%X]x[%D]xf32>, view<3xi32>, view<[%X]xf32>, view<[%C]x[%T]xi32>, view<[%C]x[%T]xf32>)
+  template.return
+}
+
 template.decl @llm.routing.sigmoid_bias_top8(%C: index, %D: index, %X: index, %T: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
 
 template.def<@llm.routing.sigmoid_bias_top8> @llm_routing_sigmoid_bias_top8(%C: index, %D: index, %X: index, %T: index, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>) where [range(%C, 1, 512), range(%D, 512, 8192), multiple_of(%D, 32), range(%X, 32, 256), multiple_of(%X, 32), range(%T, 4, 8), multiple_of(%T, 2)] {
   %scale = scalar.constant 2.5 : f32
-  %biased = scalar.constant true : i1
-  kernel.launch @llm.routing.sigmoid_topk[%C, %X, %D, %T](%C, %X, %D, %T, %scale, %biased, %input, %router, %count, %bias, %ids, %weights) : [index, index, index, index](index, index, index, index, f32, i1, view<[%C]x[%D]xf32>, view<[%X]x[%D]xf32>, view<3xi32>, view<[%X]xf32>, view<[%C]x[%T]xi32>, view<[%C]x[%T]xf32>)
+  template.apply<@llm.routing.sigmoid_bias_top8_scaled>(%C, %D, %X, %T, %scale, %count, %input, %router, %bias, %ids, %weights) : (index, index, index, index, f32, view<3xi32>, view<[%C]x[%D]xf32>, view<[%X]x[%D]xf32>, view<[%X]xf32>, view<[%C]x[%T]xi32>, view<[%C]x[%T]xf32>)
   template.return
 }
 

@@ -24,6 +24,7 @@ filegroup(
         "//lib/programs/ffn:direct_routed_sources",
         "//lib/programs/ffn:routed_selection_sources",
         "//lib/programs/ffn:matrix_products_sources",
+        "//lib/programs/ffn:corrected_shared.loom",
         "//lib/programs/ffn:gate_up_sources",
     ],
 )

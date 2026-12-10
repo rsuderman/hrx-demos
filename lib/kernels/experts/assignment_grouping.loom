@@ -382,10 +382,13 @@ template.decl @llm.experts.group64_scatter.body(%M_arg: index, %G_arg: index, %N
 template.def<@llm.experts.group64_scatter.body> device @llm_group64_scatter_body(%M_arg: index, %G_arg: index, %N_arg: index, %T_arg: index, %count: buffer, %forward: buffer, %grouped: buffer, %output: buffer) {
   %M = index.assume %M_arg [range(%M_arg, 1, 512)] : index
   %G = index.assume %G_arg [range(%G_arg, 64, 20224), multiple_of(%G_arg, 64)] : index
-  %N = index.assume %N_arg [range(%N_arg, 512, 3072), multiple_of(%N_arg, 64)] : index
+  %N = index.assume %N_arg [range(%N_arg, 512, 4096), multiple_of(%N_arg, 64)] : index
   %T = index.assume %T_arg [range(%T_arg, 4, 8), multiple_of(%T_arg, 2)] : index
   %threads = index.constant 256 : index
-  %group = kernel.workgroup.id<x> : index
+  %column = kernel.workgroup.id<x> : index
+  %plane = kernel.workgroup.id<y> : index
+  %columns = kernel.workgroup.count<x> : index
+  %group = index.madd %plane, %columns, %column : index
   %thread = kernel.workitem.id<x> : index
   %linear = index.madd %group, %threads, %thread : index
   %A = index.mul %M, %T : index
@@ -553,11 +556,20 @@ kernel.def @llm.experts.group64_scatter_large(%M: index, %G: index, %N: index, %
   %elements = index.mul %assignments, %N : index
   %rounded = index.add %elements, %rounding : index
   %groups = index.div %rounded, %threads : index
+  // The P512, T8, N4096 shape needs 65536 scatter workgroups.
+  // Split that grid across Y while retaining the smaller one-dimensional grids.
+  %limit = index.constant 65535 : index
+  %two = index.constant 2 : index
+  %split = index.cmp ugt, %groups, %limit : index
+  %planes = scf.select %split, %two, %one : index
+  %extra = index.sub %planes, %one : index
+  %full = index.add %groups, %extra : index
+  %columns = index.div %full, %planes : index
   %selection_large = scalar.constant true : i1
   %selection_active = view.load %selection_count[0] : view<3xi32> -> i32
-  %selected_x = func.call pure @llm.experts.selected_launch_count(%groups, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
+  %selected_x = func.call pure @llm.experts.selected_launch_count(%columns, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
   %bounded_x = index.assume %selected_x [range(%selected_x, 0, 65535)] : index
-  kernel.launch.config workgroups(%bounded_x, %one, %one) workgroup_size(%threads, %one, %one) : index
+  kernel.launch.config workgroups(%bounded_x, %planes, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%M_arg: index, %G_arg: index, %N_arg: index, %T_arg: index, %count: buffer, %forward: buffer, %grouped: buffer, %output: buffer) {
   template.apply<@llm.experts.group64_scatter.body>(%M_arg, %G_arg, %N_arg, %T_arg, %count, %forward, %grouped, %output) : (index, index, index, index, buffer, buffer, buffer, buffer)
   kernel.return

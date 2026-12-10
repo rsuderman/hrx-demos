@@ -144,15 +144,6 @@ func.def inline @llm.platform.projection.split_q8_scaled_dot(%w: vector<32xi8>, 
 
 template.decl @llm.experts.group_dot32(%tag: index, %weight: buffer, %row_origin: offset, %group32: index, %activation_codes: vector<32xi8>, %activation_scale: f32, %raw_activation_sum: f32) -> (f32)
 
-template.def<@llm.experts.group_dot32> device @llm_platform_projection_split_q8_q4_0(%tag: index, %weight: buffer, %row_origin: offset, %group32: index, %x: vector<32xi8>, %d: f32, %raw_sum: f32) -> (f32) where [eq(%tag, 2)] {
-  %bytes = index.constant 18 : offset
-  %offset = index.scale %group32, %bytes : index, offset -> offset
-  %origin = index.add %row_origin, %offset : offset
-  %w, %scale, %unused = func.call @llm.experts.block32_codes(%tag, %weight, %origin) : (index, buffer, offset) -> (vector<32xi8>, f32, f32)
-  %result = func.call @llm.platform.projection.split_q8_scaled_dot(%w, %x, %scale, %d) : (vector<32xi8>, vector<32xi8>, f32, f32) -> (f32)
-  template.return %result : f32
-}
-
 template.def<@llm.experts.group_dot32> device @llm_platform_projection_split_q8_iq4_nl(%tag: index, %weight: buffer, %row_origin: offset, %group32: index, %x: vector<32xi8>, %d: f32, %raw_sum: f32) -> (f32) where [eq(%tag, 20)] {
   %bytes = index.constant 18 : offset
   %offset = index.scale %group32, %bytes : index, offset -> offset

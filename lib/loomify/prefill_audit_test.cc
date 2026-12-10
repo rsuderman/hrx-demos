@@ -237,6 +237,16 @@ TEST_F(PrefillAuditTest,
               "%four, %four, %N, %rows, %K, %four, %four, %four, %control",
               "indexed_expert"},
           Case{
+              "llm.experts.indexed_swiglu_w4_small",
+              "%gt: index, %ut: index, %n: index, %t: index, %k: index, %e: index, %f: index, %minimum: index, %control: view<3xi32>",
+              "%four, %four, %N, %rows, %K, %four, %four, %four, %control",
+              "indexed_expert"},
+          Case{
+              "llm.experts.indexed_gate_w4_small",
+              "%tag: index, %n: index, %t: index, %k: index, %e: index, %f: index, %minimum: index, %control: view<3xi32>",
+              "%four, %N, %rows, %K, %four, %four, %four, %control",
+              "indexed_expert"},
+          Case{
               "llm.experts.indexed_down_w2_small",
               "%tag: index, %n: index, %t: index, %k: index, %e: index, %f: index, %minimum: index, %control: view<3xi32>",
               "%four, %N, %rows, %K, %four, %four, %four, %control",
