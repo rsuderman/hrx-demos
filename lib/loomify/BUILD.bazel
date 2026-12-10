@@ -412,12 +412,14 @@ iree_cc_library(
 iree_cc_library(
     name = "gguf_numerical_builder",
     srcs = [
+        "dflash_attachment.cc",
         "gguf_model_builder.cc",
         "gguf_sources.cc",
     ],
     hdrs = [
         "gguf_model_builder.h",
         "gguf_model_builder_internal.h",
+        "dflash_attachment.h",
     ],
     cxxopts = _CXXOPTS,
     visibility = ["//visibility:public"],

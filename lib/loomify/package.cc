@@ -139,7 +139,7 @@ bool Publish(const fs::path &gguf, const fs::path &tokenizer,
              const GgufBuildOptions &build, const GgufPackageOptions &package,
              const char *name, const CompanionSources &sources,
              const loomc_module_t *module, const std::string &source_identity,
-             std::string *error) {
+             uint64_t draft_depth, std::string *error) {
   const fs::path destination(package.output_directory);
   std::error_code ec;
   if (!fs::create_directory(destination, ec) || ec)
@@ -159,6 +159,14 @@ bool Publish(const fs::path &gguf, const fs::path &tokenizer,
       !Write(destination / "control.loom", sources.control, error) ||
       !Write(destination / "weights.loom", sources.weights, error))
     return cleanup();
+  if (draft_depth) {
+    for (const char *policy :
+         {"draft-weights.loom", "proposal-target-weights.loom",
+          "proposal-draft-weights.loom"}) {
+      if (!Write(destination / policy, sources.weights, error))
+        return cleanup();
+    }
+  }
   if ((!sources.tokenizer_json.empty() &&
        !Write(destination / "tokenizer.json", sources.tokenizer_json, error)) ||
       (!sources.token_conventions_json.empty() &&
@@ -189,6 +197,9 @@ bool Publish(const fs::path &gguf, const fs::path &tokenizer,
            << "    \"rows\": 1,\n    \"max_sessions\": 1,\n"
            << "    \"context_capacity\": " << build.context_capacity << ",\n"
            << "    \"prefill_capacity\": " << build.prefill_capacity << ",\n"
+           << (draft_depth ? "    \"draft_depth\": " +
+                                 std::to_string(draft_depth) + ",\n"
+                           : "")
            << "    \"max_tokens\": 16,\n    \"session_cache_capacity\": 0,\n"
            << "    \"prefix_cache_capacity\": 0\n  }\n}\n";
   if (!Write(destination / "model.json.tmp", document.str(), error))
@@ -336,7 +347,8 @@ bool GgufConfiguration::WritePackage(loomc_context_t *context,
   if (impl_->options.context_capacity % 64 != 0)
     return Fail(error,
                 "Serve package context_capacity must be a multiple of 64");
-  if (!ValidateGgufMembers(impl_->members, error))
+  if (!ValidateGgufMembers(impl_->members, error) ||
+      !ValidateGgufMembers(impl_->draft_members, error))
     return false;
   const auto &package = impl_->package->options;
   const auto &text = impl_->package->text;
@@ -354,9 +366,6 @@ bool GgufConfiguration::WritePackage(loomc_context_t *context,
   if (fs::exists(package.output_directory, ec) || ec)
     return Fail(error, "package output directory must not already exist");
 
-  std::unique_ptr<BuiltGgufModule> numerical;
-  if (!BuildModule(context, workspace, &numerical, error))
-    return false;
   const auto &files = *impl_->architecture;
   const fs::path library_root(impl_->options.library_root);
   // Weight preparation needs the bound terminal marker, but no input renderer.
@@ -401,6 +410,9 @@ bool GgufConfiguration::WritePackage(loomc_context_t *context,
       !SerializeText(control.get(), &companions.control, error) ||
       !ReadText(library_root / files.weights, &companions.weights, error))
     return false;
+  std::unique_ptr<BuiltGgufModule> numerical;
+  if (!BuildModule(context, workspace, &numerical, error))
+    return false;
   // The effective manifest rejects arbitrary metadata. Documentary identity is
   // kept in the existing text provider, without changing the runtime contract.
   const char *template_origin =
@@ -408,10 +420,11 @@ bool GgufConfiguration::WritePackage(loomc_context_t *context,
   companions.control = template_origin + Json(impl_->package->source_key) +
                        " bytes " + std::to_string(impl_->package->source_size) +
                        "\n" + companions.control;
-  if (!ValidateGgufMembers(impl_->members, error))
+  if (!ValidateGgufMembers(impl_->members, error) ||
+      !ValidateGgufMembers(impl_->draft_members, error))
     return false;
   return Publish(source_alias, tokenizer, impl_->options, package,
                  files.package_name, companions, numerical->module(),
-                 impl_->source_identity, error);
+                 impl_->source_identity, impl_->draft_depth, error);
 }
 } // namespace hrx::loomify_gguf

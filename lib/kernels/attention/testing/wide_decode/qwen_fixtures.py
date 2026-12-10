@@ -80,6 +80,7 @@ def generate(helper, destination, heads, mode, scope="component", kv_heads=2):
                 ("outside_base", 128, 0, 1, 7, 1, 1),
                 ("outside_resident", 64, 0, 1, 64, 1, 1),
                 ("outside_extent", 64, 0, 2, 7, 1, 1),
+                ("short_verify", 63, 1, 3, 3, 2, 1),
             ]
     if scope == "native":
         assert (QH, KH) == (24, 2) and mode == "paged"
@@ -110,8 +111,8 @@ config.def @loomify.model.query_size = {width} : index
 config.def @loomify.model.attention_scale = 0.0625 : f32
 config.def @loomify.attention.cache_capacity = {capacity} : index
 config.def @loomify.attention.pool_capacity = {pool} : index
-kernel.decl @llm.platform.attention.qwen_per_head_split(%slots:index) launch(%slots:index,%layer:offset,%epoch:buffer,%rows:buffer,%query:buffer,%cache:buffer,%state:buffer)
-kernel.decl @llm.platform.attention.qwen_per_head_combine(%slots:index) launch(%slots:index,%epoch:buffer,%state:buffer,%factor:buffer,%out:buffer)
+kernel.decl @llm.platform.attention.qwen_per_head_split(%slots:index,%tokens:index) launch(%slots:index,%tokens:index,%layer:offset,%epoch:buffer,%rows:buffer,%query:buffer,%cache:buffer,%state:buffer)
+kernel.decl @llm.platform.attention.qwen_per_head_combine(%slots:index,%tokens:index) launch(%slots:index,%tokens:index,%epoch:buffer,%state:buffer,%factor:buffer,%out:buffer)
 kernel.decl @qwen38_attention_clear_attended(%C:index) launch(%C:index,%output:buffer)
 """]
 
@@ -129,6 +130,8 @@ kernel.decl @qwen38_attention_spans_f16_wmma(%C:index,%spans:index) launch(%epoc
         return b"".join(struct.pack("<f", x) for x in values)
 
     for tag, base, begin, extent, resident, count, spans in cases:
+        short_verify = tag == "short_verify"
+        C = 4 if short_verify else 1
         name = f"qwen_{'evaluator' if complete else 'wide'}_q{QH}_{mode}_{tag}"
         if performance:
             name = f"qwen_prepared_q{QH}_{mode}_{scope}"
@@ -143,7 +146,8 @@ kernel.decl @qwen38_attention_spans_f16_wmma(%C:index,%spans:index) launch(%epoc
             "reverse_r3",
             "tail",
         )
-        length = base + 1 if valid else 0
+        valid |= short_verify
+        length = base + count if valid else 0
         qscale = ref.f32(3.1415927) if tag == "boundary_32" else 1.0
         if tag == "adversarial":
             qscale = 16384.0
@@ -177,7 +181,7 @@ kernel.decl @qwen38_attention_spans_f16_wmma(%C:index,%spans:index) launch(%epoc
         if valid:
             for h in range(QH):
                 for d in range(H):
-                    i, at = h * H + d, begin * width + h * H + d
+                    i = h * H + d
                     factor = (
                         0.0
                         if d % 17 == 0
@@ -187,9 +191,12 @@ kernel.decl @qwen38_attention_spans_f16_wmma(%C:index,%spans:index) launch(%epoc
                             else ref.f32((h % 7 + 1) / 8 + (d % 5) / 64)
                         )
                     )
-                    query[at] = ref.f32(ref.query(h, d) * qscale)
-                    factors[at] = factor
-                    output[at] = ref.f32(ideal[i] * factor)
+                    for row in range(begin, begin + count):
+                        at = row * width + i
+                        row_scale = 1.0 + (row - begin) / 16
+                        query[at] = ref.f32(ref.query(h, d) * qscale * row_scale)
+                        factors[at] = factor / row_scale
+                        output[at] = ref.f32(ideal[i] * factor)
         header_only = tag in ("empty", "empty_span", "outside_extent")
         words = (
             [extent, spans, 0]
@@ -198,6 +205,9 @@ kernel.decl @qwen38_attention_spans_f16_wmma(%C:index,%spans:index) launch(%epoc
         )
         if tag == "two_spans":
             words += [3, 0, 5, 7, -1]
+        if short_verify:
+            for relative in range(count):
+                words += [1, 1, 0, 1, base + relative, 0, resident, -1]
         packet = struct.pack("<" + "i" * len(words), *words)
         raw_bank(name + ".epoch", packet)
         raw_bank(name + ".query", floats(query))
@@ -253,7 +263,7 @@ kernel.decl @qwen38_attention_spans_f16_wmma(%C:index,%spans:index) launch(%epoc
         else:
             rows, cache_halves, ko, vo = bytearray(b"\xa5" * 8), 1, 0, 0
         raw_bank(name + ".rows", rows)
-        state_words = 1 if performance else QH * slots * (H + 2)
+        state_words = 1 if performance else C * QH * slots * (H + 2)
         lines.append(
             f"""func.def @{name}.init(%epoch:buffer,%rows:buffer,%query:buffer,%factor:buffer,%cache:buffer) {{
   %origin=index.constant 0:offset
@@ -308,6 +318,17 @@ command.def @{name}.actual() launch(%epoch:buffer,%rows:buffer,%query:buffer,%fa
   %slots=index.constant {slots}:index
   %layer=index.constant {layer}:offset
 """)
+        if short_verify:
+            lines.append(f"""  %state_count=index.constant {state_words}:index
+  %out_count=index.constant {len(output)}:index
+  %state_extent=index.constant {state_words * 4}:offset
+  %out_extent=index.constant {len(output) * 4}:offset
+  %expected_state=buffer.alloca<global> align(256) %state_extent:buffer
+  %expected_out=buffer.alloca<global> align(256) %out_extent:buffer
+  %copy=scalar.constant false:i1
+  %compare=scalar.constant true:i1
+  kernel.launch @{name}.bits[%state_count](%state_count,%copy,%state,%expected_state):[index](index,i1,buffer,buffer)
+""")
         if scope in ("baseline", "component"):
             lines.append(
                 """  kernel.launch @qwen38_attention_clear_attended[%C](%C,%out):[index](index,buffer)
@@ -323,26 +344,105 @@ command.def @{name}.actual() launch(%epoch:buffer,%rows:buffer,%query:buffer,%fa
 """)
         else:
             lines.append(
-                """  kernel.launch @llm.platform.attention.qwen_per_head_split[%slots](%slots,%layer,%epoch,%rows,%query,%cache,%state):[index](index,offset,buffer,buffer,buffer,buffer,buffer)
-  kernel.launch @llm.platform.attention.qwen_per_head_combine[%slots](%slots,%epoch,%state,%factor,%out):[index](index,buffer,buffer,buffer,buffer)
+                """  kernel.launch @llm.platform.attention.qwen_per_head_split[%slots,%C](%slots,%C,%layer,%epoch,%rows,%query,%cache,%state):[index,index](index,index,offset,buffer,buffer,buffer,buffer,buffer)
+  kernel.launch @llm.platform.attention.qwen_per_head_combine[%slots,%C](%slots,%C,%epoch,%state,%factor,%out):[index,index](index,index,buffer,buffer,buffer,buffer)
 """
             )
-        lines.append(f"""  command.return
+        if short_verify:
+            lines.append(
+                f"""  command.launch @{name}.reference(%epoch,%rows,%query,%factor,%cache,%expected_state,%expected_out):(buffer,buffer,buffer,buffer,buffer,buffer,buffer)
+  kernel.launch @{name}.bits[%state_count](%state_count,%compare,%expected_state,%state):[index](index,i1,buffer,buffer)
+  kernel.launch @{name}.bits[%out_count](%out_count,%compare,%expected_out,%out):[index](index,i1,buffer,buffer)
+"""
+            )
+        lines.append("  command.return\n}\n")
+        if short_verify:
+            # Run each active row independently with the trusted singleton
+            # command, preserving its causal position while rebasing its
+            # packed input and output row to zero.
+            state_row = state_words // C
+            lines.append(
+                f"""command.def @{name}.reference() launch(%epoch:buffer,%rows:buffer,%query:buffer,%factor:buffer,%cache:buffer,%state:buffer,%out:buffer) {{
+  %one=index.constant 1:index
+  %C=index.constant {C}:index
+  %slots=index.constant {slots}:index
+  %layer=index.constant {layer}:offset
+  kernel.launch @qwen38_attention_clear_attended[%C](%C,%out):[index](index,buffer)
+"""
+            )
+            for relative in range(count):
+                row = begin + relative
+                lines.append(
+                    f"""  %meta_at{row}=index.constant {(1 + relative) * 32}:offset
+  %row_at{row}=index.constant {row * width * 4}:offset
+  %state_at{row}=index.constant {row * state_row * 4}:offset
+  %meta{row}=buffer.view %epoch[%meta_at{row}]:buffer -> view<8xi32>
+  %q{row}=buffer.view %query[%row_at{row}]:buffer -> view<{width}xf32>
+  %factor{row}=buffer.view %factor[%row_at{row}]:buffer -> view<{width}xf32>
+  %out{row}=buffer.view %out[%row_at{row}]:buffer -> view<{width}xf32>
+  %state{row}=buffer.view %state[%state_at{row}]:buffer -> view<{state_row}xf32>
+  kernel.launch @llm.platform.attention.qwen_per_head_split[%slots,%one](%slots,%one,%layer,%meta{row},%rows,%q{row},%cache,%state{row}):[index,index](index,index,offset,view<8xi32>,buffer,view<{width}xf32>,buffer,view<{state_row}xf32>)
+  kernel.launch @llm.platform.attention.qwen_per_head_combine[%slots,%one](%slots,%one,%meta{row},%state{row},%factor{row},%out{row}):[index,index](index,index,view<8xi32>,view<{state_row}xf32>,view<{width}xf32>,view<{width}xf32>)
+"""
+                )
+            lines.append(f"""  command.return
+}}
+kernel.def @{name}.bits(%words:index) {{
+  %threads=index.constant 64:index
+  %padding=index.constant 63:index
+  %rounded=index.add %words,%padding:index
+  %groups=index.div %rounded,%threads:index
+  %one=index.constant 1:index
+  kernel.launch.config workgroups(%groups,%one,%one) workgroup_size(%threads,%one,%one):index
+}} launch(%words:index,%compare:i1,%source:buffer,%target:buffer) {{
+  %block=kernel.workgroup.id<x>:index
+  %thread=kernel.workitem.id<x>:index
+  %threads=index.constant 64:index
+  %index=index.madd %block,%threads,%thread:index
+  %live=index.cmp ult,%index,%words:index
+  scf.if %live {{
+    %i=index.assume %index [ge(%index,0),lt(%index,%words)]:index
+    %origin=index.constant 0:offset
+    %expected=buffer.view %source[%origin]:buffer -> view<[%words]xi32>
+    %actual=buffer.view %target[%origin]:buffer -> view<[%words]xi32>
+    %bits=view.load %expected[%i]:view<[%words]xi32> -> i32
+    %result=scf.if %compare -> (i32) {{
+      %observed=view.load %actual[%i]:view<[%words]xi32> -> i32
+      %difference=scalar.xori %observed,%bits:i32
+      scf.yield %difference:i32
+    }} else {{
+      scf.yield %bits:i32
+    }}
+    view.store %result,%actual[%i]:i32,view<[%words]xi32>
+  }}
+  kernel.return
 }}
 func.def @{name}.expected(%epoch:buffer,%rows:buffer,%query:buffer,%factor:buffer,%cache:buffer,%state:buffer,%out:buffer) {{
+  %origin=index.constant 0:offset
+  %zero=scalar.constant 0:i32
+  %state_extent=index.constant {state_words * 4}:offset
+  %out_extent=index.constant {len(output) * 4}:offset
+  buffer.fill %zero,%state[%origin],%state_extent:i32
+  buffer.fill %zero,%out[%origin],%out_extent:i32
+  func.return
+}}
+""")
+        else:
+            lines.append(
+                f"""func.def @{name}.expected(%epoch:buffer,%rows:buffer,%query:buffer,%factor:buffer,%cache:buffer,%state:buffer,%out:buffer) {{
   %origin=index.constant 0:offset
   %out_source=global.load @{name}.output:buffer
   %out_bytes=index.constant {len(output)*4}:offset
   buffer.copy %out_source[%origin],%out[%origin],%out_bytes
-""")
-        if valid and not complete:
-            lines.append(f"""  %state_source=global.load @{name}.parts:buffer
+"""
+            )
+            if valid and not complete:
+                lines.append(f"""  %state_source=global.load @{name}.parts:buffer
   %state_bytes=index.constant {len(parts)*4}:offset
   buffer.copy %state_source[%origin],%state[%origin],%state_bytes
 """)
-        lines.append(f"""  func.return
-}}
-check.scenario @{name} {{
+            lines.append("  func.return\n}\n")
+        lines.append(f"""check.scenario @{name} {{
   check.trial[1](%trial:index,%entropy:check.entropy) {{
     %epoch=check.generate.fill value(-77):tensor<{len(packet)//4}xi32>
     %rows=check.generate.fill value(-77):tensor<{len(rows)//8}xi64>
@@ -360,7 +460,7 @@ check.scenario @{name} {{
     check.generate<@{name}.init>(%epoch,%rows,%query,%factor,%cache):(tensor<{len(packet)//4}xi32>,tensor<{len(rows)//8}xi64>,tensor<{len(query)}xf32>,tensor<{len(factors)}xf32>,tensor<{cache_halves}xf16>)->()
 """)
         exact = []
-        if valid and not complete:
+        if valid and not complete and not short_verify:
             used = min((length + 31) // 32, slots)
             for h in range(QH):
                 if used < slots:
@@ -409,7 +509,7 @@ check.scenario @{name} {{
             lines.append(
                 f"      check.expect.bitwise actual(%{var}) expected(%{var}):tensor<{size}xf32>\n"
             )
-        if not valid and not complete:
+        if short_verify or (not valid and not complete):
             lines.append(
                 f"      check.expect.bitwise actual(%out) expected(%out):tensor<{len(output)}xf32>\n      check.expect.bitwise actual(%state) expected(%state):tensor<{state_words}xf32>\n"
             )

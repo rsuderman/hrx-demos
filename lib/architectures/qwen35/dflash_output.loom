@@ -1,0 +1,126 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// Pack each selected verifier row with the same fused normalization and
+// local Q8 activation reduction used for ordinary singleton selection.
+
+config.decl @loomify.model.hidden_size : index
+
+config.decl @loomify.model.vocabulary_size : index
+
+config.decl @loomify.model.rms_epsilon : f32
+
+config.decl @loomify.model.output_tag : index
+
+config.decl @loomify.model.output_weight_bytes : index
+
+config.decl @loomify.model.tie_word_embeddings : index
+
+config.decl @qwen.model.hidden_q8_row_bytes : index
+
+config.decl @qwen.model.logits_row_bytes : index
+
+config.decl @qwen.model.argmax_partial_row_bytes : index
+
+target.decl @llm.platform.target.wave32
+
+template.decl @ggml.quantize_q8_1_x4.local_row(%width: index, %input: buffer, %output: buffer)
+
+template.decl @llm.projection.project_packed(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+kernel.decl @qwen38_greedy_argmax_partial_rows_f32(%rows: index, %vocab: index) launch(%rows_value: index, %vocab_value: index, %logits: buffer, %scores: buffer, %ids: buffer)
+
+kernel.decl @qwen38_greedy_argmax_reduce_rows_f32(%rows: index, %vocab: index) launch(%rows_value: index, %vocab_value: index, %scores: buffer, %ids: buffer, %predictions: buffer)
+
+kernel.def target(@llm.platform.target.wave32) @loomify.qwen.verify_pack(%rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch: buffer, %input: buffer, %gamma: buffer, %packed: buffer) {
+  %width_config = config.get @loomify.model.hidden_size : index
+  %width = index.assume %width_config [range(%width_config, 128, 8192), multiple_of(%width_config, 128)] : index
+  %row_bytes = config.get @qwen.model.hidden_q8_row_bytes : index
+  %word = index.constant 4 : offset
+  %width_bytes = index.scale %width, %word : index, offset -> offset
+  %packed_bytes = index.cast %row_bytes : index to offset
+  %normalized = buffer.alloca<workgroup> align(16) %width_bytes : buffer
+  %local = buffer.alloca<workgroup> align(16) %packed_bytes : buffer
+  %row = kernel.workgroup.id<x> : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  // The ordinary normalizer indexes its output by selected ordinal. Supply a
+  // local output row after resolving the same packed input index.
+  %origin = index.constant 0 : offset
+  %selection_origin = index.constant 1292 : offset
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %selected_count_word = view.load %header[2] : view<3xi32> -> i32
+  %selected_count = index.cast %selected_count_word : i32 to index
+  %active = index.cmp ult, %row, %selected_count : index
+  %thread = kernel.workitem.id<x> : index
+  %threads = index.constant 256 : index
+  %row_floats = buffer.view %normalized[%origin] : buffer -> view<[%width]xf32>
+  scf.if %active {
+    %selection = buffer.view %epoch[%selection_origin] : buffer -> view<64xi32>
+    %ordinal = index.assume %row [range(%row, 0, 63)] : index
+    %input_word = view.load %selection[%ordinal] : view<64xi32> -> i32
+    %input_value = index.cast %input_word : i32 to index
+    %input_row = index.assume %input_value [range(%input_value, 0, 511)] : index
+    %capacity = index.constant 512 : index
+    template.apply<@qwen38.rmsnorm_f32.row>(%capacity, %input_row, %origin, %epsilon, %input, %gamma, %normalized) : (index, index, offset, f32, buffer, buffer, buffer)
+  } else {
+    %zero = scalar.constant 0.0 : f32
+    scf.for %channel = [%thread to %width step %threads] {
+      view.store %zero, %row_floats[%channel] : f32, view<[%width]xf32>
+    }
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  template.apply<@ggml.quantize_q8_1_x4.local_row>(%width, %normalized, %local) : (index, buffer, buffer)
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %row_origin = index.scale %row, %packed_bytes : index, offset -> offset
+  %source = buffer.view %local[%origin] : buffer -> view<[%row_bytes]xi8>
+  %destination = buffer.view %packed[%row_origin] : buffer -> view<[%row_bytes]xi8>
+  scf.for %byte = [%thread to %row_bytes step %threads] {
+    %value = view.load %source[%byte] : view<[%row_bytes]xi8> -> i8
+    view.store %value, %destination[%byte] : i8, view<[%row_bytes]xi8>
+  }
+  kernel.return
+}
+
+template.decl @qwen38.rmsnorm_f32.row(%input_row_count: index, %input_row: index, %output_origin: offset, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
+
+command.def @loomify.qwen.verify_head(%rows: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %selected_ids: buffer) {
+  %hidden = config.get @loomify.model.hidden_size : index
+  %vocab = config.get @loomify.model.vocabulary_size : index
+  %q8_row = config.get @qwen.model.hidden_q8_row_bytes : index
+  %logits_row = config.get @qwen.model.logits_row_bytes : index
+  %partial_row = config.get @qwen.model.argmax_partial_row_bytes : index
+  %q8_stride = index.cast %q8_row : index to offset
+  %logit_stride = index.cast %logits_row : index to offset
+  %partial_stride = index.cast %partial_row : index to offset
+  %q8_bytes = index.scale %rows, %q8_stride : index, offset -> offset
+  %logit_bytes = index.scale %rows, %logit_stride : index, offset -> offset
+  %partial_bytes = index.scale %rows, %partial_stride : index, offset -> offset
+  %q8 = buffer.alloca<global> align(256) %q8_bytes : buffer
+  %logits = buffer.alloca<global> align(256) %logit_bytes : buffer
+  %scores = buffer.alloca<global> align(256) %partial_bytes : buffer
+  %ids = buffer.alloca<global> align(256) %partial_bytes : buffer
+  %gamma = command.parameter %parameters, "output_norm.weight" : view<[%hidden]xf32>
+  %bytes = config.get @loomify.model.output_weight_bytes : index
+  %flag = config.get @loomify.model.tie_word_embeddings : index
+  %zero = index.constant 0 : index
+  %tied = index.cmp ne, %flag, %zero : index
+  %weight = scf.if %tied -> (view<[%bytes]xi8>) {
+    %shared = command.parameter %parameters, "token_embd.weight" : view<[%bytes]xi8>
+    scf.yield %shared : view<[%bytes]xi8>
+  } else {
+    %separate = command.parameter %parameters, "output.weight" : view<[%bytes]xi8>
+    scf.yield %separate : view<[%bytes]xi8>
+  }
+  %canonical = index.constant 1 : index
+  %output_count_origin = index.constant 8 : offset
+  %live = scalar.constant -1 : i32
+  %tag = config.get @loomify.model.output_tag : index
+  kernel.launch @loomify.qwen.verify_pack[%rows](%epoch, %residual, %gamma, %q8) : [index](buffer, buffer, view<[%hidden]xf32>, buffer)
+  template.apply<@llm.projection.project_packed>(%canonical, %tag, %rows, %rows, %hidden, %vocab, %bytes, %zero, %live, %output_count_origin, %epoch, %q8, %weight, %logits) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%bytes]xi8>, buffer)
+  kernel.launch @qwen38_greedy_argmax_partial_rows_f32[%rows, %vocab](%rows, %vocab, %logits, %scores, %ids) : [index, index](index, index, buffer, buffer, buffer)
+  kernel.launch @qwen38_greedy_argmax_reduce_rows_f32[%rows, %vocab](%rows, %vocab, %scores, %ids, %selected_ids) : [index, index](index, index, buffer, buffer, buffer)
+  command.return
+}

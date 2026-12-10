@@ -13,9 +13,9 @@ config.decl @qwen.model.kv_plane_token_bytes : index
 
 config.decl @loomify.attention.cache_capacity : index
 
-kernel.decl @llm.platform.attention.qwen_per_head_split(%slots$5: index) launch(%slots$6: index, %layer_origin: offset, %epoch: buffer, %rows: buffer, %query: buffer, %cache: buffer, %state: buffer)
+kernel.decl @llm.platform.attention.qwen_per_head_split(%slots$5: index, %tokens: index) launch(%slots$6: index, %tokens0: index, %layer_origin: offset, %epoch: buffer, %rows: buffer, %query: buffer, %cache: buffer, %state: buffer)
 
-kernel.decl @llm.platform.attention.qwen_per_head_combine(%slots$13: index) launch(%slots$14: index, %epoch: buffer, %state: buffer, %gate: buffer, %output: buffer)
+kernel.decl @llm.platform.attention.qwen_per_head_combine(%slots$13: index, %tokens: index) launch(%slots$14: index, %tokens0: index, %epoch: buffer, %state: buffer, %gate: buffer, %output: buffer)
 
 kernel.decl @qwen38_attention_clear_attended(%C$20: index) launch(%C$21: index, %out: buffer)
 
@@ -24,6 +24,14 @@ kernel.decl @qwen38_attention_spans_f16_wmma(%C: index, %spans: index) launch(%e
 template.decl @llm.attention.decode_qwen(%C: index, %spans: index, %layer_origin: offset, %epoch: buffer, %rows: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer)
 
 template.def<@llm.attention.decode_qwen> @llm_attention_decode_qwen(%C: index, %spans: index, %layer_origin: offset, %epoch: buffer, %rows: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer) where [range(%C, 1, 512), range(%spans, 1, 64)] {
+  %ordinary = scalar.constant false : i1
+  template.apply<@llm.attention.qwen_evaluate>(%ordinary, %C, %spans, %layer_origin, %epoch, %rows, %query, %gate, %cache, %output) : (i1, index, index, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+template.decl @llm.attention.qwen_evaluate(%verify: i1, %C: index, %spans: index, %layer_origin: offset, %epoch: buffer, %rows: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer)
+
+template.def<@llm.attention.qwen_evaluate> @llm_attention_qwen_evaluate(%verify: i1, %C: index, %spans: index, %layer_origin: offset, %epoch: buffer, %rows: buffer, %query: buffer, %gate: buffer, %cache: buffer, %output: buffer) where [range(%C, 1, 512), range(%spans, 1, 64)] {
   %one = index.constant 1 : index
   %two = index.constant 2 : index
   %eight = index.constant 8 : index
@@ -43,7 +51,12 @@ template.def<@llm.attention.decode_qwen> @llm_attention_decode_qwen(%C: index, %
   %query_size = config.get @loomify.model.query_size : index
   %width = index.mul %QH, %H : index
   %coherent = index.cmp eq, %query_size, %width : index
-  %a = scalar.andi %singleton, %wide : i1
+  %short = index.cmp ule, %C, %eight : index
+  %single_span = index.cmp eq, %spans, %one : index
+  %short_verify = scalar.andi %verify, %short : i1
+  %single_verify = scalar.andi %short_verify, %single_span : i1
+  %short_rows = scalar.ori %singleton, %single_verify : i1
+  %a = scalar.andi %short_rows, %wide : i1
   %b = scalar.andi %a, %packed : i1
   %c = scalar.andi %b, %coherent : i1
   // Bound the existing per-head mapping and its already qualified256-thread
@@ -79,12 +92,13 @@ template.def<@llm.attention.decode_qwen> @llm_attention_decode_qwen(%C: index, %
     %slots = index.min %possible, %sixtyfour : index
     %record = index.add %H, %two : index
     %records = index.mul %QH, %slots : index
-    %elements = index.mul %records, %record : index
+    %records_all = index.mul %records, %C : index
+    %elements = index.mul %records_all, %record : index
     %word = index.constant 4 : offset
     %bytes = index.scale %elements, %word : index, offset -> offset
     %state = buffer.alloca<global> align(256) %bytes : buffer
-    kernel.launch @llm.platform.attention.qwen_per_head_split[%slots](%slots, %layer_origin, %epoch, %rows, %query, %cache, %state) : [index](index, offset, buffer, buffer, buffer, buffer, buffer)
-    kernel.launch @llm.platform.attention.qwen_per_head_combine[%slots](%slots, %epoch, %state, %gate, %output) : [index](index, buffer, buffer, buffer, buffer)
+    kernel.launch @llm.platform.attention.qwen_per_head_split[%slots, %C](%slots, %C, %layer_origin, %epoch, %rows, %query, %cache, %state) : [index, index](index, index, offset, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @llm.platform.attention.qwen_per_head_combine[%slots, %C](%slots, %C, %epoch, %state, %gate, %output) : [index, index](index, index, buffer, buffer, buffer, buffer)
   } else {
     kernel.launch @qwen38_attention_clear_attended[%C](%C, %output) : [index](index, buffer)
     kernel.launch @qwen38_attention_spans_f16_wmma[%C, %spans](%epoch, %rows, %layer_origin, %query, %gate, %cache, %output) : [index, index](buffer, buffer, offset, buffer, buffer, buffer, buffer)

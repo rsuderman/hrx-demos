@@ -109,6 +109,8 @@ cc_test(
     srcs = ["//lib/architectures/qwen35/testing:prepare_test.cc"],
     copts = ["-std=c++17"],
     data = [
+        ":dflash_preparation",
+        ":dflash_preparation_text",
         ":prepare_library",
         ":prepare_library_text",
     ],
@@ -174,4 +176,43 @@ loom_merge(
 filegroup(
     name = "backbone_sources",
     srcs = _NUMERICAL_SOURCES,
+)
+
+loom_merge(
+    name = "dflash_implementation",
+    srcs = [
+        ":implementation_sources",
+        "dflash_epoch.loom",
+        "dflash_output.loom",
+        "//lib/kernels/qwen/gdn:speculation.loom",
+        "//lib/kernels/qwen/speculation:core_sources",
+        "//lib/programs/dflash:sources",
+        "//lib/programs/qwen35:gdn_commit.loom",
+    ],
+)
+
+loom_merge(
+    name = "dflash_preparation",
+    srcs = [
+        "dflash_prepare.loom",
+        "//lib/serving:qwen_speculation_core",
+    ],
+)
+
+loom_merge(
+    name = "dflash_execution",
+    srcs = [
+        "//lib/serving:fixed_epoch_abi.loom",
+        "//lib/serving:qwen_speculation",
+    ],
+)
+
+loom_merge(
+    name = "dflash_preparation_text",
+    testonly = True,
+    srcs = [
+        "dflash_prepare.loom",
+        "//lib/serving:qwen_speculation_core",
+    ],
+    output_format = "text",
 )

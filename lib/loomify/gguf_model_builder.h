@@ -19,6 +19,8 @@ struct GgufBuildOptions {
   std::string platform = "amdgpu:gfx11-generic";
   // Disable for custom provider fixtures that need the full platform list.
   bool selective_platform_products = true;
+  // Optional immutable GGUF draft for the speculative serving profile.
+  std::string dflash_sidecar;
 };
 struct GgufPackageOptions {
   std::string output_directory;

@@ -1,0 +1,33 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+
+config.decl @loomify.dflash.hidden : index
+
+config.decl @loomify.dflash.epsilon : f32
+
+func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+template.decl @llm.rmsnorm.row(%width: index, %divisor: f32, %rows: index, %row: index, %output_origin: offset, %output_is_f16: i1, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
+
+kernel.def @qwen38_dflash_norm(%rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows_value: index, %count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.assume %rows_value [range(%rows_value, 1, 512)] : index
+  %candidate = kernel.workgroup.id<x> : index
+  %row = index.assume %candidate [ge(%candidate, 0), lt(%candidate, %rows)] : index
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  scf.if %active {
+    %width = config.get @loomify.dflash.hidden : index
+    %epsilon = config.get @loomify.dflash.epsilon : f32
+    %word = index.constant 4 : offset
+    %stride = index.scale %width, %word : index, offset -> offset
+    %offset = index.scale %row, %stride : index, offset -> offset
+    %channels = index.cast %width : index to i32
+    %divisor = scalar.uitofp %channels : i32 to f32
+    %f16 = scalar.constant false : i1
+    template.apply<@llm.rmsnorm.row>(%width, %divisor, %rows, %row, %offset, %f16, %epsilon, %input, %weight, %output) : (index, f32, index, index, offset, i1, f32, buffer, buffer, buffer)
+  }
+  kernel.return
+}

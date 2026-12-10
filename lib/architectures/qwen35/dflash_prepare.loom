@@ -1,0 +1,315 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// The sidecar package uses a separate preparation product. The ordinary
+// Qwen35 package keeps its original stage catalog and storage layout.
+
+config.decl @loomify.serving.token_capacity : index
+
+config.decl @loomify.serving.recurrent_origin : offset
+
+config.decl @loomify.serving.recurrent_bytes : index
+
+config.decl @loomify.attention.cache_capacity : index
+
+config.decl @loomify.attention.map_origin : offset
+
+config.decl @loomify.attention.cache_base : offset
+
+config.decl @qwen.model.hidden_capacity_bytes : index
+
+config.decl @qwen.model.target_kv_planes : index
+
+config.decl @qwen.model.kv_plane_token_bytes : index
+
+config.decl @loomify.dflash.packet_capacity : index
+
+config.decl @loomify.dflash.verification_rows : index
+
+config.decl @loomify.dflash.layer_count : index
+
+config.decl @loomify.dflash.hidden : index
+
+config.decl @loomify.dflash.feature_count : index
+
+config.decl @loomify.dflash.kv_heads : index
+
+config.decl @loomify.dflash.head_width : index
+
+func.decl @loomify.tokens.terminal_marker() -> (buffer)
+
+func.decl @loomify.config.weight_source(%primary: buffer) -> (i32)
+
+func.decl @loomify.dflash.weight_source() -> (i32)
+
+func.decl @qwen38_packet_bytes(%capacity: index) -> (offset)
+
+func.decl @qwen38.control_create(%packet: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %packed: i1, %enabled: i1, %dflash: i1) -> (buffer)
+
+func.decl @qwen38.allocation(%records: buffer, %slot: index, %bytes: i64, %clear: i64)
+
+func.decl @qwen38.row_view(%records: buffer, %row_count: index, %row: index, %slot: index, %offset: i64, %length: i64)
+
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+
+func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
+
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
+
+func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
+
+func.def @loomify.dflash.stage(%root: buffer, %shape: i64, %pool: i64) -> (i32) {
+  %entry = func.call @stage(%root, %shape) : (buffer, i64) -> (i32)
+  %key = buffer.constant utf8("loomify.attention.pool_capacity") : buffer
+  func.call @config_i64(%entry, %key, %pool) : (i32, buffer, i64)
+  func.return %entry : i32
+}
+
+func.def @loomify.dflash.bind(%entry: i32, %binding: i32, %source: i32, %policy: buffer) {
+  %input = scalar.constant 0 : i32
+  func.call @parameter(%entry, %binding, %input, %source, %policy) : (i32, i32, i32, i32, buffer)
+  func.return
+}
+
+func.def @loomify.dflash.storage(%pool: i64, %prefill: i64, %packet: i64) -> (buffer, buffer, buffer, buffer, buffer) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %five = index.constant 5 : index
+  %six = index.constant 6 : index
+  %seven = index.constant 7 : index
+  %eight = index.constant 8 : index
+  %nine = index.constant 9 : index
+  %ten = index.constant 10 : index
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %two64 = scalar.constant 2 : i64
+  %four64 = scalar.constant 4 : i64
+  %row_stride_config = config.get @loomify.attention.cache_base : offset
+  %row_stride = index.cast %row_stride_config : offset to i64
+  %recurrent_origin_config = config.get @loomify.serving.recurrent_origin : offset
+  %recurrent_origin = index.cast %recurrent_origin_config : offset to i64
+  %recurrent_bytes_config = config.get @loomify.serving.recurrent_bytes : index
+  %recurrent_bytes = index.cast %recurrent_bytes_config : index to i64
+  %target_planes_config = config.get @qwen.model.target_kv_planes : index
+  %target_planes = index.cast %target_planes_config : index to i64
+  %target_token_bytes_config = config.get @qwen.model.kv_plane_token_bytes : index
+  %target_token_bytes = index.cast %target_token_bytes_config : index to i64
+  %target_plane = scalar.muli %pool, %target_token_bytes : i64
+  %target_cache = scalar.muli %target_planes, %target_plane : i64
+  %arena = scalar.addi %row_stride, %target_cache : i64
+  %draft_layers = config.get @loomify.dflash.layer_count : index
+  %draft_heads = config.get @loomify.dflash.kv_heads : index
+  %head_width = config.get @loomify.dflash.head_width : index
+  %draft_plane_elements = index.mul %draft_heads, %head_width : index
+  %draft_plane_elements64 = index.cast %draft_plane_elements : index to i64
+  %draft_token_bytes = scalar.muli %draft_plane_elements64, %two64 : i64
+  %draft_plane = scalar.muli %pool, %draft_token_bytes : i64
+  %draft_layer_count = index.cast %draft_layers : index to i64
+  %draft_planes = scalar.muli %draft_layer_count, %two64 : i64
+  %draft_cache = scalar.muli %draft_planes, %draft_plane : i64
+  %hidden_bytes_config = config.get @qwen.model.hidden_capacity_bytes : index
+  %hidden_bytes = index.cast %hidden_bytes_config : index to i64
+  %hidden = config.get @loomify.dflash.hidden : index
+  %feature_count = config.get @loomify.dflash.feature_count : index
+  %feature_width_i = index.mul %hidden, %feature_count : index
+  %feature_width = index.cast %feature_width_i : index to i64
+  %feature_row_bytes = scalar.muli %feature_width, %four64 : i64
+  %feature_bytes = scalar.muli %prefill, %feature_row_bytes : i64
+  %residual_bytes = scalar.addi %hidden_bytes, %feature_bytes : i64
+  %capacity = index.cast %packet : i64 to index
+  %extent = func.call @qwen38_packet_bytes(%capacity) : (index) -> (offset)
+  %metadata_bytes = index.cast %extent : offset to i64
+  %map_origin_config = config.get @loomify.attention.map_origin : offset
+  %map_origin = index.cast %map_origin_config : offset to i64
+  %page_tokens = scalar.constant 64 : i64
+  %page_bias = scalar.constant 63 : i64
+  %context_config = config.get @loomify.attention.cache_capacity : index
+  %context = index.cast %context_config : index to i64
+  %rounded = scalar.addi %context, %page_bias : i64
+  %pages = scalar.divui %rounded, %page_tokens : i64
+  %map_bytes = scalar.muli %pages, %four64 : i64
+  %table_bytes = scalar.addi %map_origin, %map_bytes : i64
+  %token_plane = scalar.muli %packet, %four64 : i64
+  %token_bytes = scalar.muli %token_plane, %two64 : i64
+  %word_stride = scalar.constant 24 : i64
+  %descriptors = scalar.muli %packet, %word_stride : i64
+  %header_bytes = scalar.constant 12 : i64
+  %accepted_bytes = scalar.addi %header_bytes, %descriptors : i64
+  %result_stride = scalar.constant 84 : i64
+  %result_bytes = scalar.muli %packet, %result_stride : i64
+  %allocation_extent = index.constant 264 : offset
+  %allocations = buffer.alloca<private> align(8) %allocation_extent : buffer
+  func.call @qwen38.allocation(%allocations, %zero, %residual_bytes, %residual_bytes) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %one, %arena, %row_stride) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %two, %metadata_bytes, %zero64) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %three, %table_bytes, %zero64) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %four, %token_bytes, %zero64) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %five, %token_plane, %zero64) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %six, %zero64, %zero64) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %seven, %accepted_bytes, %zero64) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %eight, %result_bytes, %zero64) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %nine, %draft_cache, %zero64) : (buffer, index, i64, i64)
+  func.call @qwen38.allocation(%allocations, %ten, %table_bytes, %zero64) : (buffer, index, i64, i64)
+  %view_extent = index.constant 64 : offset
+  %views = buffer.alloca<private> align(8) %view_extent : buffer
+  %tokens_origin = scalar.addi %recurrent_origin, %recurrent_bytes : i64
+  %history_bytes = scalar.constant 2048 : i64
+  %progress_origin = scalar.addi %tokens_origin, %history_bytes : i64
+  %progress_bytes = scalar.constant 32 : i64
+  func.call @qwen38.row_view(%views, %one, %zero, %zero, %zero64, %header_bytes) : (buffer, index, index, index, i64, i64)
+  func.call @qwen38.row_view(%views, %one, %zero, %one, %tokens_origin, %zero64) : (buffer, index, index, index, i64, i64)
+  func.call @qwen38.row_view(%views, %one, %zero, %two, %tokens_origin, %history_bytes) : (buffer, index, index, index, i64, i64)
+  func.call @qwen38.row_view(%views, %one, %zero, %three, %progress_origin, %progress_bytes) : (buffer, index, index, index, i64, i64)
+  %origin_extent = index.constant 40 : offset
+  %target = buffer.alloca<private> align(8) %origin_extent : buffer
+  %draft = buffer.alloca<private> align(8) %origin_extent : buffer
+  %target_view = buffer.view %target[%origin] : buffer -> view<5xi64>
+  %draft_view = buffer.view %draft[%origin] : buffer -> view<5xi64>
+  view.store %recurrent_origin, %target_view[0] : i64, view<5xi64>
+  view.store %recurrent_origin, %target_view[1] : i64, view<5xi64>
+  view.store %row_stride, %target_view[2] : i64, view<5xi64>
+  view.store %zero64, %target_view[3] : i64, view<5xi64>
+  view.store %map_origin, %target_view[4] : i64, view<5xi64>
+  view.store %zero64, %draft_view[0] : i64, view<5xi64>
+  view.store %zero64, %draft_view[1] : i64, view<5xi64>
+  view.store %zero64, %draft_view[2] : i64, view<5xi64>
+  view.store %zero64, %draft_view[3] : i64, view<5xi64>
+  view.store %map_origin, %draft_view[4] : i64, view<5xi64>
+  %geometry_size = index.constant 144 : offset
+  %geometry = buffer.alloca<private> align(8) %geometry_size : buffer
+  %layout = buffer.view %geometry[%origin] : buffer -> view<18xi64>
+  view.store %page_tokens, %layout[0] : i64, view<18xi64>
+  view.store %map_origin, %layout[1] : i64, view<18xi64>
+  view.store %zero64, %layout[2] : i64, view<18xi64>
+  %split = scalar.constant 384 : i64
+  view.store %split, %layout[3] : i64, view<18xi64>
+  view.store %recurrent_origin, %layout[4] : i64, view<18xi64>
+  view.store %row_stride, %layout[5] : i64, view<18xi64>
+  view.store %recurrent_bytes, %layout[6] : i64, view<18xi64>
+  view.store %one64, %layout[7] : i64, view<18xi64>
+  %target_block = scalar.muli %page_tokens, %target_token_bytes : i64
+  view.store %one64, %layout[8] : i64, view<18xi64>
+  view.store %row_stride, %layout[9] : i64, view<18xi64>
+  view.store %target_planes, %layout[10] : i64, view<18xi64>
+  view.store %target_plane, %layout[11] : i64, view<18xi64>
+  view.store %target_block, %layout[12] : i64, view<18xi64>
+  %slot_nine = scalar.constant 9 : i64
+  %draft_block = scalar.muli %page_tokens, %draft_token_bytes : i64
+  view.store %slot_nine, %layout[13] : i64, view<18xi64>
+  view.store %zero64, %layout[14] : i64, view<18xi64>
+  view.store %draft_planes, %layout[15] : i64, view<18xi64>
+  view.store %draft_plane, %layout[16] : i64, view<18xi64>
+  view.store %draft_block, %layout[17] : i64, view<18xi64>
+  func.return %allocations, %views, %target, %draft, %geometry : buffer, buffer, buffer, buffer, buffer
+}
+
+func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %draft_depth: i32, %span_capacity: i64, %weights: buffer, %options: buffer) -> (i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %two64 = scalar.constant 2 : i64
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %yes = scalar.constant true : i1
+  %block_i = config.get @loomify.dflash.verification_rows : index
+  %block = index.cast %block_i : index to i64
+  %depth = scalar.subi %block, %one64 : i64
+  %requested_depth = scalar.extui %draft_depth : i32 to i64
+  %prefill_cfg = config.get @loomify.serving.token_capacity : index
+  %prefill_bound = index.cast %prefill_cfg : index to i64
+  %context_cfg = config.get @loomify.attention.cache_capacity : index
+  %context_bound = index.cast %context_cfg : index to i64
+  %same_context = scalar.cmpi eq, %context, %context_bound : i64
+  %same_prefill = scalar.cmpi eq, %prefill, %prefill_bound : i64
+  %same_depth = scalar.cmpi eq, %requested_depth, %depth : i64
+  %singleton = scalar.cmpi eq, %rows, %one64 : i64
+  %unpinned = scalar.cmpi eq, %pins, %zero64 : i64
+  %packed = scalar.cmpi uge, %span_capacity, %one64 : i64
+  %page = scalar.constant 64 : i64
+  %pool_remainder = scalar.remui %pool, %page : i64
+  %pool_aligned = scalar.cmpi eq, %pool_remainder, %zero64 : i64
+  %pool_min = scalar.cmpi uge, %pool, %context : i64
+  %pool_limit = scalar.constant 4194304 : i64
+  %pool_max = scalar.cmpi ule, %pool, %pool_limit : i64
+  %pool_bounds = scalar.andi %pool_min, %pool_max : i1
+  %pool_ok = scalar.andi %pool_aligned, %pool_bounds : i1
+  %fields, %option_type, %field_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
+  %object_type = scalar.constant 2 : i32
+  %object = scalar.cmpi eq, %option_type, %object_type : i32
+  %empty_options = scalar.cmpi eq, %field_count, %zero64 : i64
+  %valid_options = scalar.andi %object, %empty_options : i1
+  %capacity_ok = scalar.andi %same_context, %same_prefill : i1
+  %session_ok = scalar.andi %singleton, %unpinned : i1
+  %geometry_ok = scalar.andi %capacity_ok, %pool_ok : i1
+  %mode_ok = scalar.andi %packed, %same_depth : i1
+  %request_ok = scalar.andi %mode_ok, %valid_options : i1
+  %arena_ok = scalar.andi %session_ok, %geometry_ok : i1
+  %valid = scalar.andi %request_ok, %arena_ok : i1
+  %supported = scalar.extui %valid : i1 to i32
+  %diagnostic = buffer.constant utf8("DFlash requires its configured block width, paged cache, one row, and empty options") : buffer
+  func.call @require(%supported, %diagnostic) : (i32, buffer)
+  %model_source = func.call @loomify.config.weight_source(%weights) : (buffer) -> (i32)
+  %draft_source = func.call @loomify.dflash.weight_source() : () -> (i32)
+  %packet_cfg = config.get @loomify.dflash.packet_capacity : index
+  %packet = index.cast %packet_cfg : index to i64
+  %state = func.call @qwen38.control_create(%packet, %context, %pool, %rows, %pins, %yes, %yes, %yes) : (i64, i64, i64, i64, i64, i1, i1, i1) -> (buffer)
+  %view = buffer.view %state[%origin] : buffer -> view<10xi32>
+  %shapes = index.constant 8 : index
+  %count = index.cast %shapes : index to i32
+  // Serve groups fixed roots by checkpoint and policy. Proposal model
+  // subsets and draft context have independent compiler placements.
+  %target_policy = buffer.constant utf8("weights.loom") : buffer
+  %proposal_target_policy = buffer.constant utf8("proposal-target-weights.loom") : buffer
+  %proposal_draft_policy = buffer.constant utf8("proposal-draft-weights.loom") : buffer
+  %context_policy = buffer.constant utf8("draft-weights.loom") : buffer
+  %target_root = buffer.constant utf8("loomify.dflash.target") : buffer
+  %proposal_root = buffer.constant utf8("loomify.dflash.propose") : buffer
+  %warm_root = buffer.constant utf8("loomify.dflash.warm") : buffer
+  %verify_root = buffer.constant utf8("loomify.dflash.verify") : buffer
+  %target = scf.for %i = [%zero to %shapes step %one](%first = %zero32 : i32) -> (i32) {
+    %shift = index.cast %i : index to i64
+    %shape = scalar.shli %two64, %shift : i64
+    %entry = func.call @loomify.dflash.stage(%target_root, %shape, %pool) : (buffer, i64, i64) -> (i32)
+    func.call @loomify.dflash.bind(%entry, %zero32, %model_source, %target_policy) : (i32, i32, i32, buffer)
+    %initial = index.cmp eq, %i, %zero : index
+    %selected = scf.select %initial, %entry, %first : i32
+    scf.yield %selected : i32
+  }
+  %proposal = func.call @loomify.dflash.stage(%proposal_root, %one64, %pool) : (buffer, i64, i64) -> (i32)
+  func.call @loomify.dflash.bind(%proposal, %zero32, %model_source, %proposal_target_policy) : (i32, i32, i32, buffer)
+  func.call @loomify.dflash.bind(%proposal, %one32, %draft_source, %proposal_draft_policy) : (i32, i32, i32, buffer)
+  %warm = scf.for %i = [%zero to %shapes step %one](%first = %zero32 : i32) -> (i32) {
+    %shift = index.cast %i : index to i64
+    %shape = scalar.shli %two64, %shift : i64
+    %entry = func.call @loomify.dflash.stage(%warm_root, %shape, %pool) : (buffer, i64, i64) -> (i32)
+    func.call @loomify.dflash.bind(%entry, %zero32, %draft_source, %context_policy) : (i32, i32, i32, buffer)
+    %initial = index.cmp eq, %i, %zero : index
+    %selected = scf.select %initial, %entry, %first : i32
+    scf.yield %selected : i32
+  }
+  scf.for %i = [%zero to %shapes step %one] {
+    %shift = index.cast %i : index to i64
+    %shape = scalar.shli %two64, %shift : i64
+    %entry = func.call @loomify.dflash.stage(%verify_root, %shape, %pool) : (buffer, i64, i64) -> (i32)
+    func.call @loomify.dflash.bind(%entry, %zero32, %model_source, %target_policy) : (i32, i32, i32, buffer)
+  }
+  %continue_root = buffer.constant utf8("loomify.dflash.continue") : buffer
+  %continuation = func.call @loomify.dflash.stage(%continue_root, %zero64, %pool) : (buffer, i64, i64) -> (i32)
+  view.store %target, %view[0] : i32, view<10xi32>
+  view.store %target, %view[1] : i32, view<10xi32>
+  view.store %count, %view[2] : i32, view<10xi32>
+  view.store %proposal, %view[3] : i32, view<10xi32>
+  view.store %one32, %view[4] : i32, view<10xi32>
+  view.store %target, %view[5] : i32, view<10xi32>
+  view.store %warm, %view[8] : i32, view<10xi32>
+  %terminal = func.call @loomify.tokens.terminal_marker() : () -> (buffer)
+  %allocs, %views, %target_rows, %draft_rows, %geometry = func.call @loomify.dflash.storage(%pool, %prefill, %packet) : (i64, i64, i64) -> (buffer, buffer, buffer, buffer, buffer)
+  func.return %prefill, %zero32, %state, %terminal, %allocs, %views, %target_rows, %draft_rows, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+}

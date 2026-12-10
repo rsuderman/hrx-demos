@@ -1,0 +1,74 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+
+config.decl @loomify.dflash.hidden : index
+
+config.decl @loomify.dflash.block_rows : index
+
+config.decl @loomify.dflash.convolution_group : index
+
+config.decl @loomify.dflash.convolution_kernel : index
+
+// DFlash2 leaf bindings for grouped causal convolution. The two entries
+// select the prepare and residual-add branches of the shared tensor motif.
+// Explicit block, sequence, channel, group, and tap geometry keeps draft
+// layout out of the reusable algorithm.
+template.decl @convolution.grouped_causal_f32(%blocks: index, %length: index, %channels: index, %group_width: index, %branches: index, %taps: index, %branch: index, %input: buffer, %dynamic: buffer, %base: buffer, %output: buffer)
+
+template.decl @convolution.grouped_causal_add_f32(%blocks: index, %length: index, %channels: index, %group_width: index, %branches: index, %taps: index, %branch: index, %input: buffer, %dynamic: buffer, %base: buffer, %residual: buffer)
+
+kernel.def @qwen38_dflash_convolve_prepare(%blocks: index) {
+  %channels = config.get @loomify.dflash.hidden : index
+  %tile = index.constant 512 : index
+  %tiles = index.div %channels, %tile : index
+  %length = config.get @loomify.dflash.block_rows : index
+  %threads = index.constant 128 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%tiles, %length, %blocks) workgroup_size(%threads, %c1, %c1) : index
+} launch(%blocks: index, %epoch: buffer, %input: buffer, %dynamic: buffer, %base: buffer, %output: buffer) {
+  %length = config.get @loomify.dflash.block_rows : index
+  %channels = config.get @loomify.dflash.hidden : index
+  %group = config.get @loomify.dflash.convolution_group : index
+  %branches = index.constant 2 : index
+  %taps = config.get @loomify.dflash.convolution_kernel : index
+  %branch = index.constant 0 : index
+  %span = kernel.workgroup.id<z> : index
+  %origin = index.constant 0 : offset
+  %metadata = buffer.assume.memory_space<constant> %epoch : buffer
+  %header = buffer.view %metadata[%origin] : buffer -> view<3xi32>
+  %span_word = view.load %header[1] : view<3xi32> -> i32
+  %span_count = index.cast %span_word : i32 to index
+  %active = index.cmp ult, %span, %span_count : index
+  scf.if %active {
+    template.apply<@convolution.grouped_causal_f32>(%blocks, %length, %channels, %group, %branches, %taps, %branch, %input, %dynamic, %base, %output) : (index, index, index, index, index, index, index, buffer, buffer, buffer, buffer)
+  }
+  kernel.return
+}
+
+kernel.def @qwen38_dflash_convolve_finish(%blocks: index) {
+  %channels = config.get @loomify.dflash.hidden : index
+  %tile = index.constant 512 : index
+  %tiles = index.div %channels, %tile : index
+  %length = config.get @loomify.dflash.block_rows : index
+  %threads = index.constant 128 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%tiles, %length, %blocks) workgroup_size(%threads, %c1, %c1) : index
+} launch(%blocks: index, %epoch: buffer, %input: buffer, %dynamic: buffer, %base: buffer, %output: buffer) {
+  %length = config.get @loomify.dflash.block_rows : index
+  %channels = config.get @loomify.dflash.hidden : index
+  %group = config.get @loomify.dflash.convolution_group : index
+  %branches = index.constant 2 : index
+  %taps = config.get @loomify.dflash.convolution_kernel : index
+  %branch = index.constant 1 : index
+  %span = kernel.workgroup.id<z> : index
+  %origin = index.constant 0 : offset
+  %metadata = buffer.assume.memory_space<constant> %epoch : buffer
+  %header = buffer.view %metadata[%origin] : buffer -> view<3xi32>
+  %span_word = view.load %header[1] : view<3xi32> -> i32
+  %span_count = index.cast %span_word : i32 to index
+  %active = index.cmp ult, %span, %span_count : index
+  scf.if %active {
+    template.apply<@convolution.grouped_causal_add_f32>(%blocks, %length, %channels, %group, %branches, %taps, %branch, %input, %dynamic, %base, %output) : (index, index, index, index, index, index, index, buffer, buffer, buffer, buffer)
+  }
+  kernel.return
+}

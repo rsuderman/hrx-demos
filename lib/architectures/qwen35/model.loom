@@ -92,7 +92,13 @@ func.decl pure @llm.projection.raw_tag(%tag: index) -> (i1)
 
 command.decl @loomify.qwen.head(%tokens: index, %outputs: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %selected_ids: buffer)
 
-command.def @loomify.qwen.model(%tokens: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %resident_arena: buffer, %input: buffer, %selected_ids: buffer) {
+template.decl @loomify.qwen.capture_features(%enabled: index, %tokens: index, %layer: index, %epoch: buffer, %residual: buffer)
+
+template.def<@loomify.qwen.capture_features> @loomify.qwen.no_feature_capture(%enabled: index, %tokens: index, %layer: index, %epoch: buffer, %residual: buffer) where [eq(%enabled, 0)] {
+  template.return
+}
+
+command.def @loomify.qwen.model_body(%tokens: index, %tap_enabled: index, %verification_width: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %resident_arena: buffer, %input: buffer, %spec_epoch: buffer, %spec_rows: buffer, %transition_capture: buffer) {
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %hidden = config.get @loomify.model.hidden_size : index
@@ -169,27 +175,38 @@ command.def @loomify.qwen.model(%tokens: index) launch(%parameters: buffer, %res
     }
   }
   // Each complete layer finishes before the next one reuses this scratch.
-  %capture_bytes = index.constant 256 : offset
-  %capture = buffer.alloca<global> align(256) %capture_bytes : buffer
   %projection_capacity = config.get @qwen.model.projection_capacity_bytes : index
   %attended_bytes = index.cast %projection_capacity : index to offset
   %attended = buffer.alloca<global> align(256) %attended_bytes : buffer
   %layers = config.get @loomify.model.layer_count : index
   scf.for %slot = [%zero to %layers step %one] unroll {
+    template.apply<@loomify.qwen.capture_features>(%tap_enabled, %tokens, %slot, %epoch, %residual) : (index, index, index, buffer, buffer)
     %kind, %original, %ordinal = func.call pure @loomify.config.layer_route(%slot) : (index) -> (index, index, index)
     %attention = index.cmp eq, %kind, %zero : index
     scf.if %attention {
-      command.launch @qwen38_attention_layer_prefill[%tokens, %tokens, %original, %ordinal, %zero, %one](%parameters, %residual, %resident_arena, %epoch, %attended, %rows) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer)
+      command.launch @qwen38_attention_layer_prefill[%tokens, %tokens, %original, %ordinal, %verification_width, %one](%parameters, %residual, %resident_arena, %epoch, %attended, %rows) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer)
     } else {
       %first = index.cmp eq, %slot, %zero : index
       %embed_here = scalar.andi %first, %fused : i1
       scf.if %embed_here {
-        command.launch @qwen38_gdn_embedded_prefill[%tokens, %tokens, %original, %ordinal, %zero, %one](%parameters, %residual, %resident_arena, %epoch, %capture, %rows, %input) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+        command.launch @qwen38_gdn_embedded_prefill[%tokens, %tokens, %original, %ordinal, %zero, %one](%parameters, %residual, %resident_arena, %epoch, %transition_capture, %rows, %input) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
       } else {
-        command.launch @qwen38_gdn_layer_prefill[%tokens, %tokens, %original, %ordinal, %zero, %one](%parameters, %residual, %resident_arena, %epoch, %capture, %rows) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer)
+        %verify = index.cmp ne, %verification_width, %zero : index
+        scf.if %verify {
+          command.launch @qwen38_gdn_layer_prefill[%tokens, %tokens, %original, %ordinal, %verification_width, %one](%parameters, %residual, %resident_arena, %spec_epoch, %transition_capture, %spec_rows) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer)
+        } else {
+          command.launch @qwen38_gdn_layer_prefill[%tokens, %tokens, %original, %ordinal, %zero, %one](%parameters, %residual, %resident_arena, %epoch, %transition_capture, %rows) : [index, index, index, index, index, index](buffer, buffer, buffer, buffer, buffer, buffer)
+        }
       }
     }
   }
+  command.return
+}
+
+command.def @loomify.qwen.model(%tokens: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %resident_arena: buffer, %input: buffer, %selected_ids: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  command.launch @loomify.qwen.model_body[%tokens, %zero, %zero](%parameters, %residual, %epoch, %rows, %resident_arena, %input, %epoch, %rows, %residual) : [index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.launch @loomify.qwen.head[%tokens, %one](%parameters, %residual, %epoch, %selected_ids) : [index, index](buffer, buffer, buffer, buffer)
   command.return
 }

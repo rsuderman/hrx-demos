@@ -1,0 +1,109 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// Append captured target layer inputs after the ordinary residual allocation.
+
+config.decl @qwen.model.hidden_capacity_bytes : index
+
+config.decl @loomify.dflash.hidden : index
+
+config.decl @loomify.dflash.feature_count : index
+
+func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+kernel.def @qwen38_dflash_capture_feature(%capacity: index) {
+  %hidden = config.get @loomify.dflash.hidden : index
+  %tile = index.constant 1024 : index
+  %padding = index.constant 1023 : index
+  %rounded = index.add %hidden, %padding : index
+  %groups = index.div %rounded, %tile : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %capacity, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity_value: index, %tap_value: index, %epoch: buffer, %residual: buffer) {
+  %capacity = index.assume %capacity_value [range(%capacity_value, 1, 512)] : index
+  %row_value = kernel.workgroup.id<y> : index
+  %row = index.assume %row_value [ge(%row_value, 0), lt(%row_value, %capacity)] : index
+  %live = func.call @llm.decoder.active_row(%row, %capacity, %epoch) : (index, index, buffer) -> (i1)
+  scf.if %live {
+    %hidden = config.get @loomify.dflash.hidden : index
+    %taps = config.get @loomify.dflash.feature_count : index
+    %tap = index.assume %tap_value [ge(%tap_value, 0), lt(%tap_value, %taps)] : index
+    %extent = config.get @qwen.model.hidden_capacity_bytes : index
+    %origin = index.constant 0 : offset
+    %feature_origin = index.cast %extent : index to offset
+    %resid = buffer.view %residual[%origin] : buffer -> view<[%capacity]x[%hidden]xf32>
+    %features = buffer.view %residual[%feature_origin] : buffer -> view<[%capacity]x[%taps]x[%hidden]xf32>
+    %thread = kernel.workitem.id<x> : index
+    %group = kernel.workgroup.id<x> : index
+    %threads = index.constant 256 : index
+    %four = index.constant 4 : index
+    %packet = index.madd %group, %threads, %thread : index
+    %column = index.mul %packet, %four : index
+    %end = index.add %column, %four : index
+    %inside = index.cmp ule, %end, %hidden : index
+    scf.if %inside {
+      %value = vector.load %resid[%row, %column] : view<[%capacity]x[%hidden]xf32> -> vector<4xf32>
+      vector.store %value, %features[%row, %tap, %column] : vector<4xf32>, view<[%capacity]x[%taps]x[%hidden]xf32>
+    }
+  }
+  kernel.return
+}
+
+kernel.def @qwen38_dflash_copy_features(%capacity: index) {
+  %hidden = config.get @loomify.dflash.hidden : index
+  %taps = config.get @loomify.dflash.feature_count : index
+  %width = index.mul %hidden, %taps : index
+  %tile = index.constant 1024 : index
+  %padding = index.constant 1023 : index
+  %rounded = index.add %width, %padding : index
+  %groups = index.div %rounded, %tile : index
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %capacity, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity_value: index, %epoch: buffer, %residual: buffer, %compact: buffer) {
+  %capacity = index.assume %capacity_value [range(%capacity_value, 1, 512)] : index
+  %row_value = kernel.workgroup.id<y> : index
+  %row = index.assume %row_value [ge(%row_value, 0), lt(%row_value, %capacity)] : index
+  %live = func.call @llm.decoder.active_row(%row, %capacity, %epoch) : (index, index, buffer) -> (i1)
+  scf.if %live {
+    %hidden = config.get @loomify.dflash.hidden : index
+    %taps = config.get @loomify.dflash.feature_count : index
+    %width = index.mul %hidden, %taps : index
+    %extent = config.get @qwen.model.hidden_capacity_bytes : index
+    %feature_origin = index.cast %extent : index to offset
+    %origin = index.constant 0 : offset
+    %input = buffer.view %residual[%feature_origin] : buffer -> view<[%capacity]x[%width]xf32>
+    %output = buffer.view %compact[%origin] : buffer -> view<[%capacity]x[%width]xf32>
+    %thread = kernel.workitem.id<x> : index
+    %group = kernel.workgroup.id<x> : index
+    %threads = index.constant 256 : index
+    %four = index.constant 4 : index
+    %packet = index.madd %group, %threads, %thread : index
+    %column = index.mul %packet, %four : index
+    %end = index.add %column, %four : index
+    %inside = index.cmp ule, %end, %width : index
+    scf.if %inside {
+      %value = vector.load %input[%row, %column] : view<[%capacity]x[%width]xf32> -> vector<4xf32>
+      vector.store %value, %output[%row, %column] : vector<4xf32>, view<[%capacity]x[%width]xf32>
+    }
+  }
+  kernel.return
+}
+
+func.decl pure @loomify.dflash.target_layer(%tap: index) -> (index)
+
+template.decl @loomify.qwen.capture_features(%enabled: index, %tokens: index, %layer: index, %epoch: buffer, %residual: buffer)
+
+template.def<@loomify.qwen.capture_features> @loomify.dflash.capture_features(%enabled: index, %tokens: index, %layer: index, %epoch: buffer, %residual: buffer) where [eq(%enabled, 1)] {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %taps = config.get @loomify.dflash.feature_count : index
+  scf.for %tap = [%zero to %taps step %one] unroll {
+    %source = func.call pure @loomify.dflash.target_layer(%tap) : (index) -> (index)
+    %capture = index.cmp eq, %layer, %source : index
+    scf.if %capture {
+      kernel.launch @qwen38_dflash_capture_feature[%tokens](%tokens, %tap, %epoch, %residual) : [index](index, index, buffer, buffer)
+    }
+  }
+  template.return
+}

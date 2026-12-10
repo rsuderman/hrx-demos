@@ -1,0 +1,99 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// The accepted packet selects original target feature rows.
+
+config.decl @loomify.serving.token_capacity : index
+
+config.decl @loomify.dflash.span_capacity : index
+
+config.decl @loomify.attention.cache_capacity : index
+
+config.decl @loomify.attention.pool_capacity : index
+
+config.decl @loomify.dflash.hidden : index
+
+config.decl @loomify.dflash.feature_count : index
+
+config.decl @loomify.dflash.kv_heads : index
+
+config.decl @loomify.dflash.head_width : index
+
+config.decl @loomify.dflash.layer_count : index
+
+config.decl @loomify.dflash.fc.weight.tag : index
+
+config.decl @loomify.dflash.fc.weight.bytes : index
+
+func.decl pure @llm.projection.matrix_output_rows(%rows: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_k.weight.tag(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_k.weight.bytes(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_v.weight.tag(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_v.weight.bytes(%layer: index) -> (index)
+
+template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+kernel.decl @qwen38_dflash_copy_features(%capacity: index) launch(%capacity_value: index, %epoch: buffer, %residual: buffer, %compact: buffer)
+
+kernel.decl @qwen38_dflash_norm(%rows: index) launch(%rows_value: index, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @qwen38_dflash_context_prepare(%tokens: index, %spans: index) launch(%capacity: index, %epoch: buffer, %rows: buffer, %layer_origin: offset, %key: buffer, %value: buffer, %weight: buffer, %cache: buffer)
+
+command.def public @loomify.dflash.warm() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %cache: buffer) {
+  %tokens = config.get @loomify.serving.token_capacity : index
+  %spans = config.get @loomify.dflash.span_capacity : index
+  %logical = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %paged = index.cmp ne, %pool, %zero : index
+  %storage = scf.select %paged, %pool, %logical : index
+  %physical = func.call pure @llm.projection.matrix_output_rows(%tokens) : (index) -> (index)
+  %hidden = config.get @loomify.dflash.hidden : index
+  %taps = config.get @loomify.dflash.feature_count : index
+  %feature_width = index.mul %hidden, %taps : index
+  %head = config.get @loomify.dflash.head_width : index
+  %kv_heads = config.get @loomify.dflash.kv_heads : index
+  %kv_width = index.mul %kv_heads, %head : index
+  %word = index.constant 4 : offset
+  %feature_elements = index.mul %tokens, %feature_width : index
+  %feature_bytes = index.scale %feature_elements, %word : index, offset -> offset
+  %features = buffer.alloca<global> align(256) %feature_bytes : buffer
+  kernel.launch @qwen38_dflash_copy_features[%tokens](%tokens, %epoch, %residual, %features) : [index](index, buffer, buffer, buffer)
+  %cache_elements = index.mul %storage, %kv_width : index
+  %layer_bytes = index.scale %cache_elements, %word : index, offset -> offset
+  %hidden_elements = index.mul %physical, %hidden : index
+  %hidden_bytes = index.scale %hidden_elements, %word : index, offset -> offset
+  %kv_elements = index.mul %physical, %kv_width : index
+  %kv_bytes = index.scale %kv_elements, %word : index, offset -> offset
+  %projected = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %normalized = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %key = buffer.alloca<global> align(256) %kv_bytes : buffer
+  %value = buffer.alloca<global> align(256) %kv_bytes : buffer
+  %fc_tag = config.get @loomify.dflash.fc.weight.tag : index
+  %fc_bytes = config.get @loomify.dflash.fc.weight.bytes : index
+  %fc = command.parameter %parameters, "fc.weight" : view<[%fc_bytes]xi8>
+  %norm = command.parameter %parameters, "enc.output_norm.weight" : view<[%hidden]xf32>
+  template.apply<@llm.projection.dense>(%one, %tokens, %feature_width, %hidden, %fc_tag, %fc_bytes, %epoch, %features, %fc, %projected) : (index, index, index, index, index, index, buffer, buffer, view<[%fc_bytes]xi8>, buffer)
+  kernel.launch @qwen38_dflash_norm[%tokens](%tokens, %epoch, %projected, %norm, %normalized) : [index](index, buffer, buffer, view<[%hidden]xf32>, buffer)
+  %layers = config.get @loomify.dflash.layer_count : index
+  scf.for %layer = [%zero to %layers step %one] unroll {
+    %key_tag = func.call pure @loomify.dflash.attn_k.weight.tag(%layer) : (index) -> (index)
+    %key_bytes = func.call pure @loomify.dflash.attn_k.weight.bytes(%layer) : (index) -> (index)
+    %value_tag = func.call pure @loomify.dflash.attn_v.weight.tag(%layer) : (index) -> (index)
+    %value_bytes = func.call pure @loomify.dflash.attn_v.weight.bytes(%layer) : (index) -> (index)
+    %key_weight = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<[%key_bytes]xi8>
+    %value_weight = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<[%value_bytes]xi8>
+    %key_norm = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%head]xf32>
+    command.concurrent {
+      template.apply<@llm.projection.dense>(%one, %tokens, %hidden, %kv_width, %key_tag, %key_bytes, %epoch, %normalized, %key_weight, %key) : (index, index, index, index, index, index, buffer, buffer, view<[%key_bytes]xi8>, buffer)
+      template.apply<@llm.projection.dense>(%one, %tokens, %hidden, %kv_width, %value_tag, %value_bytes, %epoch, %normalized, %value_weight, %value) : (index, index, index, index, index, index, buffer, buffer, view<[%value_bytes]xi8>, buffer)
+    }
+    %origin = index.scale %layer, %layer_bytes : index, offset -> offset
+    kernel.launch @qwen38_dflash_context_prepare[%tokens, %spans](%tokens, %epoch, %rows, %origin, %key, %value, %key_norm, %cache) : [index, index](index, buffer, buffer, offset, buffer, buffer, view<[%head]xf32>, buffer)
+  }
+  command.return
+}

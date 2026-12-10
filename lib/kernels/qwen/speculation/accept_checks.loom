@@ -224,7 +224,9 @@ func.def @accept_oracle(%mixed_inputs: index, %width_value: index, %token_capaci
     }
     view.store %source_position, %accepted[%span, 4] : i32, view<[%packet_capacity]x6xi32>
     view.store %absent, %accepted[%span, 5] : i32, view<[%packet_capacity]x6xi32>
-    %next_replay = scf.if %speculative -> (index) {
+    %nonempty = scalar.cmpi sgt, %consumed, %c0_2 : i32
+    %need_replay = scalar.andi %speculative, %nonempty : i1
+    %next_replay = scf.if %need_replay -> (index) {
       %replay_slot = index.assume %replay_index [ge(%replay_index, 0), lt(%replay_index, %packet_capacity)] : index
       scf.for %field = [%c0 to %c4 step %c1] {
         %accepted_word = view.load %accepted[%span, %field] : view<[%packet_capacity]x6xi32> -> i32

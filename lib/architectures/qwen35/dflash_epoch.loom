@@ -1,0 +1,184 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+
+config.decl @loomify.serving.token_capacity : index
+
+config.decl @loomify.attention.cache_capacity : index
+
+config.decl @loomify.attention.map_origin : offset
+
+config.decl @loomify.dflash.verification_rows : index
+
+config.decl @qwen38.packet_capacity : index
+
+config.decl @qwen.model.gdn_qkv_row_bytes : index
+
+config.decl @qwen.model.gdn_gate_row_bytes : index
+
+config.decl @loomify.model.layer_count : index
+
+config.decl @loomify.model.attention_layer_count : index
+
+func.decl @qwen38_packet_selection_origin(%capacity: index) -> (offset)
+
+func.decl pure @loomify.config.layer_route(%slot: index) -> (index, index, index)
+
+command.decl @loomify.qwen.model_body(%tokens: index, %tap_enabled: index, %verification_width: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %resident_arena: buffer, %input: buffer, %spec_epoch: buffer, %spec_rows: buffer, %transition_capture: buffer)
+
+command.decl @loomify.qwen.head(%tokens: index, %outputs: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %selected_ids: buffer)
+
+command.decl @loomify.qwen.verify_head(%tokens: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %selected_ids: buffer)
+
+command.decl @qwen38_gdn_commit_layer(%span_capacity: index, %token_capacity: index, %layer: index, %ordinal: index) launch(%parameters: buffer, %capture: buffer, %replay: buffer, %rows: buffer, %state: buffer)
+
+kernel.decl @qwen08_publish_selected_ids(%output_capacity: index) launch(%epoch: buffer, %private_ids: buffer, %output: buffer)
+
+kernel.decl @qwen38_accept_spans() launch(%mixed_inputs: index, %width: index, %token_capacity: index, %packet_capacity: index, %epoch: buffer, %inputs: buffer, %predictions: buffer, %committed: buffer, %replay: buffer, %results: buffer)
+
+// The target executes one span per stage. Translate the first packet's row
+// directory for ordinary attention and preserve its physical-page mapping.
+kernel.def @loomify.dflash.adapt_target(%selection_capacity: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%selection_capacity: index, %epoch: buffer, %rows: buffer, %ordinary_epoch: buffer, %ordinary_rows: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %header = index.constant 12 : offset
+  %thread = kernel.workitem.id<x> : index
+  %leader = index.cmp eq, %thread, %zero : index
+  scf.if %leader {
+    %in_header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+    %out_header = buffer.view %ordinary_epoch[%origin] : buffer -> view<3xi32>
+    %in_span = buffer.view %epoch[%header] : buffer -> view<6xi32>
+    %out_span = buffer.view %ordinary_epoch[%header] : buffer -> view<5xi32>
+    %three = index.constant 3 : index
+    %four = index.constant 4 : index
+    scf.for %word = [%zero to %three step %one] unroll {
+      %value = view.load %in_header[%word] : view<3xi32> -> i32
+      view.store %value, %out_header[%word] : i32, view<3xi32>
+    }
+    scf.for %word = [%zero to %four step %one] unroll {
+      %value = view.load %in_span[%word] : view<6xi32> -> i32
+      view.store %value, %out_span[%word] : i32, view<5xi32>
+    }
+    %selected = view.load %in_span[5] : view<6xi32> -> i32
+    view.store %selected, %out_span[4] : i32, view<5xi32>
+    %source = buffer.view %rows[%origin] : buffer -> view<5xi64>
+    %target = buffer.view %ordinary_rows[%origin] : buffer -> view<4xi64>
+    scf.for %field = [%zero to %four step %one] unroll {
+      %value = view.load %source[%field] : view<5xi64> -> i64
+      view.store %value, %target[%field] : i64, view<4xi64>
+    }
+  }
+  %packet = config.get @qwen38.packet_capacity : index
+  %selection_origin = func.call @qwen38_packet_selection_origin(%packet) : (index) -> (offset)
+  %selection_offset = index.constant 1292 : offset
+  %input = buffer.view %epoch[%selection_origin] : buffer -> view<[%packet]xi32>
+  %output = buffer.view %ordinary_epoch[%selection_offset] : buffer -> view<[%selection_capacity]xi32>
+  %valid = index.cmp ult, %thread, %selection_capacity : index
+  scf.if %valid {
+    %select = view.load %input[%thread] : view<[%packet]xi32> -> i32
+    view.store %select, %output[%thread] : i32, view<[%selection_capacity]xi32>
+  }
+  %map_origin = config.get @loomify.attention.map_origin : offset
+  %context = config.get @loomify.attention.cache_capacity : index
+  %page = index.constant 64 : index
+  %padding = index.constant 63 : index
+  %padded = index.add %context, %padding : index
+  %page_count = index.div %padded, %page : index
+  %source_map = buffer.view %rows[%map_origin] : buffer -> view<[%page_count]xi32>
+  %target_map = buffer.view %ordinary_rows[%map_origin] : buffer -> view<[%page_count]xi32>
+  %threads = index.constant 256 : index
+  scf.for %page_index = [%thread to %page_count step %threads] {
+    %value = view.load %source_map[%page_index] : view<[%page_count]xi32> -> i32
+    view.store %value, %target_map[%page_index] : i32, view<[%page_count]xi32>
+  }
+  kernel.return
+}
+
+command.def @loomify.dflash.target_body(%tokens: index, %verification: index) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input: buffer, %capture: buffer, %ids: buffer) {
+  %selection = index.constant 1292 : offset
+  %word = index.constant 4 : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %has_verify = index.cmp ne, %verification, %zero : index
+  %outputs = scf.select %has_verify, %verification, %one : index
+  %selection_bytes = index.scale %outputs, %word : index, offset -> offset
+  %metadata_bytes = index.add %selection, %selection_bytes : offset
+  %ordinary_epoch = buffer.alloca<global> align(256) %metadata_bytes : buffer
+  %map_origin = config.get @loomify.attention.map_origin : offset
+  %context = config.get @loomify.attention.cache_capacity : index
+  %page = index.constant 64 : index
+  %padding = index.constant 63 : index
+  %padded = index.add %context, %padding : index
+  %page_count = index.div %padded, %page : index
+  %map_bytes = index.scale %page_count, %word : index, offset -> offset
+  %table_bytes = index.add %map_origin, %map_bytes : offset
+  %ordinary_rows = buffer.alloca<global> align(256) %table_bytes : buffer
+  kernel.launch @loomify.dflash.adapt_target[%outputs](%outputs, %epoch, %rows, %ordinary_epoch, %ordinary_rows) : [index](index, buffer, buffer, buffer, buffer)
+  command.launch @loomify.qwen.model_body[%tokens, %one, %verification](%parameters, %residual, %ordinary_epoch, %ordinary_rows, %state, %input, %epoch, %rows, %capture) : [index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  scf.if %has_verify {
+    command.launch @loomify.qwen.verify_head[%verification](%parameters, %residual, %ordinary_epoch, %ids) : [index](buffer, buffer, buffer, buffer)
+  } else {
+    %one_id = buffer.alloca<global> align(4) %word : buffer
+    command.launch @loomify.qwen.head[%tokens, %one](%parameters, %residual, %ordinary_epoch, %one_id) : [index, index](buffer, buffer, buffer, buffer)
+    kernel.launch @qwen08_publish_selected_ids[%one](%ordinary_epoch, %one_id, %ids) : [index](buffer, buffer, buffer)
+  }
+  command.return
+}
+
+command.def public @loomify.dflash.target() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input: buffer, %ids: buffer) {
+  %tokens = config.get @loomify.serving.token_capacity : index
+  %ordinary = index.constant 0 : index
+  command.launch @loomify.dflash.target_body[%tokens, %ordinary](%parameters, %residual, %epoch, %rows, %state, %input, %residual, %ids) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @loomify.dflash.verify() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input: buffer, %accepted: buffer, %results: buffer) {
+  %width = config.get @loomify.dflash.verification_rows : index
+  %packet = config.get @qwen38.packet_capacity : index
+  %layers = config.get @loomify.model.layer_count : index
+  %attention = config.get @loomify.model.attention_layer_count : index
+  %recurrent = index.sub %layers, %attention : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %qkv_bytes = config.get @qwen.model.gdn_qkv_row_bytes : index
+  %gate_bytes = config.get @qwen.model.gdn_gate_row_bytes : index
+  %gate_pair = index.mul %gate_bytes, %two : index
+  %row_bytes = index.add %qkv_bytes, %gate_pair : index
+  %stride = index.cast %row_bytes : index to offset
+  %captured_rows = index.mul %width, %recurrent : index
+  %capture_bytes = index.scale %captured_rows, %stride : index, offset -> offset
+  %capture = buffer.alloca<global> align(256) %capture_bytes : buffer
+  %word = index.constant 4 : offset
+  %prediction_bytes = index.scale %width, %word : index, offset -> offset
+  %predictions = buffer.alloca<global> align(256) %prediction_bytes : buffer
+  %header = index.constant 12 : offset
+  %record = index.constant 24 : offset
+  %descriptor_bytes = index.scale %packet, %record : index, offset -> offset
+  %replay_bytes = index.add %header, %descriptor_bytes : offset
+  %replay = buffer.alloca<global> align(256) %replay_bytes : buffer
+  command.launch @loomify.dflash.target_body[%width, %width](%parameters, %residual, %epoch, %rows, %state, %input, %capture, %predictions) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen38_accept_spans(%zero, %width, %width, %packet, %epoch, %input, %predictions, %accepted, %replay, %results) : (index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  scf.for %slot = [%zero to %layers step %one] unroll {
+    %kind, %layer, %ordinal = func.call pure @loomify.config.layer_route(%slot) : (index) -> (index, index, index)
+    %is_gdn = index.cmp ne, %kind, %zero : index
+    scf.if %is_gdn {
+      command.launch @qwen38_gdn_commit_layer[%one, %width, %layer, %ordinal](%parameters, %capture, %replay, %rows, %state) : [index, index, index, index](buffer, buffer, buffer, buffer, buffer)
+    }
+  }
+  command.return
+}
+
+kernel.decl @qwen38_continue_dispatch() launch(%mixed: index, %context: index, %capacity: index, %epoch: buffer, %tokens: buffer, %results: buffer)
+
+command.def public @loomify.dflash.continue() launch(%epoch: buffer, %tokens: buffer, %results: buffer) {
+  %text = index.constant 0 : index
+  %context = config.get @loomify.attention.cache_capacity : index
+  %capacity = config.get @qwen38.packet_capacity : index
+  kernel.launch @qwen38_continue_dispatch(%text, %context, %capacity, %epoch, %tokens, %results) : (index, index, index, buffer, buffer, buffer)
+  command.return
+}

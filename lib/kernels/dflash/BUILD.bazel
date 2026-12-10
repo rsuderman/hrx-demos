@@ -1,0 +1,19 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "sources",
+    srcs = [
+        "attention_h128.loom",
+        "chain.loom",
+        "capture.loom",
+        "convolution.loom",
+        "grouped_convolution.loom",
+        "norm.loom",
+        "proposal.loom",
+        "selection.loom",
+        "topk.loom",
+    ],
+)

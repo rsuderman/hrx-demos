@@ -30,6 +30,8 @@ IREE_FLAG(string, gguf, nullptr,
 IREE_FLAG_LIST_NAMED(
     string, gguf_part, "gguf-part",
     "Explicit additional split member, repeated in split.no order.");
+IREE_FLAG(string, dflash, nullptr,
+          "Optional immutable DFlash sidecar GGUF for a supported target.");
 IREE_FLAG(string, output, nullptr,
           "New numerical .loombc or .loom output file.");
 IREE_FLAG(string, format, "bc",
@@ -289,7 +291,7 @@ int Run(int argc, char **argv) {
     return Error("--gguf=PATH is required");
   for (const auto *path :
        {FLAG_output, FLAG_output_dir, FLAG_configuration_output, FLAG_tokenizer,
-        FLAG_chat_template, FLAG_chat_template_file})
+        FLAG_chat_template, FLAG_chat_template_file, FLAG_dflash})
     if (path && !*path)
       return Error("explicit paths/template names must not be empty");
   if (FLAG_chat_template && FLAG_chat_template_file)
@@ -298,7 +300,7 @@ int Run(int argc, char **argv) {
       (!module || package || inspect || FLAG_check_control))
     return Error("--strict-prefill-audit requires numerical-only --output");
   if (FLAG_check_control) {
-    if (!tokenizer || module || package || inspect)
+    if (!tokenizer || module || package || inspect || FLAG_dflash)
       return Error("--check-control requires tokenizer and no output options");
     std::string error;
     return CheckControl(LibraryRoot(argv[0]), &error) ? 0 : Error(error);
@@ -352,6 +354,8 @@ int Run(int argc, char **argv) {
   build.platform = platform.profile->selector;
   build.prefill_capacity = FLAG_prefill_capacity;
   build.context_capacity = FLAG_context_capacity;
+  if (FLAG_dflash)
+    build.dflash_sidecar = FLAG_dflash;
   // Text-inclusive inspection needs the same declared helpers as export;
   // numerical-only inspection stays independent of all Loom resources.
   if (module || package || tokenizer)

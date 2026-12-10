@@ -50,6 +50,9 @@ struct GgufConfiguration::Impl {
   std::string source_alias;
   GgufBuildOptions options;
   const ArchitectureFiles *architecture = nullptr;
+  std::optional<ArchitectureFiles> dflash_architecture;
+  std::vector<GgufSourceMember> draft_members;
+  uint64_t draft_depth = 0;
   const PlatformProfile *platform = nullptr;
   SchedulePlan schedule;
   std::shared_ptr<PackageConfiguration> package;

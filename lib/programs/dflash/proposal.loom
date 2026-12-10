@@ -1,0 +1,158 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// Proposals borrow the target embedding and head. They can only write the
+// reserved verifier input suffix. Target acceptance owns outward publication.
+
+config.decl @loomify.dflash.span_capacity : index
+
+config.decl @loomify.dflash.block_rows : index
+
+config.decl @loomify.dflash.hidden : index
+
+config.decl @loomify.dflash.vocabulary : index
+
+config.decl @loomify.dflash.selector_rank : index
+
+config.decl @loomify.dflash.selector_top_k : index
+
+config.decl @loomify.dflash.selector_hidden.weight.tag : index
+
+config.decl @loomify.dflash.selector_hidden.weight.bytes : index
+
+config.decl @loomify.dflash.selector_predecessor.weight.bytes : index
+
+config.decl @loomify.dflash.selector_successor.weight.bytes : index
+
+config.decl @loomify.model.embedding_tag : index
+
+config.decl @loomify.model.embedding_weight_bytes : index
+
+config.decl @loomify.model.output_tag : index
+
+config.decl @loomify.model.output_weight_bytes : index
+
+config.decl @loomify.model.tie_word_embeddings : index
+
+template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.embedding.gather_f32(%tokens: index, %width: index, %vocabulary: index, %tag: index, %bytes: index, %ids: buffer, %weights: view<[%bytes]xi8>, %output: view<[%tokens]x[%width]xf32>)
+
+func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
+
+command.decl @loomify.dflash.transform() launch(%parameters: buffer, %epoch: buffer, %rows: buffer, %context: buffer, %embedding: buffer, %normalized: buffer)
+
+kernel.decl @qwen38_dflash_proposal_prepare() launch(%epoch: buffer, %target_tokens: buffer, %draft: buffer, %origins: buffer, %anchors: buffer, %draft_tokens: buffer, %selection: buffer)
+
+kernel.decl @qwen38_dflash_selection_rows(%blocks: index) launch(%blocks_value: index, %draft: buffer, %normalized: buffer, %output: buffer)
+
+kernel.decl @qwen38_dflash_proposal_publish() launch(%draft: buffer, %origins: buffer, %proposals: buffer, %target_tokens: buffer)
+
+kernel.decl @qwen38_dflash_topk_partial(%rows: index) launch(%rows_value: index, %control: buffer, %logits: buffer, %scores: buffer, %ids: buffer)
+
+kernel.decl @qwen38_dflash_topk_merge(%rows: index) launch(%rows_value: index, %control: buffer, %partial_scores: buffer, %partial_ids: buffer, %scores: buffer, %ids: buffer)
+
+kernel.decl @qwen38_dflash_select(%blocks: index) launch(%blocks_value: index, %control: buffer, %anchors: buffer, %candidates: buffer, %unary: buffer, %hidden: buffer, %predecessors: buffer, %successors: buffer, %output: buffer)
+
+kernel.decl @qwen38_greedy_argmax_rows_f32(%rows: index, %columns: index) launch(%rows_value: index, %columns_value: index, %logits: buffer, %token_ids: buffer)
+
+command.def @loomify.dflash.candidates(%spans: index, %rows: index) launch(%target: buffer, %draft: buffer, %control: buffer, %anchors: buffer, %activation: buffer, %proposals: buffer) {
+  %zero = index.constant 0 : index
+  %canonical = index.constant 0 : index
+  %matrix = index.constant 1 : index
+  %word = index.constant 4 : offset
+  %hidden = config.get @loomify.dflash.hidden : index
+  %vocab = config.get @loomify.dflash.vocabulary : index
+  %head_tag = config.get @loomify.model.output_tag : index
+  %head_bytes = config.get @loomify.model.output_weight_bytes : index
+  %tied_flag = config.get @loomify.model.tie_word_embeddings : index
+  %tied = index.cmp ne, %tied_flag, %zero : index
+  %head = scf.if %tied -> (view<[%head_bytes]xi8>) {
+    %weights = command.parameter %target, "token_embd.weight" : view<[%head_bytes]xi8>
+    scf.yield %weights : view<[%head_bytes]xi8>
+  } else {
+    %weights = command.parameter %target, "output.weight" : view<[%head_bytes]xi8>
+    scf.yield %weights : view<[%head_bytes]xi8>
+  }
+  %logit_count = index.mul %rows, %vocab : index
+  %logit_bytes = index.scale %logit_count, %word : index, offset -> offset
+  %logits = buffer.alloca<global> align(256) %logit_bytes : buffer
+  template.apply<@llm.projection.dense>(%canonical, %rows, %hidden, %vocab, %head_tag, %head_bytes, %control, %activation, %head, %logits) : (index, index, index, index, index, index, buffer, buffer, view<[%head_bytes]xi8>, buffer)
+  %rank = config.get @loomify.dflash.selector_rank : index
+  %chain = index.cmp ne, %rank, %zero : index
+  scf.if %chain {
+    %top_k = config.get @loomify.dflash.selector_top_k : index
+    %tile = index.constant 4096 : index
+    %padding = index.constant 4095 : index
+    %padded = index.add %vocab, %padding : index
+    %partitions = index.div %padded, %tile : index
+    %candidates_count = index.mul %rows, %top_k : index
+    %partial_count = index.mul %candidates_count, %partitions : index
+    %partial_bytes = index.scale %partial_count, %word : index, offset -> offset
+    %candidate_bytes = index.scale %candidates_count, %word : index, offset -> offset
+    %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+    %hidden_count = index.mul %physical, %rank : index
+    %hidden_bytes = index.scale %hidden_count, %word : index, offset -> offset
+    %partial_scores = buffer.alloca<global> align(256) %partial_bytes : buffer
+    %partial_ids = buffer.alloca<global> align(256) %partial_bytes : buffer
+    %scores = buffer.alloca<global> align(256) %candidate_bytes : buffer
+    %ids = buffer.alloca<global> align(256) %candidate_bytes : buffer
+    %features = buffer.alloca<global> align(256) %hidden_bytes : buffer
+    %selector_tag = config.get @loomify.dflash.selector_hidden.weight.tag : index
+    %selector_bytes = config.get @loomify.dflash.selector_hidden.weight.bytes : index
+    %previous_bytes = config.get @loomify.dflash.selector_predecessor.weight.bytes : index
+    %next_bytes = config.get @loomify.dflash.selector_successor.weight.bytes : index
+    %selector = command.parameter %draft, "selector_hidden.weight" : view<[%selector_bytes]xi8>
+    %previous = command.parameter %draft, "selector_predecessor.weight" : view<[%previous_bytes]xi8>
+    %next = command.parameter %draft, "selector_successor.weight" : view<[%next_bytes]xi8>
+    template.apply<@llm.projection.dense>(%matrix, %rows, %hidden, %rank, %selector_tag, %selector_bytes, %control, %activation, %selector, %features) : (index, index, index, index, index, index, buffer, buffer, view<[%selector_bytes]xi8>, buffer)
+    kernel.launch @qwen38_dflash_topk_partial[%rows](%rows, %control, %logits, %partial_scores, %partial_ids) : [index](index, buffer, buffer, buffer, buffer)
+    kernel.launch @qwen38_dflash_topk_merge[%rows](%rows, %control, %partial_scores, %partial_ids, %scores, %ids) : [index](index, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @qwen38_dflash_select[%spans](%spans, %control, %anchors, %ids, %scores, %features, %previous, %next, %proposals) : [index](index, buffer, buffer, buffer, buffer, buffer, view<[%previous_bytes]xi8>, view<[%next_bytes]xi8>, buffer)
+  } else {
+    kernel.launch @qwen38_greedy_argmax_rows_f32[%rows, %vocab](%rows, %vocab, %logits, %proposals) : [index, index](index, index, buffer, buffer)
+  }
+  command.return
+}
+
+command.def public @loomify.dflash.propose() launch(%target: buffer, %parameters: buffer, %epoch: buffer, %target_tokens: buffer, %rows: buffer, %cache: buffer) {
+  %spans = config.get @loomify.dflash.span_capacity : index
+  %block = config.get @loomify.dflash.block_rows : index
+  %hidden = config.get @loomify.dflash.hidden : index
+  %vocab = config.get @loomify.dflash.vocabulary : index
+  %one = index.constant 1 : index
+  %depth = index.sub %block, %one : index
+  %tokens = index.mul %spans, %block : index
+  %selected = index.mul %spans, %depth : index
+  %word = index.constant 4 : offset
+  %hidden_stride = index.scale %hidden, %word : index, offset -> offset
+  %hidden_bytes = index.scale %tokens, %hidden_stride : index, offset -> offset
+  %selected_bytes = index.scale %selected, %hidden_stride : index, offset -> offset
+  %proposal_bytes = index.scale %selected, %word : index, offset -> offset
+  %header_bytes = index.constant 12 : offset
+  %descriptor_stride = index.constant 24 : offset
+  %descriptor_bytes = index.scale %spans, %descriptor_stride : index, offset -> offset
+  %metadata_bytes = index.add %header_bytes, %descriptor_bytes : offset
+  %token_bytes = index.scale %tokens, %word : index, offset -> offset
+  %mapping_bytes = index.scale %spans, %word : index, offset -> offset
+  %draft = buffer.alloca<global> align(256) %metadata_bytes : buffer
+  %mapping = buffer.alloca<global> align(256) %mapping_bytes : buffer
+  %anchors = buffer.alloca<global> align(256) %mapping_bytes : buffer
+  %inputs = buffer.alloca<global> align(256) %token_bytes : buffer
+  %selection = buffer.alloca<global> align(256) %header_bytes : buffer
+  %embedding = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %normalized = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %compact = buffer.alloca<global> align(256) %selected_bytes : buffer
+  %proposals = buffer.alloca<global> align(256) %proposal_bytes : buffer
+  %embedding_tag = config.get @loomify.model.embedding_tag : index
+  %embedding_bytes = config.get @loomify.model.embedding_weight_bytes : index
+  %embedding_weight = command.parameter %target, "token_embd.weight" : view<[%embedding_bytes]xi8>
+  kernel.launch @qwen38_dflash_proposal_prepare(%epoch, %target_tokens, %draft, %mapping, %anchors, %inputs, %selection) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %origin = index.constant 0 : offset
+  %embedding_view = buffer.view %embedding[%origin] : buffer -> view<[%tokens]x[%hidden]xf32>
+  template.apply<@llm.embedding.gather_f32>(%tokens, %hidden, %vocab, %embedding_tag, %embedding_bytes, %inputs, %embedding_weight, %embedding_view) : (index, index, index, index, index, buffer, view<[%embedding_bytes]xi8>, view<[%tokens]x[%hidden]xf32>)
+  command.launch @loomify.dflash.transform(%parameters, %draft, %rows, %cache, %embedding, %normalized) : (buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen38_dflash_selection_rows[%spans](%spans, %draft, %normalized, %compact) : [index](index, buffer, buffer, buffer)
+  command.launch @loomify.dflash.candidates[%spans, %selected](%target, %parameters, %selection, %anchors, %compact, %proposals) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen38_dflash_proposal_publish(%draft, %mapping, %proposals, %target_tokens) : (buffer, buffer, buffer, buffer)
+  command.return
+}

@@ -1,10 +1,13 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
 #include "lib/loomify/gguf_model_builder_internal.h"
+#include "lib/loomify/dflash_attachment.h"
+#include "lib/serving/library_resources.h"
 #include "lib/loomify/token_conventions.h"
 #include "lib/loomify/configuration.h"
 #include "lib/loomify/linking.h"
 #include "tools/model/architectures/qwen4exp.h"
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -217,11 +220,73 @@ bool GgufModelBuilder::ConfigureNumericalImpl(
   if (!DeriveConfiguration(m, configuration_asset, settings,
                            &prepared->numerical, error))
     return false;
-  if (!impl_->members.empty()) {
+  if (!options.dflash_sidecar.empty()) {
+    DFlashAttachment attachment;
+    if (!ReadDFlashAttachment(options.dflash_sidecar, impl_->source_alias, m,
+                              &attachment, error))
+      return false;
+    const auto &draft = attachment.descriptor;
+    // Current target transaction kernels own the packed 16-key/48-value GDN
+    // shape and an eight-output Serve feedback record.
+    if (m.family != "qwen35" || !m.ssm || m.ssm->state_width != 128 ||
+        m.ssm->key_heads != 16 || m.ssm->value_heads != 48 ||
+        m.ssm->convolution_kernel != 4 || draft.proposal_rows > 8 ||
+        draft.head_width != 128 || draft.embedding_width % 512 ||
+        options.prefill_capacity < draft.proposal_rows ||
+        options.prefill_capacity > 256 || options.context_capacity > 8192 ||
+        options.context_capacity > draft.context_capacity)
+      return Fail(
+          error,
+          "DFlash sidecar is outside the maintained Qwen35 verification profile");
+    if (draft.selector_rank &&
+        (draft.selector_rank != 256 || draft.selector_top_k != 16 ||
+         draft.convolution_group % 4 ||
+         draft.globals[4].tensor.storage_type != 12 ||
+         draft.globals[5].tensor.storage_type != 12))
+      return Fail(error,
+                  "DFlash2 selector requires the Q4_K rank-256/top-16 route");
+    prepared->dflash_architecture = *architecture;
+    auto &variant = *prepared->dflash_architecture;
+    variant.implementation = resources::kQwen35DFlash;
+    variant.preparation = resources::kQwen35DFlashPreparation;
+    variant.execution = resources::kQwen35DFlashExecution;
+    variant.roots = {"loomify.dflash.target", "loomify.dflash.propose",
+                     "loomify.dflash.warm", "loomify.dflash.verify",
+                     "loomify.dflash.continue"};
+    variant.clamped_prefill_buckets.clear();
+    variant.decode_root = nullptr;
+    architecture = &variant;
+    prepared->numerical.specialized_decode = false;
+    // Use one four-row target projection tile. The sidecar still sees its
+    // full trained block and publishes only the configured verifier prefix.
+    const auto verification_rows = std::min<uint64_t>(draft.proposal_rows, 4);
+    prepared->draft_depth = verification_rows - 1;
+    prepared->numerical.source += DFlashConfigurationSource(draft);
+    prepared->numerical.source +=
+        "config.def @loomify.dflash.verification_rows = " +
+        std::to_string(verification_rows) + " : index\n";
+    prepared->numerical.source +=
+        "config.def @loomify.dflash.span_capacity = 1 : index\n"
+        "config.def @loomify.dflash.mixed_inputs = 0 : index\n"
+        "config.def @loomify.dflash.packet_capacity = 256 : index\n"
+        "config.def @qwen38.packet_capacity = 256 : index\n";
+    prepared->numerical.source +=
+        DFlashParameterSource(attachment.source.alias);
+    prepared->members = impl_->members;
+    if (prepared->members.empty())
+      prepared->members.push_back(std::move(attachment.target));
+    auto target_identity = GgufSourceIdentity(prepared->members, m);
+    target_identity.pop_back();
+    prepared->source_identity =
+        target_identity + ",\"draft\":" + attachment.identity + "}";
+    prepared->draft_members.push_back(std::move(attachment.source));
+  }
+  if (!impl_->members.empty() && prepared->source_identity.empty()) {
     prepared->members = impl_->members;
     prepared->source_identity = GgufSourceIdentity(impl_->members, m);
-    prepared->numerical.source += GgufIdentitySource(prepared->source_identity);
   }
+  if (!prepared->source_identity.empty())
+    prepared->numerical.source += GgufIdentitySource(prepared->source_identity);
   if (impl_->publication_tokens)
     prepared->numerical.source +=
         impl_->publication_tokens->configuration_source +
@@ -240,7 +305,8 @@ bool GgufModelBuilder::ConfigureNumericalImpl(
     prefill_buckets.push_back(bucket.rows);
   prepared->schedule = PlanSchedules(
       m, {*platform, options.prefill_capacity}, options.context_capacity,
-      options.selective_platform_products, prefill_buckets);
+      options.selective_platform_products && !prepared->draft_depth,
+      prefill_buckets);
   auto configured = std::unique_ptr<GgufConfiguration>(
       new GgufConfiguration(std::move(prepared)));
   *out = std::move(configured);
@@ -261,6 +327,9 @@ bool GgufConfiguration::BuildModule(loomc_context_t *context,
     return Fail(
         error,
         "module build requires context, workspace, library root and output");
+  if (!ValidateGgufMembers(impl_->draft_members, error) ||
+      (impl_->draft_depth && !ValidateGgufMembers(impl_->members, error)))
+    return false;
   const auto &architecture = *impl_->architecture;
   loomc_module_t *module = nullptr;
   if (!LinkNumericalProducts(
@@ -275,6 +344,9 @@ bool GgufConfiguration::BuildModule(loomc_context_t *context,
   built_impl->configuration_source = impl_->numerical.source;
   built_impl->platform = impl_->options.platform;
   built_impl->members = impl_->members;
+  built_impl->members.insert(built_impl->members.end(),
+                             impl_->draft_members.begin(),
+                             impl_->draft_members.end());
   auto built = std::unique_ptr<BuiltGgufModule>(
       new BuiltGgufModule(std::move(built_impl)));
   *out = std::move(built);

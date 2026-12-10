@@ -34,12 +34,14 @@ iree_cc_library(
     srcs = [
         "model_descriptor.cc",
         "architecture_spec.cc",
+        "dflash_descriptor.cc",
         "semantic_hooks.cc",
         "architectures/qwen4exp.cc",
         "model_descriptor_internal.h",
     ],
     hdrs = [
         "tensor_names.h",
+        "dflash_descriptor.h",
         "architecture_spec.h",
         "architectures/qwen4exp.h",
     ],

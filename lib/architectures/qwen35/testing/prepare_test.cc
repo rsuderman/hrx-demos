@@ -114,12 +114,14 @@ protected:
       return {nullptr, loomc_module_release};
     return module;
   }
-  Module Product(bool bytecode) {
+  Module Product(bool bytecode, bool dflash) {
     if (!bytecode)
-      return Parse(Text("prepare_library_text.loom"));
+      return Parse(Text(dflash ? "dflash_preparation_text.loom"
+                               : "prepare_library_text.loom"));
     loomc_module_t *m = nullptr;
     loomc_result_t *r = nullptr;
-    auto path = Path("prepare_library.loombc");
+    auto path =
+        Path(dflash ? "dflash_preparation.loombc" : "prepare_library.loombc");
     auto status = loomc_module_deserialize_from_path(
         context.get(), workspace.get(), loomc_make_cstring_view(path.c_str()),
         nullptr, loomc_allocator_system(), &m, &r);
@@ -131,7 +133,8 @@ protected:
   }
   Module Link(uint64_t tokens, uint64_t capacity, bool bytecode,
               bool config = true, bool large = false,
-              const model::ModelDescriptor *descriptor = nullptr) {
+              const model::ModelDescriptor *descriptor = nullptr,
+              bool dflash = false) {
     ConfigurationFacts facts;
     std::string error;
     if (!DeriveConfiguration(descriptor ? *descriptor : QwenModelFacts(large),
@@ -140,9 +143,27 @@ protected:
       ADD_FAILURE() << error;
       return {nullptr, loomc_module_release};
     }
-    auto cfg = Parse((config ? facts.source : "") +
-                     EmitTerminalMarkerSource("<|im_end|>"));
-    auto prepare = Product(bytecode);
+    auto source_text =
+        (config ? facts.source : "") + EmitTerminalMarkerSource("<|im_end|>");
+    if (dflash)
+      source_text += R"loom(
+config.def @qwen38.packet_capacity = 256 : index
+config.def @loomify.dflash.packet_capacity = 256 : index
+config.def @loomify.dflash.verification_rows = 4 : index
+config.def @loomify.dflash.layer_count = 6 : index
+config.def @loomify.dflash.hidden = 5120 : index
+config.def @loomify.dflash.feature_count = 5 : index
+config.def @loomify.dflash.kv_heads = 8 : index
+config.def @loomify.dflash.head_width = 128 : index
+func.def @loomify.dflash.weight_source() -> (i32) {
+  %directory = buffer.constant utf8("") : buffer
+  %path = buffer.constant utf8("draft-external.gguf") : buffer
+  %source = func.call @source(%directory, %path) : (buffer, buffer) -> (i32)
+  func.return %source : i32
+}
+)loom";
+    auto cfg = Parse(source_text);
+    auto prepare = Product(bytecode, dflash);
     if (!cfg || !prepare)
       return {nullptr, loomc_module_release};
     loomc_link_module_provider_t providers[] = {
@@ -317,6 +338,47 @@ TEST_F(QwenPrepareTest, CompleteRecordsAndRegistrationsFromSourceAndBytecode) {
           Records(request, observed);
         }
       }
+}
+TEST_F(QwenPrepareTest, DFlashBindsSeparateSidecarAndRejectsInvalidAdmission) {
+  for (bool bytecode : {false, true}) {
+    const auto execute = [&](const PreparationRequest &request,
+                             PreparationObservation *out, std::string *error) {
+      auto module = Link(128, 512, bytecode, true, true, nullptr, true);
+      if (!module)
+        return false;
+      return RunPreparation(environment.get(), context.get(), workspace.get(),
+                            module.get(), request, out, error);
+    };
+    PreparationRequest request;
+    request.draft_depth = 3;
+    PreparationObservation admitted;
+    std::string error;
+    ASSERT_TRUE(execute(request, &admitted, &error)) << error;
+    ASSERT_EQ(admitted.stages.size(), 26u);
+    ASSERT_EQ(admitted.source_files.size(), 2u);
+    EXPECT_EQ(admitted.stages[8].root, "loomify.dflash.propose");
+    EXPECT_EQ(admitted.stages.back().root, "loomify.dflash.continue");
+    ASSERT_GE(admitted.parameters.size(), 10u);
+    EXPECT_EQ(admitted.parameters[8].path, request.weights);
+    EXPECT_EQ(admitted.parameters[9].path, "draft-external.gguf");
+    EXPECT_EQ(admitted.parameters[9].binding, 1);
+    EXPECT_EQ(admitted.parameters[8].policy, "proposal-target-weights.loom");
+    EXPECT_EQ(admitted.parameters[9].policy, "proposal-draft-weights.loom");
+    ASSERT_GT(admitted.parameters.size(), 10u);
+    EXPECT_EQ(admitted.parameters[10].policy, "draft-weights.loom");
+    for (const auto &invalid : {
+             +[](PreparationRequest &value) { value.draft_depth = 0; },
+             +[](PreparationRequest &value) { value.options_type = 0; },
+             +[](PreparationRequest &value) { value.rows = 2; },
+         }) {
+      auto rejected_request = request;
+      invalid(rejected_request);
+      PreparationObservation rejected;
+      EXPECT_FALSE(execute(rejected_request, &rejected, &error));
+      EXPECT_EQ(rejected.requirements, std::vector<int32_t>{0});
+      EXPECT_TRUE(rejected.stages.empty());
+    }
+  }
 }
 TEST_F(QwenPrepareTest, Qwen27AllRecordsAcrossCapacityAndPoolBoundaries) {
   for (bool bc : {false, true})

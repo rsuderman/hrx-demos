@@ -1,0 +1,22 @@
+# Copyright 2026 AMD ROCm™ Software
+# SPDX-License-Identifier: MIT
+
+load("//build_tools:loom_merge.bzl", "loom_merge")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "sources",
+    srcs = [
+        "context.loom",
+        "draft.loom",
+        "gdn.loom",
+        "proposal.loom",
+        "//lib/kernels/dflash:sources",
+    ],
+)
+
+loom_merge(
+    name = "programs",
+    srcs = [":sources"],
+)

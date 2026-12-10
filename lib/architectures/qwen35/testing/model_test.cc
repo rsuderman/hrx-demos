@@ -24,6 +24,7 @@
 #include "loomc/target/cmd/program.h"
 #include "gtest/gtest.h"
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -370,15 +371,42 @@ protected:
     // Count either phase: a pending preparation template or its expanded
     // kernel.
     EXPECT_EQ(pack_calls, packed_norm ? 0u : 1u);
-    const auto *def = Definition(view.module, "loomify.qwen.model");
+    const auto *model = Definition(view.module, "loomify.qwen.model");
+    ASSERT_TRUE(model && loom_command_def_isa(model));
+    const auto *model_body =
+        loom_region_const_entry_block(loom_command_def_body(model));
+    ASSERT_EQ(model_body->arg_count, 8u);
+    std::vector<const loom_op_t *> model_calls;
+    Walk(loom_command_def_body(model), [&](const loom_op_t *op) {
+      if (loom_command_launch_isa(op))
+        model_calls.push_back(op);
+    });
+    ASSERT_EQ(model_calls.size(), 2u);
+    const auto decoder = loom_command_launch_callee(model_calls.front());
+    EXPECT_EQ(Text(view.module,
+                   view.module->symbols.entries[decoder.symbol_id].name_id),
+              "loomify.qwen.model_body");
+    const auto decoder_specs =
+        loom_command_launch_specializations(model_calls.front());
+    ASSERT_EQ(decoder_specs.count, 3u);
+    EXPECT_EQ(decoder_specs.values[0], model_body->arg_ids[0]);
+    EXPECT_EQ(Constant(view.module, decoder_specs.values[1]), 0);
+    EXPECT_EQ(Constant(view.module, decoder_specs.values[2]), 0);
+    const auto decoder_bindings =
+        loom_command_launch_bindings(model_calls.front());
+    ASSERT_EQ(decoder_bindings.count, 9u);
+    const std::array<size_t, 9> decoder_args = {1, 2, 3, 4, 5, 6, 3, 4, 2};
+    for (size_t i = 0; i < decoder_args.size(); ++i)
+      EXPECT_EQ(decoder_bindings.values[i],
+                model_body->arg_ids[decoder_args[i]]);
+
+    const auto *def = Definition(view.module, "loomify.qwen.model_body");
     ASSERT_TRUE(def && loom_command_def_isa(def));
     const auto *body =
         loom_region_const_entry_block(loom_command_def_body(def));
-    ASSERT_EQ(body->arg_count, 8u);
-    std::vector<const loom_op_t *> calls, kernels;
+    ASSERT_EQ(body->arg_count, 12u);
+    std::vector<const loom_op_t *> kernels;
     Walk(loom_command_def_body(def), [&](const loom_op_t *op) {
-      if (loom_command_launch_isa(op))
-        calls.push_back(op);
       if (loom_kernel_launch_isa(op))
         kernels.push_back(op);
     });
@@ -396,14 +424,14 @@ protected:
     EXPECT_EQ(workloads.values[0], body->arg_ids[0]);
     auto args = loom_kernel_launch_arguments(embedding);
     ASSERT_EQ(args.count, 3u);
-    EXPECT_EQ(args.values[0], body->arg_ids[6]);
-    EXPECT_EQ(args.values[2], body->arg_ids[2]);
+    EXPECT_EQ(args.values[0], body->arg_ids[8]);
+    EXPECT_EQ(args.values[2], body->arg_ids[4]);
     const auto *parameter =
         loom_value_def_op(loom_module_value(view.module, args.values[1]));
     ASSERT_TRUE(parameter && loom_command_parameter_isa(parameter));
     EXPECT_EQ(Text(view.module, loom_command_parameter_pattern(parameter)),
               "token_embd.weight");
-    EXPECT_EQ(loom_command_parameter_source(parameter), body->arg_ids[1]);
+    EXPECT_EQ(loom_command_parameter_source(parameter), body->arg_ids[3]);
     // Native unrolling preserves both conditional IR branches until callable
     // inlining. These are 24 routing sites, not 48 executed layers.
     std::vector<const loom_op_t *> routes, branches;
@@ -411,14 +439,18 @@ protected:
       const auto name = loom_op_vtable_name(loom_op_vtable(view.module, op));
       if (std::string(name.data, name.size) == "func.call")
         routes.push_back(op);
-      if (loom_scf_if_isa(op))
-        branches.push_back(op);
+      if (loom_scf_if_isa(op) && !routes.empty()) {
+        const auto *condition = loom_value_def_op(
+            loom_module_value(view.module, loom_scf_if_condition(op)));
+        if (condition && loom_index_cmp_isa(condition) &&
+            loom_index_cmp_lhs(condition) ==
+                loom_op_const_results(routes.back())[0])
+          branches.push_back(op);
+      }
     });
     ASSERT_EQ(routes.size(), facts.layers.size());
     ASSERT_EQ(branches.size(), facts.layers.size());
-    ASSERT_EQ(calls.size(), 2 * branches.size() + 1);
-    loom_value_id_t gdn_scratch = LOOM_VALUE_ID_INVALID,
-                    attention_scratch = LOOM_VALUE_ID_INVALID;
+    loom_value_id_t attention_scratch = LOOM_VALUE_ID_INVALID;
     size_t selected_gdn = 0, selected_attention = 0;
     for (size_t i = 0; i < facts.layers.size(); ++i) {
       SCOPED_TRACE(i);
@@ -452,45 +484,43 @@ protected:
           if (loom_command_launch_isa(op))
             arm_calls.push_back(op);
         });
-        ASSERT_EQ(arm_calls.size(),
-                  1u); // No appended FFN or hidden model call.
-        const auto *op = arm_calls.front();
-        EXPECT_EQ(calls[2 * i + arm], op);
-        const auto callee = loom_command_launch_callee(op);
-        EXPECT_EQ(Text(view.module,
-                       view.module->symbols.entries[callee.symbol_id].name_id),
-                  is_gdn ? "qwen38_gdn_layer_prefill"
-                         : "qwen38_attention_layer_prefill");
-        const auto specs = loom_command_launch_specializations(op);
-        ASSERT_EQ(specs.count, 6u);
-        EXPECT_EQ(specs.values[0], body->arg_ids[0]);
-        EXPECT_EQ(specs.values[1], body->arg_ids[0]);
-        EXPECT_EQ(specs.values[2], tuple[1]);
-        EXPECT_EQ(specs.values[3], tuple[2]);
-        EXPECT_EQ(Constant(view.module, specs.values[4]), 0);
-        EXPECT_EQ(Constant(view.module, specs.values[5]), 1);
-        const auto bindings = loom_command_launch_bindings(op);
-        ASSERT_EQ(bindings.count, 6u);
-        for (auto pair :
-             {std::pair<size_t, size_t>{0, 0}, {1, 1}, {2, 4}, {3, 2}, {5, 3}})
-          EXPECT_EQ(bindings.values[pair.first],
-                    body->arg_ids[pair.second + 1]);
-        auto &scratch = is_gdn ? gdn_scratch : attention_scratch;
-        if (scratch == LOOM_VALUE_ID_INVALID)
-          scratch = bindings.values[4];
-        EXPECT_EQ(bindings.values[4], scratch);
-        const auto *allocation =
-            loom_value_def_op(loom_module_value(view.module, scratch));
-        ASSERT_TRUE(allocation && loom_buffer_alloca_isa(allocation));
-        EXPECT_EQ(
-            Constant(view.module, loom_buffer_alloca_byte_length(allocation)),
-            is_gdn ? 256
-                   : int64_t(512 *
-                             std::max(facts.ssm->inner_width,
-                                      facts.layers.front().query_heads *
-                                          facts.key_head_width) *
-                             4));
-        EXPECT_EQ(loom_buffer_alloca_base_alignment(allocation), 256);
+        ASSERT_EQ(arm_calls.size(), is_gdn ? 2u : 1u);
+        for (size_t variant = 0; variant < arm_calls.size(); ++variant) {
+          const auto *op = arm_calls[variant];
+          const auto callee = loom_command_launch_callee(op);
+          EXPECT_EQ(
+              Text(view.module,
+                   view.module->symbols.entries[callee.symbol_id].name_id),
+              is_gdn ? "qwen38_gdn_layer_prefill"
+                     : "qwen38_attention_layer_prefill");
+          const auto specs = loom_command_launch_specializations(op);
+          ASSERT_EQ(specs.count, 6u);
+          EXPECT_EQ(specs.values[0], body->arg_ids[0]);
+          EXPECT_EQ(specs.values[1], body->arg_ids[0]);
+          EXPECT_EQ(specs.values[2], tuple[1]);
+          EXPECT_EQ(specs.values[3], tuple[2]);
+          const bool uses_speculative_packet = is_gdn && variant == 0;
+          if (is_gdn && !uses_speculative_packet) {
+            EXPECT_EQ(Constant(view.module, specs.values[4]), 0);
+          }
+          EXPECT_EQ(Constant(view.module, specs.values[5]), 1);
+          const auto args = loom_command_launch_bindings(op);
+          ASSERT_EQ(args.count, 6u);
+          EXPECT_EQ(args.values[0], body->arg_ids[3]);
+          EXPECT_EQ(args.values[1], body->arg_ids[4]);
+          EXPECT_EQ(args.values[2], body->arg_ids[7]);
+          EXPECT_EQ(args.values[3],
+                    body->arg_ids[uses_speculative_packet ? 9 : 5]);
+          EXPECT_EQ(args.values[5],
+                    body->arg_ids[uses_speculative_packet ? 10 : 6]);
+          if (is_gdn) {
+            EXPECT_EQ(args.values[4], body->arg_ids[11]);
+          } else {
+            if (attention_scratch == LOOM_VALUE_ID_INVALID)
+              attention_scratch = args.values[4];
+            EXPECT_EQ(args.values[4], attention_scratch);
+          }
+        }
       }
       if (facts.layers[i].kind == model::LayerKind::kGatedDeltaNet) {
         ASSERT_TRUE(facts.layers[i].recurrent_ordinal);
@@ -506,11 +536,20 @@ protected:
         });
     EXPECT_EQ(selected_gdn, gdn_count);
     EXPECT_EQ(selected_attention, facts.layers.size() - gdn_count);
-    EXPECT_NE(gdn_scratch, attention_scratch);
+    const auto *attended =
+        loom_value_def_op(loom_module_value(view.module, attention_scratch));
+    ASSERT_TRUE(attended && loom_buffer_alloca_isa(attended));
+    EXPECT_EQ(Constant(view.module, loom_buffer_alloca_byte_length(attended)),
+              int64_t(512 *
+                      std::max(facts.ssm->inner_width,
+                               facts.layers.front().query_heads *
+                                   facts.key_head_width) *
+                      4));
+    EXPECT_EQ(loom_buffer_alloca_base_alignment(attended), 256);
     std::printf(
         "Prepared Qwen hierarchy: %zu route sites; selection %zu attention/%zu GDN\n",
         facts.layers.size(), selected_attention, selected_gdn);
-    const auto *head = calls.back();
+    const auto *head = model_calls.back();
     EXPECT_EQ(Text(view.module,
                    view.module->symbols
                        .entries[loom_command_launch_callee(head).symbol_id]
@@ -518,13 +557,13 @@ protected:
               "loomify.qwen.head");
     const auto specs = loom_command_launch_specializations(head);
     ASSERT_EQ(specs.count, 2u);
-    EXPECT_EQ(specs.values[0], body->arg_ids[0]);
+    EXPECT_EQ(specs.values[0], model_body->arg_ids[0]);
     EXPECT_EQ(Constant(view.module, specs.values[1]), 1);
     const auto bindings = loom_command_launch_bindings(head);
     ASSERT_EQ(bindings.count, 4u);
     const size_t expected[] = {0, 1, 2, 6};
     for (size_t j = 0; j < 4; ++j)
-      EXPECT_EQ(bindings.values[j], body->arg_ids[expected[j] + 1]);
+      EXPECT_EQ(bindings.values[j], model_body->arg_ids[expected[j] + 1]);
   }
   void InspectParameters(loomc_module_t *module,
                          const model::ModelDescriptor &facts,

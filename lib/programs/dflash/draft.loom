@@ -1,0 +1,265 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+
+// DFlash proposal layers with independent transient K/V and resident context.
+template.decl @llm.projection.dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
+
+kernel.decl @qwen38_dflash_norm(%rows: index) launch(%rows_value: index, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+config.decl @loomify.dflash.hidden : index
+
+config.decl @loomify.dflash.query_heads : index
+
+config.decl @loomify.dflash.kv_heads : index
+
+config.decl @loomify.dflash.head_width : index
+
+config.decl @loomify.dflash.ff_width : index
+
+config.decl @loomify.dflash.layer_count : index
+
+config.decl @loomify.dflash.block_rows : index
+
+config.decl @loomify.dflash.convolution_kernel : index
+
+config.decl @loomify.dflash.convolution_group : index
+
+func.decl pure @loomify.dflash.causal(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.sliding(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_q.weight.tag(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_q.weight.bytes(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_k.weight.tag(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_k.weight.bytes(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_v.weight.tag(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_v.weight.bytes(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_output.weight.tag(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_output.weight.bytes(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.ffn_gate.weight.tag(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.ffn_gate.weight.bytes(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.ffn_up.weight.tag(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.ffn_up.weight.bytes(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.ffn_down.weight.tag(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.ffn_down.weight.bytes(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_conv_proj.weight.tag(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.attn_conv_proj.weight.bytes(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.ffn_conv_proj.weight.tag(%layer: index) -> (index)
+
+func.decl pure @loomify.dflash.ffn_conv_proj.weight.bytes(%layer: index) -> (index)
+
+config.decl @loomify.dflash.span_capacity : index
+
+config.decl @loomify.attention.cache_capacity : index
+
+config.decl @loomify.attention.pool_capacity : index
+
+kernel.decl @qwen38_dflash_query_prepare(%tokens: index, %spans: index) launch(%capacity: index, %epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @qwen38_dflash_block_prepare(%tokens: index, %spans: index) launch(%capacity: index, %epoch: buffer, %key: buffer, %value: buffer, %weight: buffer, %cache: buffer)
+
+kernel.decl @qwen38_dflash_attention(%tokens: index, %spans: index, %local: i1, %causal: i1) launch(%capacity: index, %local_window: i1, %causal_mask: i1, %epoch: buffer, %rows: buffer, %layer_origin: offset, %query: buffer, %block_cache: buffer, %context: buffer, %output: buffer)
+
+kernel.decl @qwen38_dflash_convolve_prepare(%blocks: index) launch(%blocks_value: index, %epoch: buffer, %input: buffer, %dynamic: buffer, %base: buffer, %output: buffer)
+
+kernel.decl @qwen38_dflash_convolve_finish(%blocks: index) launch(%blocks_value: index, %epoch: buffer, %input: buffer, %dynamic: buffer, %base: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_value: index, %count: buffer, %source: buffer, %residual: buffer)
+
+kernel.decl @llm.projection.active_swiglu(%capacity: index, %width: index) launch(%capacity_value: index, %width_value: index, %count: buffer, %gate: buffer, %up: buffer, %output: buffer)
+
+command.def @loomify.dflash.layer(%tokens: index, %spans: index, %layer: index, %layer_origin: offset) launch(%parameters: buffer, %epoch: buffer, %rows: buffer, %context: buffer, %residual: buffer) {
+  %zero = index.constant 0 : index
+  %matrix = index.constant 1 : index
+  %word = index.constant 4 : offset
+  %hidden = config.get @loomify.dflash.hidden : index
+  %head = config.get @loomify.dflash.head_width : index
+  %qh = config.get @loomify.dflash.query_heads : index
+  %kh = config.get @loomify.dflash.kv_heads : index
+  %qw = index.mul %qh, %head : index
+  %kv = index.mul %kh, %head : index
+  %ff = config.get @loomify.dflash.ff_width : index
+  %taps = config.get @loomify.dflash.convolution_kernel : index
+  %has_conv = index.cmp ne, %taps, %zero : index
+  %physical = func.call pure @llm.projection.matrix_output_rows(%tokens) : (index) -> (index)
+  %attn_q_tag = func.call pure @loomify.dflash.attn_q.weight.tag(%layer) : (index) -> (index)
+  %attn_q_bytes = func.call pure @loomify.dflash.attn_q.weight.bytes(%layer) : (index) -> (index)
+  %attn_q_weight = command.parameter %parameters, "blk.{}.attn_q.weight"[%layer] : view<[%attn_q_bytes]xi8>
+  %attn_k_tag = func.call pure @loomify.dflash.attn_k.weight.tag(%layer) : (index) -> (index)
+  %attn_k_bytes = func.call pure @loomify.dflash.attn_k.weight.bytes(%layer) : (index) -> (index)
+  %attn_k_weight = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<[%attn_k_bytes]xi8>
+  %attn_v_tag = func.call pure @loomify.dflash.attn_v.weight.tag(%layer) : (index) -> (index)
+  %attn_v_bytes = func.call pure @loomify.dflash.attn_v.weight.bytes(%layer) : (index) -> (index)
+  %attn_v_weight = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<[%attn_v_bytes]xi8>
+  %attn_o_tag = func.call pure @loomify.dflash.attn_output.weight.tag(%layer) : (index) -> (index)
+  %attn_o_bytes = func.call pure @loomify.dflash.attn_output.weight.bytes(%layer) : (index) -> (index)
+  %attn_o_weight = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%attn_o_bytes]xi8>
+  %gate_tag = func.call pure @loomify.dflash.ffn_gate.weight.tag(%layer) : (index) -> (index)
+  %gate_bytes = func.call pure @loomify.dflash.ffn_gate.weight.bytes(%layer) : (index) -> (index)
+  %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gate_bytes]xi8>
+  %up_tag = func.call pure @loomify.dflash.ffn_up.weight.tag(%layer) : (index) -> (index)
+  %up_bytes = func.call pure @loomify.dflash.ffn_up.weight.bytes(%layer) : (index) -> (index)
+  %up_weight = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%up_bytes]xi8>
+  %down_tag = func.call pure @loomify.dflash.ffn_down.weight.tag(%layer) : (index) -> (index)
+  %down_bytes = func.call pure @loomify.dflash.ffn_down.weight.bytes(%layer) : (index) -> (index)
+  %down_weight = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%down_bytes]xi8>
+  %norm_a = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
+  %norm_q = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%head]xf32>
+  %norm_k = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%head]xf32>
+  %norm_f = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+  %normalized_elements = index.mul %tokens, %hidden : index
+  %normalized_bytes = index.scale %normalized_elements, %word : index, offset -> offset
+  %normalized = buffer.alloca<global> align(256) %normalized_bytes : buffer
+  %q_elements = index.mul %physical, %qw : index
+  %q_bytes = index.scale %q_elements, %word : index, offset -> offset
+  %q = buffer.alloca<global> align(256) %q_bytes : buffer
+  %q_rotated_elements = index.mul %tokens, %qw : index
+  %q_rotated_bytes = index.scale %q_rotated_elements, %word : index, offset -> offset
+  %q_rotated = buffer.alloca<global> align(256) %q_rotated_bytes : buffer
+  %k_elements = index.mul %physical, %kv : index
+  %k_bytes = index.scale %k_elements, %word : index, offset -> offset
+  %k = buffer.alloca<global> align(256) %k_bytes : buffer
+  %v_elements = index.mul %physical, %kv : index
+  %v_bytes = index.scale %v_elements, %word : index, offset -> offset
+  %v = buffer.alloca<global> align(256) %v_bytes : buffer
+  %block_cache_elements = index.mul %tokens, %kv : index
+  %block_cache_bytes = index.scale %block_cache_elements, %word : index, offset -> offset
+  %block_cache = buffer.alloca<global> align(256) %block_cache_bytes : buffer
+  %attended_elements = index.mul %tokens, %qw : index
+  %attended_bytes = index.scale %attended_elements, %word : index, offset -> offset
+  %attended = buffer.alloca<global> align(256) %attended_bytes : buffer
+  %projection_elements = index.mul %physical, %hidden : index
+  %projection_bytes = index.scale %projection_elements, %word : index, offset -> offset
+  %projection = buffer.alloca<global> align(256) %projection_bytes : buffer
+  %gate_elements = index.mul %physical, %ff : index
+  %gate_scratch_bytes = index.scale %gate_elements, %word : index, offset -> offset
+  %gate = buffer.alloca<global> align(256) %gate_scratch_bytes : buffer
+  %up_elements = index.mul %physical, %ff : index
+  %up_scratch_bytes = index.scale %up_elements, %word : index, offset -> offset
+  %up = buffer.alloca<global> align(256) %up_scratch_bytes : buffer
+  %activated_elements = index.mul %tokens, %ff : index
+  %activated_bytes = index.scale %activated_elements, %word : index, offset -> offset
+  %activated = buffer.alloca<global> align(256) %activated_bytes : buffer
+  kernel.launch @qwen38_dflash_norm[%tokens](%tokens, %epoch, %residual, %norm_a, %normalized) : [index](index, buffer, buffer, view<[%hidden]xf32>, buffer)
+  %attention_input, %attention_dynamic, %attention_base = scf.if %has_conv -> (buffer, buffer, buffer) {
+    %attention_group = config.get @loomify.dflash.convolution_group : index
+    %attention_groups = index.div %hidden, %attention_group : index
+    %attention_branches = index.constant 2 : index
+    %attention_branches_taps = index.mul %attention_branches, %taps : index
+    %attention_coeff = index.mul %attention_branches_taps, %attention_groups : index
+    %attention_base_size = index.mul %attention_branches_taps, %hidden : index
+    %attn_conv_tag = func.call pure @loomify.dflash.attn_conv_proj.weight.tag(%layer) : (index) -> (index)
+    %attn_conv_bytes = func.call pure @loomify.dflash.attn_conv_proj.weight.bytes(%layer) : (index) -> (index)
+    %attn_conv_weight = command.parameter %parameters, "blk.{}.attn_conv_proj.weight"[%layer] : view<[%attn_conv_bytes]xi8>
+    %attention_base_view = command.parameter %parameters, "blk.{}.attn_conv_base"[%layer] : view<[%attention_base_size]xf32>
+    %attention_coefficients_elements = index.mul %physical, %attention_coeff : index
+    %attention_coefficients_bytes = index.scale %attention_coefficients_elements, %word : index, offset -> offset
+    %attention_coefficients = buffer.alloca<global> align(256) %attention_coefficients_bytes : buffer
+    %attention_convolved_elements = index.mul %tokens, %hidden : index
+    %attention_convolved_bytes = index.scale %attention_convolved_elements, %word : index, offset -> offset
+    %attention_convolved = buffer.alloca<global> align(256) %attention_convolved_bytes : buffer
+    template.apply<@llm.projection.dense>(%matrix, %tokens, %hidden, %attention_coeff, %attn_conv_tag, %attn_conv_bytes, %epoch, %normalized, %attn_conv_weight, %attention_coefficients) : (index, index, index, index, index, index, buffer, buffer, view<[%attn_conv_bytes]xi8>, buffer)
+    kernel.launch @qwen38_dflash_convolve_prepare[%spans](%spans, %epoch, %normalized, %attention_coefficients, %attention_base_view, %attention_convolved) : [index](index, buffer, buffer, buffer, view<[%attention_base_size]xf32>, buffer)
+    %attention_base_buffer = command.parameter.base %attention_base_view : view<[%attention_base_size]xf32> -> buffer
+    scf.yield %attention_convolved, %attention_coefficients, %attention_base_buffer : buffer, buffer, buffer
+  } else {
+    scf.yield %normalized, %normalized, %normalized : buffer, buffer, buffer
+  }
+  template.apply<@llm.projection.dense>(%matrix, %tokens, %hidden, %qw, %attn_q_tag, %attn_q_bytes, %epoch, %attention_input, %attn_q_weight, %q) : (index, index, index, index, index, index, buffer, buffer, view<[%attn_q_bytes]xi8>, buffer)
+  template.apply<@llm.projection.dense>(%matrix, %tokens, %hidden, %kv, %attn_k_tag, %attn_k_bytes, %epoch, %attention_input, %attn_k_weight, %k) : (index, index, index, index, index, index, buffer, buffer, view<[%attn_k_bytes]xi8>, buffer)
+  template.apply<@llm.projection.dense>(%matrix, %tokens, %hidden, %kv, %attn_v_tag, %attn_v_bytes, %epoch, %attention_input, %attn_v_weight, %v) : (index, index, index, index, index, index, buffer, buffer, view<[%attn_v_bytes]xi8>, buffer)
+  kernel.launch @qwen38_dflash_query_prepare[%tokens, %spans](%tokens, %epoch, %q, %norm_q, %q_rotated) : [index, index](index, buffer, buffer, view<[%head]xf32>, buffer)
+  kernel.launch @qwen38_dflash_block_prepare[%tokens, %spans](%tokens, %epoch, %k, %v, %norm_k, %block_cache) : [index, index](index, buffer, buffer, buffer, view<[%head]xf32>, buffer)
+  %local_id = func.call pure @loomify.dflash.sliding(%layer) : (index) -> (index)
+  %local = index.cmp ne, %local_id, %zero : index
+  %causal_id = func.call pure @loomify.dflash.causal(%layer) : (index) -> (index)
+  %causal = index.cmp ne, %causal_id, %zero : index
+  kernel.launch @qwen38_dflash_attention[%tokens, %spans, %local, %causal](%tokens, %local, %causal, %epoch, %rows, %layer_origin, %q_rotated, %block_cache, %context, %attended) : [index, index, i1, i1](index, i1, i1, buffer, buffer, offset, buffer, buffer, buffer, buffer)
+  template.apply<@llm.projection.dense>(%matrix, %tokens, %qw, %hidden, %attn_o_tag, %attn_o_bytes, %epoch, %attended, %attn_o_weight, %projection) : (index, index, index, index, index, index, buffer, buffer, view<[%attn_o_bytes]xi8>, buffer)
+  scf.if %has_conv {
+    kernel.launch @qwen38_dflash_convolve_finish[%spans](%spans, %epoch, %projection, %attention_dynamic, %attention_base, %residual) : [index](index, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    kernel.launch @llm.decoder.residual[%tokens, %hidden](%hidden, %epoch, %projection, %residual) : [index, index](index, buffer, buffer, buffer)
+  }
+
+  kernel.launch @qwen38_dflash_norm[%tokens](%tokens, %epoch, %residual, %norm_f, %normalized) : [index](index, buffer, buffer, view<[%hidden]xf32>, buffer)
+  %ffn_input, %ffn_dynamic, %ffn_base = scf.if %has_conv -> (buffer, buffer, buffer) {
+    %ffn_group = config.get @loomify.dflash.convolution_group : index
+    %ffn_groups = index.div %hidden, %ffn_group : index
+    %ffn_branches = index.constant 2 : index
+    %ffn_branches_taps = index.mul %ffn_branches, %taps : index
+    %ffn_coeff = index.mul %ffn_branches_taps, %ffn_groups : index
+    %ffn_base_size = index.mul %ffn_branches_taps, %hidden : index
+    %ffn_conv_tag = func.call pure @loomify.dflash.ffn_conv_proj.weight.tag(%layer) : (index) -> (index)
+    %ffn_conv_bytes = func.call pure @loomify.dflash.ffn_conv_proj.weight.bytes(%layer) : (index) -> (index)
+    %ffn_conv_weight = command.parameter %parameters, "blk.{}.ffn_conv_proj.weight"[%layer] : view<[%ffn_conv_bytes]xi8>
+    %ffn_base_view = command.parameter %parameters, "blk.{}.ffn_conv_base"[%layer] : view<[%ffn_base_size]xf32>
+    %ffn_coefficients_elements = index.mul %physical, %ffn_coeff : index
+    %ffn_coefficients_bytes = index.scale %ffn_coefficients_elements, %word : index, offset -> offset
+    %ffn_coefficients = buffer.alloca<global> align(256) %ffn_coefficients_bytes : buffer
+    %ffn_convolved_elements = index.mul %tokens, %hidden : index
+    %ffn_convolved_bytes = index.scale %ffn_convolved_elements, %word : index, offset -> offset
+    %ffn_convolved = buffer.alloca<global> align(256) %ffn_convolved_bytes : buffer
+    template.apply<@llm.projection.dense>(%matrix, %tokens, %hidden, %ffn_coeff, %ffn_conv_tag, %ffn_conv_bytes, %epoch, %normalized, %ffn_conv_weight, %ffn_coefficients) : (index, index, index, index, index, index, buffer, buffer, view<[%ffn_conv_bytes]xi8>, buffer)
+    kernel.launch @qwen38_dflash_convolve_prepare[%spans](%spans, %epoch, %normalized, %ffn_coefficients, %ffn_base_view, %ffn_convolved) : [index](index, buffer, buffer, buffer, view<[%ffn_base_size]xf32>, buffer)
+    %ffn_base_buffer = command.parameter.base %ffn_base_view : view<[%ffn_base_size]xf32> -> buffer
+    scf.yield %ffn_convolved, %ffn_coefficients, %ffn_base_buffer : buffer, buffer, buffer
+  } else {
+    scf.yield %normalized, %normalized, %normalized : buffer, buffer, buffer
+  }
+  template.apply<@llm.projection.dense>(%matrix, %tokens, %hidden, %ff, %gate_tag, %gate_bytes, %epoch, %ffn_input, %gate_weight, %gate) : (index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, buffer)
+  template.apply<@llm.projection.dense>(%matrix, %tokens, %hidden, %ff, %up_tag, %up_bytes, %epoch, %ffn_input, %up_weight, %up) : (index, index, index, index, index, index, buffer, buffer, view<[%up_bytes]xi8>, buffer)
+  kernel.launch @llm.projection.active_swiglu[%tokens, %ff](%tokens, %ff, %epoch, %gate, %up, %activated) : [index, index](index, index, buffer, buffer, buffer, buffer)
+  template.apply<@llm.projection.dense>(%matrix, %tokens, %ff, %hidden, %down_tag, %down_bytes, %epoch, %activated, %down_weight, %projection) : (index, index, index, index, index, index, buffer, buffer, view<[%down_bytes]xi8>, buffer)
+  scf.if %has_conv {
+    kernel.launch @qwen38_dflash_convolve_finish[%spans](%spans, %epoch, %projection, %ffn_dynamic, %ffn_base, %residual) : [index](index, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    kernel.launch @llm.decoder.residual[%tokens, %hidden](%hidden, %epoch, %projection, %residual) : [index, index](index, buffer, buffer, buffer)
+  }
+  command.return
+}
+
+command.def @loomify.dflash.transform() launch(%parameters: buffer, %epoch: buffer, %rows: buffer, %context: buffer, %embedding: buffer, %normalized: buffer) {
+  %spans = config.get @loomify.dflash.span_capacity : index
+  %block = config.get @loomify.dflash.block_rows : index
+  %tokens = index.mul %spans, %block : index
+  %layers = config.get @loomify.dflash.layer_count : index
+  %logical = config.get @loomify.attention.cache_capacity : index
+  %pool = config.get @loomify.attention.pool_capacity : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %paged = index.cmp ne, %pool, %zero : index
+  %storage = scf.select %paged, %pool, %logical : index
+  %head = config.get @loomify.dflash.head_width : index
+  %kv_heads = config.get @loomify.dflash.kv_heads : index
+  %kv = index.mul %head, %kv_heads : index
+  %kv_elements = index.mul %storage, %kv : index
+  %word = index.constant 4 : offset
+  %layer_bytes = index.scale %kv_elements, %word : index, offset -> offset
+  scf.for %layer = [%zero to %layers step %one] unroll {
+    %origin = index.scale %layer, %layer_bytes : index, offset -> offset
+    command.launch @loomify.dflash.layer[%tokens, %spans, %layer, %origin](%parameters, %epoch, %rows, %context, %embedding) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer)
+  }
+  %hidden = config.get @loomify.dflash.hidden : index
+  %output_norm = command.parameter %parameters, "output_norm.weight" : view<[%hidden]xf32>
+  kernel.launch @qwen38_dflash_norm[%tokens](%tokens, %epoch, %embedding, %output_norm, %normalized) : [index](index, buffer, buffer, view<[%hidden]xf32>, buffer)
+  command.return
+}
