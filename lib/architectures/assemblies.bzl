@@ -93,6 +93,7 @@ _LEGACY_GEMMA_PROGRAMS = [
 ]
 
 _LEGACY_GEMMA_KERNELS = [
+    "//lib/kernels/attention:softcapped_h256.loom",
     "//lib/kernels/gemma3:implementation_sources",
     "//lib/kernels/selection:softcap.loom",
     "//lib/kernels/publication:epoch_two_stops.loom",

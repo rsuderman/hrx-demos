@@ -24,6 +24,10 @@ kernel.decl @llm.gemma.prepare_plain_qk(%rows: index, %heads: index) launch(%sca
 
 kernel.decl @llm.attention.attend_scaled_rows_with_softcap(%rows: index, %heads: index) launch(%cap: f32, %C: index, %qh: index, %kh: index, %capacity: index, %window: index, %scale: f32, %pool: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %strict_count: i1, %head_gate: i1, %gate_origin: offset, %gate: buffer)
 
+kernel.decl @llm.attention.softcapped_h256(%launch_rows: index, %launch_parts: index) launch(%rows: index, %parts: index, %capacity: index, %window: index, %pool: index, %ko: offset, %vo: offset, %mo: offset, %co: offset, %cap: f32, %scale: f32, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %out: buffer, %partials: buffer)
+
+kernel.decl @llm.attention.softcapped_h256_merge() launch(%parts: index, %partials: buffer, %out: buffer)
+
 template.decl @llm.gemma.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset, %head_norm: i1, %branch_norm: i1, %query_scale: f32, %cap: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer)
 
 command.def @loomify.gemma3.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
@@ -93,11 +97,34 @@ template.def<@llm.gemma.attention> @llm_gemma_attention(%layer: index, %phase: i
   %capped = scalar.cmpf ogt, %cap, %zero_float : f32
   %h256 = index.constant 256 : index
   %other_width = index.cmp ne, %h, %h256 : index
-  %scalar_path = scalar.ori %capped, %other_width : i1
-  scf.if %scalar_path {
-    kernel.launch @llm.attention.attend_scaled_rows_with_softcap[%rows, %qh](%cap, %rows, %qh, %kh, %capacity, %window, %normal_scale, %pool, %row_stride, %key_origin, %value_origin, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended, %strict_count, %head_gate, %origin, %query) : [index, index](f32, index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
+  %sixteen = index.constant 16 : index
+  %eight = index.constant 8 : index
+  %query_geometry = index.cmp eq, %qh, %sixteen : index
+  %key_geometry = index.cmp eq, %kh, %eight : index
+  %h256_geometry = index.cmp eq, %h, %h256 : index
+  %gqa = scalar.andi %query_geometry, %key_geometry : i1
+  %geometry = scalar.andi %gqa, %h256_geometry : i1
+  %tiled = scalar.andi %capped, %geometry : i1
+  scf.if %tiled {
+    %decode = index.cmp eq, %rows, %one_layer : index
+    %parts = scf.select %decode, %eight, %one_layer : index
+    // The split path owns one row and a padded 264-F32 record per head and
+    // partition. Direct prefill writes only its output and uses no records.
+    %record_bytes = index.constant 135168 : offset
+    %dummy_bytes = index.constant 16 : offset
+    %bytes = scf.select %decode, %record_bytes, %dummy_bytes : offset
+    %partials = buffer.alloca<global> align(256) %bytes : buffer
+    kernel.launch @llm.attention.softcapped_h256[%rows, %parts](%rows, %parts, %capacity, %window, %pool, %key_origin, %value_origin, %map_origin, %control_origin, %cap, %normal_scale, %control, %map, %query, %cache, %attended, %partials) : [index, index](index, index, index, index, index, offset, offset, offset, offset, f32, f32, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %decode {
+      kernel.launch @llm.attention.softcapped_h256_merge(%parts, %partials, %attended) : (index, buffer, buffer)
+    }
   } else {
-    template.apply<@llm.attention.attend_h256>(%rows, %qh, %kh, %capacity, %window, %normal_scale, %pool, %row_stride, %key_origin, %value_origin, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended, %strict_count, %head_gate, %origin, %query) : (index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
+    %scalar_path = scalar.ori %capped, %other_width : i1
+    scf.if %scalar_path {
+      kernel.launch @llm.attention.attend_scaled_rows_with_softcap[%rows, %qh](%cap, %rows, %qh, %kh, %capacity, %window, %normal_scale, %pool, %row_stride, %key_origin, %value_origin, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended, %strict_count, %head_gate, %origin, %query) : [index, index](f32, index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
+    } else {
+      template.apply<@llm.attention.attend_h256>(%rows, %qh, %kh, %capacity, %window, %normal_scale, %pool, %row_stride, %key_origin, %value_origin, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %attended, %strict_count, %head_gate, %origin, %query) : (index, index, index, index, index, f32, index, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, i1, offset, buffer)
+    }
   }
   template.apply<@llm.projection.policy_rows>(%policy, %rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %projected) : (index, index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)
   %result = scf.if %branch_norm -> (buffer) {
