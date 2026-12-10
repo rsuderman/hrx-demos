@@ -1304,9 +1304,39 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_pre
 // The paired-head specialization preserves its two query tiles per workgroup.
 target.decl @llm.platform.target.tuned_wave32
 
-template.decl @llm.platform.attention.flash2_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %query_tiles: index, %masked_staging: i1, %head_width: index)
+// The ordinary donor keeps one F16 component. The continuation schedule
+// retains the residual for both QK and scaled softmax-value accumulation.
+func.def inline @llm.attention.flash2_low(%raw: vector<16xf32>, %high: vector<16xf16>, %residual: i1) -> (vector<16xf16>) {
+  %low = scf.if %residual -> (vector<16xf16>) {
+    %wide = vector.extf %high : vector<16xf16> to vector<16xf32>
+    %error = vector.subf %raw, %wide : vector<16xf32>
+    %half = vector.fptrunc %error : vector<16xf32> to vector<16xf16>
+    scf.yield %half : vector<16xf16>
+  } else {
+    %zero = vector.splatf 0.0 : vector<16xf16>
+    scf.yield %zero : vector<16xf16>
+  }
+  func.return %low : vector<16xf16>
+}
 
-template.def<@llm.platform.attention.flash2_body> @llm_platform_attention_flash2_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %query_tiles: index, %masked_staging: i1, %head_width: index) {
+func.def inline @llm.attention.flash2_mma(%lhs: vector<16xf16>, %high: vector<16xf16>, %low: vector<16xf16>, %initial: vector<8xf32>, %residual: i1) -> (vector<8xf32>) {
+  %tile = index.constant 16 : index
+  %left = vector.fragment<lhs> %lhs shape [%tile, %tile] : vector<16xf16>
+  %right = vector.fragment<rhs> %high shape [%tile, %tile] : vector<16xf16>
+  %sum = vector.mma %left, %right, %initial : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  %out = scf.if %residual -> (vector<8xf32>) {
+    %right_low = vector.fragment<rhs> %low shape [%tile, %tile] : vector<16xf16>
+    %next = vector.mma %left, %right_low, %sum : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    scf.yield %next : vector<8xf32>
+  } else {
+    scf.yield %sum : vector<8xf32>
+  }
+  func.return %out : vector<8xf32>
+}
+
+template.decl @llm.platform.attention.flash2_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %query_tiles: index, %masked_staging: i1, %head_width: index, %scale: f32, %residual: i1)
+
+template.def<@llm.platform.attention.flash2_body> @llm_platform_attention_flash2_body(%tokens_arg: index, %context_arg: index, %pool_arg: index, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %arena: buffer, %out: buffer, %kv_heads: index, %group: index, %query_tiles: index, %masked_staging: i1, %head_width: index, %scale: f32, %residual: i1) {
   %c64_width = index.constant 64 : index
   %is_h128 = index.cmp ne, %head_width, %c64_width : index
   %fragment_width = index.constant 16 : index
@@ -1347,14 +1377,6 @@ template.def<@llm.platform.attention.flash2_body> @llm_platform_attention_flash2
   %d80r = index.constant 80 : index
   %d96r = index.constant 96 : index
   %d112r = index.constant 112 : index
-  %d0i = index.constant 0 : index
-  %d1i = index.constant 1 : index
-  %d2i = index.constant 2 : index
-  %d3i = index.constant 3 : index
-  %d4i = index.constant 4 : index
-  %d5i = index.constant 5 : index
-  %d6i = index.constant 6 : index
-  %d7i = index.constant 7 : index
   %kb0_row = index.constant 0 : index
   %kbo0 = scalar.constant 0 : i32
   %kb1_row = index.constant 16 : index
@@ -1435,48 +1457,64 @@ template.def<@llm.platform.attention.flash2_body> @llm_platform_attention_flash2
     %qraw0 = vector.load %q_view[%q_token, %head, %qc0, %c0] : view<[%tokens]x[%query_heads]x[%fragments]x16xf32> -> vector<16xf32>
     %qh0 = vector.fptrunc %qraw0 : vector<16xf32> to vector<16xf16>
     %qf0 = vector.fragment<rhs> %qh0 shape [%c16, %c16] : vector<16xf16>
+    %qlow0 = func.call @llm.attention.flash2_low(%qraw0, %qh0, %residual) : (vector<16xf32>, vector<16xf16>, i1) -> (vector<16xf16>)
+    %qlf0 = vector.fragment<rhs> %qlow0 shape [%c16, %c16] : vector<16xf16>
     %qc1 = index.constant 1 : index
     %qraw1 = vector.load %q_view[%q_token, %head, %qc1, %c0] : view<[%tokens]x[%query_heads]x[%fragments]x16xf32> -> vector<16xf32>
     %qh1 = vector.fptrunc %qraw1 : vector<16xf32> to vector<16xf16>
     %qf1 = vector.fragment<rhs> %qh1 shape [%c16, %c16] : vector<16xf16>
+    %qlow1 = func.call @llm.attention.flash2_low(%qraw1, %qh1, %residual) : (vector<16xf32>, vector<16xf16>, i1) -> (vector<16xf16>)
+    %qlf1 = vector.fragment<rhs> %qlow1 shape [%c16, %c16] : vector<16xf16>
     %qc2 = index.constant 2 : index
     %qraw2 = vector.load %q_view[%q_token, %head, %qc2, %c0] : view<[%tokens]x[%query_heads]x[%fragments]x16xf32> -> vector<16xf32>
     %qh2 = vector.fptrunc %qraw2 : vector<16xf32> to vector<16xf16>
     %qf2 = vector.fragment<rhs> %qh2 shape [%c16, %c16] : vector<16xf16>
+    %qlow2 = func.call @llm.attention.flash2_low(%qraw2, %qh2, %residual) : (vector<16xf32>, vector<16xf16>, i1) -> (vector<16xf16>)
+    %qlf2 = vector.fragment<rhs> %qlow2 shape [%c16, %c16] : vector<16xf16>
     %qc3 = index.constant 3 : index
     %qraw3 = vector.load %q_view[%q_token, %head, %qc3, %c0] : view<[%tokens]x[%query_heads]x[%fragments]x16xf32> -> vector<16xf32>
     %qh3 = vector.fptrunc %qraw3 : vector<16xf32> to vector<16xf16>
     %qf3 = vector.fragment<rhs> %qh3 shape [%c16, %c16] : vector<16xf16>
-    %qf4, %qf5, %qf6, %qf7 = scf.if %is_h128 -> (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>) {
+    %qlow3 = func.call @llm.attention.flash2_low(%qraw3, %qh3, %residual) : (vector<16xf32>, vector<16xf16>, i1) -> (vector<16xf16>)
+    %qlf3 = vector.fragment<rhs> %qlow3 shape [%c16, %c16] : vector<16xf16>
+    %qf4, %qf5, %qf6, %qf7, %qlf4, %qlf5, %qlf6, %qlf7 = scf.if %is_h128 -> (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>) {
       %qc4 = index.constant 4 : index
       %qraw4 = vector.load %q_view[%q_token, %head, %qc4, %c0] : view<[%tokens]x[%query_heads]x[%fragments]x16xf32> -> vector<16xf32>
       %qh4 = vector.fptrunc %qraw4 : vector<16xf32> to vector<16xf16>
       %qf4 = vector.fragment<rhs> %qh4 shape [%c16, %c16] : vector<16xf16>
+      %qlow4 = func.call @llm.attention.flash2_low(%qraw4, %qh4, %residual) : (vector<16xf32>, vector<16xf16>, i1) -> (vector<16xf16>)
+      %qlf4 = vector.fragment<rhs> %qlow4 shape [%c16, %c16] : vector<16xf16>
       %qc5 = index.constant 5 : index
       %qraw5 = vector.load %q_view[%q_token, %head, %qc5, %c0] : view<[%tokens]x[%query_heads]x[%fragments]x16xf32> -> vector<16xf32>
       %qh5 = vector.fptrunc %qraw5 : vector<16xf32> to vector<16xf16>
       %qf5 = vector.fragment<rhs> %qh5 shape [%c16, %c16] : vector<16xf16>
+      %qlow5 = func.call @llm.attention.flash2_low(%qraw5, %qh5, %residual) : (vector<16xf32>, vector<16xf16>, i1) -> (vector<16xf16>)
+      %qlf5 = vector.fragment<rhs> %qlow5 shape [%c16, %c16] : vector<16xf16>
       %qc6 = index.constant 6 : index
       %qraw6 = vector.load %q_view[%q_token, %head, %qc6, %c0] : view<[%tokens]x[%query_heads]x[%fragments]x16xf32> -> vector<16xf32>
       %qh6 = vector.fptrunc %qraw6 : vector<16xf32> to vector<16xf16>
       %qf6 = vector.fragment<rhs> %qh6 shape [%c16, %c16] : vector<16xf16>
+      %qlow6 = func.call @llm.attention.flash2_low(%qraw6, %qh6, %residual) : (vector<16xf32>, vector<16xf16>, i1) -> (vector<16xf16>)
+      %qlf6 = vector.fragment<rhs> %qlow6 shape [%c16, %c16] : vector<16xf16>
       %qc7 = index.constant 7 : index
       %qraw7 = vector.load %q_view[%q_token, %head, %qc7, %c0] : view<[%tokens]x[%query_heads]x[%fragments]x16xf32> -> vector<16xf32>
       %qh7 = vector.fptrunc %qraw7 : vector<16xf32> to vector<16xf16>
       %qf7 = vector.fragment<rhs> %qh7 shape [%c16, %c16] : vector<16xf16>
-      scf.yield %qf4, %qf5, %qf6, %qf7 : vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>
+      %qlow7 = func.call @llm.attention.flash2_low(%qraw7, %qh7, %residual) : (vector<16xf32>, vector<16xf16>, i1) -> (vector<16xf16>)
+      %qlf7 = vector.fragment<rhs> %qlow7 shape [%c16, %c16] : vector<16xf16>
+      scf.yield %qf4, %qf5, %qf6, %qf7, %qlf4, %qlf5, %qlf6, %qlf7 : vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>
     } else {
       %zero = vector.splatf 0.0 : vector<16xf16>
       %empty = vector.fragment<rhs> %zero shape [%c16, %c16] : vector<16xf16>
-      scf.yield %empty, %empty, %empty, %empty : vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>
+      scf.yield %empty, %empty, %empty, %empty, %empty, %empty, %empty, %empty : vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<16xf16>
     }
     %zero8 = vector.splatf 0.0 : vector<8xf32>
     %init = vector.fragment<init> %zero8 shape [%c16, %c16] : vector<8xf32>
     %zero_f = scalar.constant 0.0 : f32
     %neg_big = scalar.constant -3.0000000000000001e+38 : f32
-    %scale_h128 = scalar.constant 0.088388347648318447 : f32
-    %scale_h64 = scalar.constant 0.125 : f32
-    %scale = scf.select %is_h128, %scale_h128, %scale_h64 : f32
+    %p_rescale = scalar.constant 4096.0 : f32
+    %p_unit = scalar.constant 1.0 : f32
+    %p_scale = scf.select %residual, %p_rescale, %p_unit : f32
     %scale_v = vector.splat %scale : vector<8xf32>
     %neg_v = vector.splat %neg_big : vector<8xf32>
     %zero_v8 = vector.splatf 0.0 : vector<8xf32>
@@ -1549,22 +1587,22 @@ template.def<@llm.platform.attention.flash2_body> @llm_platform_attention_flash2
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
       %tf32 = index.cast %tile_first : index to i32
       %kl0_0 = vector.fragment.load<lhs> %k_view[%kb0_row, %d0] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-      %s0_0 = vector.mma %kl0_0, %qf0, %init : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %s0_0 = func.call @llm.attention.flash2_mma(%kl0_0, %qf0, %qlf0, %init, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %kl0_1 = vector.fragment.load<lhs> %k_view[%kb0_row, %d1] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-      %s0_1 = vector.mma %kl0_1, %qf1, %s0_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %s0_1 = func.call @llm.attention.flash2_mma(%kl0_1, %qf1, %qlf1, %s0_0, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %kl0_2 = vector.fragment.load<lhs> %k_view[%kb0_row, %d2] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-      %s0_2 = vector.mma %kl0_2, %qf2, %s0_1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %s0_2 = func.call @llm.attention.flash2_mma(%kl0_2, %qf2, %qlf2, %s0_1, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %kl0_3 = vector.fragment.load<lhs> %k_view[%kb0_row, %d3] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-      %s0_3 = vector.mma %kl0_3, %qf3, %s0_2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %s0_3 = func.call @llm.attention.flash2_mma(%kl0_3, %qf3, %qlf3, %s0_2, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %score0 = scf.if %is_h128 -> (vector<8xf32>) {
         %kl0_4 = vector.fragment.load<lhs> %k_view[%kb0_row, %d4] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-        %s0_4 = vector.mma %kl0_4, %qf4, %s0_3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %s0_4 = func.call @llm.attention.flash2_mma(%kl0_4, %qf4, %qlf4, %s0_3, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %kl0_5 = vector.fragment.load<lhs> %k_view[%kb0_row, %d5] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-        %s0_5 = vector.mma %kl0_5, %qf5, %s0_4 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %s0_5 = func.call @llm.attention.flash2_mma(%kl0_5, %qf5, %qlf5, %s0_4, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %kl0_6 = vector.fragment.load<lhs> %k_view[%kb0_row, %d6] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-        %s0_6 = vector.mma %kl0_6, %qf6, %s0_5 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %s0_6 = func.call @llm.attention.flash2_mma(%kl0_6, %qf6, %qlf6, %s0_5, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %kl0_7 = vector.fragment.load<lhs> %k_view[%kb0_row, %d7] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-        %s0_7 = vector.mma %kl0_7, %qf7, %s0_6 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %s0_7 = func.call @llm.attention.flash2_mma(%kl0_7, %qf7, %qlf7, %s0_6, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         scf.yield %s0_7 : vector<8xf32>
       } else {
         scf.yield %s0_3 : vector<8xf32>
@@ -1580,22 +1618,22 @@ template.def<@llm.platform.attention.flash2_body> @llm_platform_attention_flash2
       %masked0 = vector.select %valid0, %sc0, %neg_v : vector<8xf32>
       %lmax0 = vector.reduce<maxnumf> %masked0, %neg_big : vector<8xf32>, f32
       %kl1_0 = vector.fragment.load<lhs> %k_view[%kb1_row, %d0] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-      %s1_0 = vector.mma %kl1_0, %qf0, %init : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %s1_0 = func.call @llm.attention.flash2_mma(%kl1_0, %qf0, %qlf0, %init, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %kl1_1 = vector.fragment.load<lhs> %k_view[%kb1_row, %d1] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-      %s1_1 = vector.mma %kl1_1, %qf1, %s1_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %s1_1 = func.call @llm.attention.flash2_mma(%kl1_1, %qf1, %qlf1, %s1_0, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %kl1_2 = vector.fragment.load<lhs> %k_view[%kb1_row, %d2] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-      %s1_2 = vector.mma %kl1_2, %qf2, %s1_1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %s1_2 = func.call @llm.attention.flash2_mma(%kl1_2, %qf2, %qlf2, %s1_1, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %kl1_3 = vector.fragment.load<lhs> %k_view[%kb1_row, %d3] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-      %s1_3 = vector.mma %kl1_3, %qf3, %s1_2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %s1_3 = func.call @llm.attention.flash2_mma(%kl1_3, %qf3, %qlf3, %s1_2, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %score1 = scf.if %is_h128 -> (vector<8xf32>) {
         %kl1_4 = vector.fragment.load<lhs> %k_view[%kb1_row, %d4] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-        %s1_4 = vector.mma %kl1_4, %qf4, %s1_3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %s1_4 = func.call @llm.attention.flash2_mma(%kl1_4, %qf4, %qlf4, %s1_3, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %kl1_5 = vector.fragment.load<lhs> %k_view[%kb1_row, %d5] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-        %s1_5 = vector.mma %kl1_5, %qf5, %s1_4 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %s1_5 = func.call @llm.attention.flash2_mma(%kl1_5, %qf5, %qlf5, %s1_4, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %kl1_6 = vector.fragment.load<lhs> %k_view[%kb1_row, %d6] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-        %s1_6 = vector.mma %kl1_6, %qf6, %s1_5 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %s1_6 = func.call @llm.attention.flash2_mma(%kl1_6, %qf6, %qlf6, %s1_5, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %kl1_7 = vector.fragment.load<lhs> %k_view[%kb1_row, %d7] shape [%c16, %c16] : view<32x[%k_columns]xf16> -> vector<16xf16>
-        %s1_7 = vector.mma %kl1_7, %qf7, %s1_6 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %s1_7 = func.call @llm.attention.flash2_mma(%kl1_7, %qf7, %qlf7, %s1_6, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         scf.yield %s1_7 : vector<8xf32>
       } else {
         scf.yield %s1_3 : vector<8xf32>
@@ -1623,54 +1661,16 @@ template.def<@llm.platform.attention.flash2_body> @llm_platform_attention_flash2
       %pe0 = vector.expf<afn> %sh0 : vector<8xf32>
       %p0 = vector.select %valid0, %pe0, %zero_v8 : vector<8xf32>
       %ls0 = vector.reduce<addf> %p0, %zero_f : vector<8xf32>, f32
-      %pi0_0 = vector.extract %p0[%d0i] : vector<8xf32> -> f32
-      %po0_0, %pu0_0 = kernel.subgroup.shuffle<xor> %pi0_0, %exchange, %width : f32, i32, i32
-      %pi0_1 = vector.extract %p0[%d1i] : vector<8xf32> -> f32
-      %po0_1, %pu0_1 = kernel.subgroup.shuffle<xor> %pi0_1, %exchange, %width : f32, i32, i32
-      %pi0_2 = vector.extract %p0[%d2i] : vector<8xf32> -> f32
-      %po0_2, %pu0_2 = kernel.subgroup.shuffle<xor> %pi0_2, %exchange, %width : f32, i32, i32
-      %pi0_3 = vector.extract %p0[%d3i] : vector<8xf32> -> f32
-      %po0_3, %pu0_3 = kernel.subgroup.shuffle<xor> %pi0_3, %exchange, %width : f32, i32, i32
-      %pi0_4 = vector.extract %p0[%d4i] : vector<8xf32> -> f32
-      %po0_4, %pu0_4 = kernel.subgroup.shuffle<xor> %pi0_4, %exchange, %width : f32, i32, i32
-      %pi0_5 = vector.extract %p0[%d5i] : vector<8xf32> -> f32
-      %po0_5, %pu0_5 = kernel.subgroup.shuffle<xor> %pi0_5, %exchange, %width : f32, i32, i32
-      %pi0_6 = vector.extract %p0[%d6i] : vector<8xf32> -> f32
-      %po0_6, %pu0_6 = kernel.subgroup.shuffle<xor> %pi0_6, %exchange, %width : f32, i32, i32
-      %pi0_7 = vector.extract %p0[%d7i] : vector<8xf32> -> f32
-      %po0_7, %pu0_7 = kernel.subgroup.shuffle<xor> %pi0_7, %exchange, %width : f32, i32, i32
-      %partner0 = vector.from_elements %po0_0, %po0_1, %po0_2, %po0_3, %po0_4, %po0_5, %po0_6, %po0_7 : vector<8xf32>
-      %even0 = scf.select %hi_half, %partner0, %p0 : vector<8xf32>
-      %odd0 = scf.select %hi_half, %p0, %partner0 : vector<8xf32>
-      %pt0_f = vector.interleave<0> %even0, %odd0 : vector<8xf32>, vector<8xf32> -> vector<16xf32>
-      %pt0_h = vector.fptrunc %pt0_f : vector<16xf32> to vector<16xf16>
-      %pt0 = vector.fragment<rhs> %pt0_h shape [%c16, %c16] : vector<16xf16>
+      %ph0, %pl0 = func.call @llm.platform.attention.flash_probability_fragments(%p0, %hi_half, %residual, %p_scale) : (vector<8xf32>, i1, i1, f32) -> (vector<16xf16>, vector<16xf16>)
+      %pt0 = vector.fragment<rhs> %ph0 shape [%c16, %c16] : vector<16xf16>
+      %ptl0 = vector.fragment<rhs> %pl0 shape [%c16, %c16] : vector<16xf16>
       %sh1 = vector.subf %masked1, %m_new_v : vector<8xf32>
       %pe1 = vector.expf<afn> %sh1 : vector<8xf32>
       %p1 = vector.select %valid1, %pe1, %zero_v8 : vector<8xf32>
       %ls1 = vector.reduce<addf> %p1, %zero_f : vector<8xf32>, f32
-      %pi1_0 = vector.extract %p1[%d0i] : vector<8xf32> -> f32
-      %po1_0, %pu1_0 = kernel.subgroup.shuffle<xor> %pi1_0, %exchange, %width : f32, i32, i32
-      %pi1_1 = vector.extract %p1[%d1i] : vector<8xf32> -> f32
-      %po1_1, %pu1_1 = kernel.subgroup.shuffle<xor> %pi1_1, %exchange, %width : f32, i32, i32
-      %pi1_2 = vector.extract %p1[%d2i] : vector<8xf32> -> f32
-      %po1_2, %pu1_2 = kernel.subgroup.shuffle<xor> %pi1_2, %exchange, %width : f32, i32, i32
-      %pi1_3 = vector.extract %p1[%d3i] : vector<8xf32> -> f32
-      %po1_3, %pu1_3 = kernel.subgroup.shuffle<xor> %pi1_3, %exchange, %width : f32, i32, i32
-      %pi1_4 = vector.extract %p1[%d4i] : vector<8xf32> -> f32
-      %po1_4, %pu1_4 = kernel.subgroup.shuffle<xor> %pi1_4, %exchange, %width : f32, i32, i32
-      %pi1_5 = vector.extract %p1[%d5i] : vector<8xf32> -> f32
-      %po1_5, %pu1_5 = kernel.subgroup.shuffle<xor> %pi1_5, %exchange, %width : f32, i32, i32
-      %pi1_6 = vector.extract %p1[%d6i] : vector<8xf32> -> f32
-      %po1_6, %pu1_6 = kernel.subgroup.shuffle<xor> %pi1_6, %exchange, %width : f32, i32, i32
-      %pi1_7 = vector.extract %p1[%d7i] : vector<8xf32> -> f32
-      %po1_7, %pu1_7 = kernel.subgroup.shuffle<xor> %pi1_7, %exchange, %width : f32, i32, i32
-      %partner1 = vector.from_elements %po1_0, %po1_1, %po1_2, %po1_3, %po1_4, %po1_5, %po1_6, %po1_7 : vector<8xf32>
-      %even1 = scf.select %hi_half, %partner1, %p1 : vector<8xf32>
-      %odd1 = scf.select %hi_half, %p1, %partner1 : vector<8xf32>
-      %pt1_f = vector.interleave<0> %even1, %odd1 : vector<8xf32>, vector<8xf32> -> vector<16xf32>
-      %pt1_h = vector.fptrunc %pt1_f : vector<16xf32> to vector<16xf16>
-      %pt1 = vector.fragment<rhs> %pt1_h shape [%c16, %c16] : vector<16xf16>
+      %ph1, %pl1 = func.call @llm.platform.attention.flash_probability_fragments(%p1, %hi_half, %residual, %p_scale) : (vector<8xf32>, i1, i1, f32) -> (vector<16xf16>, vector<16xf16>)
+      %pt1 = vector.fragment<rhs> %ph1 shape [%c16, %c16] : vector<16xf16>
+      %ptl1 = vector.fragment<rhs> %pl1 shape [%c16, %c16] : vector<16xf16>
       %lsum_c0 = scalar.addf %ls0, %zero_f : f32
       %lsum_c1 = scalar.addf %lsum_c0, %ls1 : f32
       %lsum = scalar.addf %lsum_c1, %zero_f : f32
@@ -1681,45 +1681,45 @@ template.def<@llm.platform.attention.flash2_body> @llm_platform_attention_flash2
       %alpha_v = vector.splat %alpha : vector<8xf32>
       %os0 = vector.mulf %a0, %alpha_v : vector<8xf32>
       %vl0_0 = vector.fragment.load<lhs> %vt_view[%d0r, %kb0_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-      %on0_0 = vector.mma %vl0_0, %pt0, %os0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %on0_0 = func.call @llm.attention.flash2_mma(%vl0_0, %pt0, %ptl0, %os0, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %vl0_1 = vector.fragment.load<lhs> %vt_view[%d0r, %kb1_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-      %on0 = vector.mma %vl0_1, %pt1, %on0_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %on0 = func.call @llm.attention.flash2_mma(%vl0_1, %pt1, %ptl1, %on0_0, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %os1 = vector.mulf %a1, %alpha_v : vector<8xf32>
       %vl1_0 = vector.fragment.load<lhs> %vt_view[%d16r, %kb0_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-      %on1_0 = vector.mma %vl1_0, %pt0, %os1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %on1_0 = func.call @llm.attention.flash2_mma(%vl1_0, %pt0, %ptl0, %os1, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %vl1_1 = vector.fragment.load<lhs> %vt_view[%d16r, %kb1_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-      %on1 = vector.mma %vl1_1, %pt1, %on1_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %on1 = func.call @llm.attention.flash2_mma(%vl1_1, %pt1, %ptl1, %on1_0, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %os2 = vector.mulf %a2, %alpha_v : vector<8xf32>
       %vl2_0 = vector.fragment.load<lhs> %vt_view[%d32r, %kb0_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-      %on2_0 = vector.mma %vl2_0, %pt0, %os2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %on2_0 = func.call @llm.attention.flash2_mma(%vl2_0, %pt0, %ptl0, %os2, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %vl2_1 = vector.fragment.load<lhs> %vt_view[%d32r, %kb1_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-      %on2 = vector.mma %vl2_1, %pt1, %on2_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %on2 = func.call @llm.attention.flash2_mma(%vl2_1, %pt1, %ptl1, %on2_0, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %os3 = vector.mulf %a3, %alpha_v : vector<8xf32>
       %vl3_0 = vector.fragment.load<lhs> %vt_view[%d48r, %kb0_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-      %on3_0 = vector.mma %vl3_0, %pt0, %os3 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %on3_0 = func.call @llm.attention.flash2_mma(%vl3_0, %pt0, %ptl0, %os3, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %vl3_1 = vector.fragment.load<lhs> %vt_view[%d48r, %kb1_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-      %on3 = vector.mma %vl3_1, %pt1, %on3_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+      %on3 = func.call @llm.attention.flash2_mma(%vl3_1, %pt1, %ptl1, %on3_0, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
       %on4, %on5, %on6, %on7 = scf.if %is_h128 -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) {
         %os4 = vector.mulf %a4, %alpha_v : vector<8xf32>
         %vl4_0 = vector.fragment.load<lhs> %vt_view[%d64r, %kb0_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-        %on4_0 = vector.mma %vl4_0, %pt0, %os4 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %on4_0 = func.call @llm.attention.flash2_mma(%vl4_0, %pt0, %ptl0, %os4, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %vl4_1 = vector.fragment.load<lhs> %vt_view[%d64r, %kb1_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-        %on4 = vector.mma %vl4_1, %pt1, %on4_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %on4 = func.call @llm.attention.flash2_mma(%vl4_1, %pt1, %ptl1, %on4_0, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %os5 = vector.mulf %a5, %alpha_v : vector<8xf32>
         %vl5_0 = vector.fragment.load<lhs> %vt_view[%d80r, %kb0_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-        %on5_0 = vector.mma %vl5_0, %pt0, %os5 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %on5_0 = func.call @llm.attention.flash2_mma(%vl5_0, %pt0, %ptl0, %os5, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %vl5_1 = vector.fragment.load<lhs> %vt_view[%d80r, %kb1_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-        %on5 = vector.mma %vl5_1, %pt1, %on5_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %on5 = func.call @llm.attention.flash2_mma(%vl5_1, %pt1, %ptl1, %on5_0, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %os6 = vector.mulf %a6, %alpha_v : vector<8xf32>
         %vl6_0 = vector.fragment.load<lhs> %vt_view[%d96r, %kb0_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-        %on6_0 = vector.mma %vl6_0, %pt0, %os6 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %on6_0 = func.call @llm.attention.flash2_mma(%vl6_0, %pt0, %ptl0, %os6, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %vl6_1 = vector.fragment.load<lhs> %vt_view[%d96r, %kb1_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-        %on6 = vector.mma %vl6_1, %pt1, %on6_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %on6 = func.call @llm.attention.flash2_mma(%vl6_1, %pt1, %ptl1, %on6_0, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %os7 = vector.mulf %a7, %alpha_v : vector<8xf32>
         %vl7_0 = vector.fragment.load<lhs> %vt_view[%d112r, %kb0_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-        %on7_0 = vector.mma %vl7_0, %pt0, %os7 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %on7_0 = func.call @llm.attention.flash2_mma(%vl7_0, %pt0, %ptl0, %os7, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         %vl7_1 = vector.fragment.load<lhs> %vt_view[%d112r, %kb1_row] shape [%c16, %c16] : view<[%head_width]x40xf16> -> vector<16xf16>
-        %on7 = vector.mma %vl7_1, %pt1, %on7_0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %on7 = func.call @llm.attention.flash2_mma(%vl7_1, %pt1, %ptl1, %on7_0, %residual) : (vector<16xf16>, vector<16xf16>, vector<16xf16>, vector<8xf32>, i1) -> (vector<8xf32>)
         scf.yield %on4, %on5, %on6, %on7 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
       } else {
         scf.yield %a4, %a5, %a6, %a7 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
@@ -1731,7 +1731,8 @@ template.def<@llm.platform.attention.flash2_body> @llm_platform_attention_flash2
       // O^T / l (lane-uniform), gate, and store through a transposed strided view:
       // element (dim row, token column) -> out[first_token + col, head*128 + row].
       %one_f = scalar.constant 1.0 : f32
-      %inv_l = scalar.divf %one_f, %l_final : f32
+      %p_denom = scalar.mulf %l_final, %p_scale : f32
+      %inv_l = scalar.divf %one_f, %p_denom : f32
       %inv_v = vector.splat %inv_l : vector<8xf32>
       %output_stride = index.mul %query_heads, %head_width : index
       %out_layout = encoding.layout.strided [%c1, %output_stride] : encoding<layout>
@@ -1796,7 +1797,9 @@ template.def<@llm.platform.attention.flash2_h128_body> @llm_platform_attention_f
   %staging_waves = index.constant 4 : index
   %workgroup_waves = index.mul %group, %query_tiles : index
   %masked_staging = index.cmp ugt, %workgroup_waves, %staging_waves : index
-  template.apply<@llm.platform.attention.flash2_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging, %head_width) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, index)
+  %flash_scale = scalar.constant 0.088388347648318447 : f32
+  %residual = scalar.constant false : i1
+  template.apply<@llm.platform.attention.flash2_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging, %head_width, %flash_scale, %residual) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, index, f32, i1)
   template.return
 }
 
@@ -2009,7 +2012,9 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.loomfun_f
   %query_tiles = index.constant 1 : index
   %masked_staging = scalar.constant true : i1
   %head_width = index.constant 64 : index
-  template.apply<@llm.platform.attention.flash2_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging, %head_width) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, index)
+  %flash_scale = scalar.constant 0.125 : f32
+  %residual = scalar.constant false : i1
+  template.apply<@llm.platform.attention.flash2_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging, %head_width, %flash_scale, %residual) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, index, f32, i1)
   kernel.return
 }
 
@@ -2026,7 +2031,9 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.loomfun_f
   %query_tiles = index.constant 1 : index
   %masked_staging = scalar.constant true : i1
   %head_width = index.constant 64 : index
-  template.apply<@llm.platform.attention.flash2_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging, %head_width) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, index)
+  %flash_scale = scalar.constant 0.125 : f32
+  %residual = scalar.constant false : i1
+  template.apply<@llm.platform.attention.flash2_body>(%tokens_arg, %context_arg, %pool_arg, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %arena, %out, %kv_heads, %group, %query_tiles, %masked_staging, %head_width, %flash_scale, %residual) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, index, f32, i1)
   kernel.return
 }
 
@@ -2086,4 +2093,36 @@ func.def readonly inline @llm.attention.flash_prefill_h64_donor_counts(%C: index
   %continuation = scalar.constant true : i1
   %native, %bulk, %donor = func.call readonly @llm.attention.flash_prefill_donor_counts(%C, %KH, %capacity, %minimum_active, %minimum_position, %co, %control, %shape, %continuation) : (index, index, index, index, index, offset, buffer, i1, i1) -> (index, index, index)
   func.return %native, %bulk, %donor : index, index, index
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash2_h128_residual_gqa1(%tokens: index, %heads: index) {
+  %one = index.constant 1 : index
+  %group = index.constant 1 : index
+  %query_tiles = index.constant 4 : index
+  %tiles, %lanes = func.call pure @llm.platform.attention.flash2_h128_launch(%tokens, %group, %query_tiles) : (index, index, index) -> (index, index)
+  kernel.launch.config workgroups(%tiles, %heads, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%tokens: index, %kv_heads: index, %context: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %cache: buffer, %output: buffer) {
+  %group = index.constant 1 : index
+  %query_tiles = index.constant 4 : index
+  %unmasked = scalar.constant false : i1
+  %residual = scalar.constant true : i1
+  %width = index.constant 128 : index
+  template.apply<@llm.platform.attention.flash2_body>(%tokens, %context, %pool, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %cache, %output, %kv_heads, %group, %query_tiles, %unmasked, %width, %scale, %residual) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, index, f32, i1)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash2_h128_residual_gqa4(%tokens: index, %heads: index) {
+  %one = index.constant 1 : index
+  %group = index.constant 4 : index
+  %query_tiles = index.constant 1 : index
+  %tiles, %lanes = func.call pure @llm.platform.attention.flash2_h128_launch(%tokens, %group, %query_tiles) : (index, index, index) -> (index, index)
+  kernel.launch.config workgroups(%tiles, %heads, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%tokens: index, %kv_heads: index, %context: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %control: buffer, %map: buffer, %q: buffer, %cache: buffer, %output: buffer) {
+  %group = index.constant 4 : index
+  %query_tiles = index.constant 1 : index
+  %unmasked = scalar.constant false : i1
+  %residual = scalar.constant true : i1
+  %width = index.constant 128 : index
+  template.apply<@llm.platform.attention.flash2_body>(%tokens, %context, %pool, %stride, %ko, %vo, %mo, %co, %control, %map, %q, %cache, %output, %kv_heads, %group, %query_tiles, %unmasked, %width, %scale, %residual) : (index, index, index, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, index, index, index, i1, index, f32, i1)
+  kernel.return
 }

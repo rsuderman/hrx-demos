@@ -523,7 +523,8 @@ protected:
     return s.str();
   }
   std::string H128Root(int rows, int qh, int kh, int capacity = 4096,
-                       int pool = 8192, bool native_or_scalar = false) {
+                       int pool = 8192, bool native_or_scalar = false,
+                       const char *scale = "0.088388346135616302") {
     std::ostringstream s;
     s << "template.decl @llm.decoder.attend_h128(%R:index,%Q:index,%K:index,%layer:index,%layers:index,%C:index,%P:index,%scale:f32,%cb:offset,%co:offset,%mo:offset,%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer)\n"
       << "command.def public @proof.root() launch(%epoch:buffer,%map:buffer,%q:buffer,%cache:buffer,%out:buffer) {\n"
@@ -533,7 +534,7 @@ protected:
       << "%layer = index.constant 1 : index\n%layers = index.constant 2 : index\n"
       << "%C = index.constant " << capacity << " : index\n%P = index.constant "
       << pool << " : index\n"
-      << "%scale = scalar.constant 0.088388346135616302 : f32\n"
+      << "%scale = scalar.constant " << scale << " : f32\n"
       << "%cb = index.constant 1284 : offset\n%co = index.constant 12 : offset\n%mo = index.constant 2048 : offset\n"
       << "template.apply<@llm.decoder.attend_h128>(%R,%Q,%K,%layer,%layers,%C,%P,%scale,%cb,%co,%mo,%epoch,%map,%q,%cache,%out):(index,index,index,index,index,index,index,f32,offset,offset,offset,buffer,buffer,buffer,buffer,buffer)\n"
       << "command.return\n}\n";
@@ -1482,12 +1483,22 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
         const bool shared_flash2 = (gqa4_prefill || gqa7_or_8_prefill) &&
                                    rows >= 64 && rows % 16 == 0 &&
                                    heads.second >= 4 && heads.second <= 8;
+        const bool residual_flash2 =
+            (gqa1_prefill || (gqa4_prefill && !shared_flash2)) && rows >= 64 &&
+            rows % 16 == 0;
         for (const int ratio : {4, 7, 8}) {
           const std::string flash2 =
               "kernel.launch @llm.platform.attention.flash2_h128_gqa" +
               std::to_string(ratio) + "[";
           EXPECT_EQ(text.find(flash2) != std::string::npos,
                     shared_flash2 && heads.first == ratio * heads.second);
+        }
+        for (const int ratio : {1, 4}) {
+          const auto kernel =
+              "kernel.launch @llm.platform.attention.flash2_h128_residual_gqa" +
+              std::to_string(ratio) + "[";
+          EXPECT_EQ(text.find(kernel) != std::string::npos,
+                    residual_flash2 && heads.first == ratio * heads.second);
         }
         // The canonical decode product owns non-GQA2 singleton fallback.
         const bool native_singleton = selected && rows == 1 && !gqa2;
@@ -1530,13 +1541,34 @@ TEST_P(LinkedConfigTest, H128OperationSelectsGqa2AndKeepsRawAndGroupFallbacks) {
              ++pos)
           ++count;
         EXPECT_EQ(count,
-                  context_split || gqa2_donor || shared_flash2
+                  context_split || gqa2_donor || shared_flash2 ||
+                          residual_flash2
                       ? 3u
                       : (native_singleton || gqa1_prefill || gqa2_prefill ||
                                  gqa4_prefill || gqa7_or_8_prefill
                              ? 2u
                              : 1u));
       }
+}
+TEST_P(LinkedConfigTest, NonstandardH128ScaleUsesResidentContinuationTiles) {
+  for (const auto geometry : {std::pair<int, int>{1023, 1024},
+                              {1024, 960},
+                              {1024, 1024},
+                              {2560, 2560}}) {
+    const auto [capacity, pool] = geometry;
+    const auto module =
+        Link(H128Root(512, 32, 8, capacity, pool, false, "0.0078125"),
+             H128Products(true));
+    ASSERT_NE(module, nullptr);
+    const auto text = Text(module.get());
+    EXPECT_EQ(text.find("kernel.launch "
+                        "@llm.platform.attention.flash2_h128_residual_gqa4[") !=
+                  std::string::npos,
+              capacity >= 1024 && pool >= capacity);
+    EXPECT_EQ(text.find("kernel.launch "
+                        "@llm.platform.attention.flash2_h128_gqa4["),
+              std::string::npos);
+  }
 }
 TEST_P(LinkedConfigTest,
        OrdinaryGqa6PrefillUsesProductionProductsAndBoundedGeometry) {
