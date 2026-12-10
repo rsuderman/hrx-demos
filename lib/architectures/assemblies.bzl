@@ -306,6 +306,17 @@ ASSEMBLIES = [
         implementation_srcs = _ORDINARY_ROUTED_DEPS,
     ),
     ordinary_assembly(
+        family = "bailingmoe2",
+        resource_stem = "BailingMoe2",
+        unsupported = "BailingMoE2 requires fused QKV and grouped corrected sigmoid routing",
+        architecture_srcs = _SHARED_ROUTED_PROGRAMS + [
+            "//lib/programs/decoder:prepare_qkv.loom",
+            "//lib/programs/decoder:project_fused_qkv.loom",
+            "//lib/programs/ffn:grouped_sigmoid_routing.loom",
+        ],
+        implementation_srcs = _ORDINARY_ROUTED_DEPS,
+    ),
+    ordinary_assembly(
         family = "deepseek",
         resource_stem = "DeepSeek",
         unsupported = "DeepSeek v1 requires adjacent rotary and full-softmax routed and shared text decoding",

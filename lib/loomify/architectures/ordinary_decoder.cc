@@ -269,13 +269,17 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
     supported = selected_profile && yarn;
     break;
   case model::RoutingDispatch::kCorrectedTop8:
-    supported = (full_shared_profile && m.rope.width == 128) ||
-                (m.rope.width == 64 &&
-                 (factored_partial
-                      ? (E == 4096 && F == 1280 && X == 288 && T == 8 &&
-                         e.shared_expert_count == 1 &&
-                         e.shared_feed_forward_width == F && !yarn)
-                      : (selected_profile && (fixed_partial ? !yarn : yarn))));
+    supported =
+        spec.routing.expert_groups
+            ? full_shared_profile && m.rope.width == 64 && X == 256 && T == 8
+            : (full_shared_profile && m.rope.width == 128) ||
+                  (m.rope.width == 64 &&
+                   (factored_partial
+                        ? (E == 4096 && F == 1280 && X == 288 && T == 8 &&
+                           e.shared_expert_count == 1 &&
+                           e.shared_feed_forward_width == F && !yarn)
+                        : (selected_profile &&
+                           (fixed_partial ? !yarn : yarn))));
     break;
   case model::RoutingDispatch::kCorrectedTop4:
     // The shortconv3 provider retains a fixed hidden width.
@@ -675,8 +679,9 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
       backbone == "qwen3" || backbone == "mistral3" || fixed_partial ||
       backbone == "smollm3" || backbone == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
-    const uint64_t mode = spec.mixer.optional_neox_frequencies ? 0
-                          : scout                              ? 5
+    const uint64_t mode = spec.mixer.optional_neox_frequencies        ? 0
+                          : fixed_partial && spec.attention.head_norm ? 7
+                          : scout                                     ? 5
                           : fixed_partial && !spec.attention.projection_norm &&
                                   !layout.norm.affine_layer_norm
                               ? 4
@@ -723,7 +728,8 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
     if (!layers.experts.empty())
       p.Lookup("loomify.config.layer_experts", layers.experts);
     if (!layers.ffn.empty())
-      p.Lookup((partial || fixed_partial || hybrid)
+      p.Lookup(!UsesSharedDecoderFfn(spec) &&
+                       (partial || fixed_partial || hybrid)
                    ? "loomify.config.layer_ffn"
                    : "loomify.config.layer_dense_ffn",
                layers.ffn);
@@ -741,6 +747,11 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
       p.Index("loomify.model.corrected_shared_router",
               spec.routing.dispatch == model::RoutingDispatch::kCorrectedTop8);
       p.Real("loomify.model.shared_router_scale", spec.routing.corrected_scale);
+    }
+    if (spec.routing.expert_groups) {
+      p.Index("loomify.model.expert_groups", spec.routing.expert_groups);
+      p.Index("loomify.model.selected_expert_groups",
+              spec.routing.selected_groups);
     }
     p.Index("loomify.model.expert_count", e.expert_count);
     p.Index("loomify.model.expert_width", e.feed_forward_width);
@@ -1245,7 +1256,7 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
     if (!BindFusedQkvMatrices(p, l, E, sizes, layout.qkv_role,
                               layers.attention))
       return false;
-    if (layout.norm.affine_layer_norm) {
+    if (layout.norm.affine_layer_norm || UsesSharedDecoderFfn(spec)) {
       auto &facts = layers.attention.back();
       facts = {facts[0], 0, 0, facts[1], facts[2], 0, 0, facts[3]};
     }

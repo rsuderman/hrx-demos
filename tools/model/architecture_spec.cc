@@ -255,6 +255,24 @@ constexpr ArchitectureSpec BailingDecoder() {
   s.mixer.require_all_tensors = true;
   return s;
 }
+constexpr ArchitectureSpec BailingMoe2Decoder() {
+  auto s = ClassicSharedMoe("bailingmoe2", false);
+  s.rotary = DecoderRotary::kPlain;
+  s.rope_schedule.layers = LayerRope::kFixedPartial;
+  s.attention = kHeadNormalizedAttention;
+  s.routing = {RoutingScore::kSigmoid, RoutingDispatch::kCorrectedTop8};
+  s.routing.shared_decoder = true;
+  s.routing.shared_width_from_count = true;
+  s.routing.expert_groups = 8;
+  s.routing.selected_groups = 4;
+  s.layout.qkv_role = "query_key_value";
+  s.expert_correction_role = "expert_correction_bias";
+  s.required_routing_metadata = true;
+  s.untied_output_required = true;
+  s.mixer.require_all_tensors = true;
+  s.auxiliary_tail = true;
+  return s;
+}
 constexpr ArchitectureSpec ErnieMoeDecoder() {
   auto s = ClassicSharedMoe("ernie4_5-moe", false);
   s.routing.score = RoutingScore::kSoftmax;
@@ -657,6 +675,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
       HunyuanMoeDecoder(),
       ErnieDecoder(),
       BailingDecoder(),
+      BailingMoe2Decoder(),
       ErnieMoeDecoder(),
       DotsDecoder(),
       GatedDeltaDecoder("qwen35", false),
@@ -899,6 +918,8 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
              d.index);
       l.Bind(m, d.tensors, layout.norm.post_role, {m.embedding_width}, d.index);
     } else if (layout.qkv_role) {
+      if (spec && spec->routing.expert_groups && q != m.embedding_width)
+        l.Fail("grouped fused QKV requires model-width query projection");
       const auto kv2 = Product(2, Product(m.key_head_width, d.kv_heads));
       if (q > uint64_t(INT64_MAX) - kv2)
         l.Fail("fused QKV extent overflow");
@@ -1041,9 +1062,19 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
                       e.shared_expert_count != 1 || e.leading_dense_layers ||
                       l.Int("interleave_moe_layer_step", 1, false) != 1))
     l.Fail("unsupported Llama 4 Scout expert schedule");
-  for (const char *key : {"expert_group_count", "expert_group_used_count"})
-    if (l.Int(key, 0, false) > (spec.routing.allow_trivial_groups ? 1 : 0))
-      l.Fail(std::string("unsupported expert grouping: ") + key);
+  if (spec.routing.expert_groups) {
+    const auto groups = l.Int("expert_group_count");
+    const auto selected_groups = l.Int("expert_group_used_count");
+    if (groups != spec.routing.expert_groups ||
+        selected_groups != spec.routing.selected_groups ||
+        e.expert_count % groups || e.expert_count / groups < 2 ||
+        selected_groups * (e.expert_count / groups) < e.experts_per_token)
+      l.Fail("unsupported grouped expert selection geometry");
+  } else {
+    for (const char *key : {"expert_group_count", "expert_group_used_count"})
+      if (l.Int(key, 0, false) > (spec.routing.allow_trivial_groups ? 1 : 0))
+        l.Fail(std::string("unsupported expert grouping: ") + key);
+  }
   if (!gated && !spec.expert_bias && !spec.expert_correction_role)
     for (const auto &t : l.catalog.tensors)
       if (t.name.find("exp_probs_b") != std::string::npos)

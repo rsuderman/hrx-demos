@@ -103,7 +103,10 @@ filegroup(
     ],
 )
 
-exports_files(["routed_selection.loom"])
+exports_files([
+    "grouped_sigmoid_routing.loom",
+    "routed_selection.loom",
+])
 
 filegroup(
     name = "routed_selection_sources",

@@ -120,6 +120,8 @@ struct RoutingSpec {
   bool width_from_feed_forward = false;
   bool swiglu_limits = false;
   bool implicit_selected_normalization = false;
+  uint32_t expert_groups = 0;
+  uint32_t selected_groups = 0;
   const AllowedFormats &ExpertFormats() const;
 };
 

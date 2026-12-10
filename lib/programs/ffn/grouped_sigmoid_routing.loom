@@ -1,0 +1,16 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+config.decl @loomify.model.expert_groups : index
+
+config.decl @loomify.model.selected_expert_groups : index
+
+kernel.decl @llm.routing.grouped_sigmoid_topk(%tokens: index, %width: index, %groups: index, %groups_used: index, %topk: index) launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %scale: f32, %x: buffer, %w: buffer, %count: buffer, %bias: buffer, %ids: buffer, %wts: buffer, %groups_arg: index, %groups_used_arg: index)
+
+template.decl @llm.routing.corrected_top8(%C: index, %D: index, %X: index, %T: index, %scale: f32, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>)
+
+template.def<@llm.routing.corrected_top8> priority(10) @llm_routing_corrected_grouped_sigmoid(%C: index, %D: index, %X: index, %T: index, %scale: f32, %count: view<3xi32>, %input: view<[%C]x[%D]xf32>, %router: view<[%X]x[%D]xf32>, %bias: view<[%X]xf32>, %ids: view<[%C]x[%T]xi32>, %weights: view<[%C]x[%T]xf32>) where [eq(%X, 256), eq(%T, 8)] {
+  %groups = config.get @loomify.model.expert_groups : index
+  %used = config.get @loomify.model.selected_expert_groups : index
+  kernel.launch @llm.routing.grouped_sigmoid_topk[%C, %D, %groups, %used, %T](%C, %X, %D, %T, %scale, %input, %router, %count, %bias, %ids, %weights, %groups, %used) : [index, index, index, index, index](index, index, index, index, f32, view<[%C]x[%D]xf32>, view<[%X]x[%D]xf32>, view<3xi32>, view<[%X]xf32>, view<[%C]x[%T]xi32>, view<[%C]x[%T]xf32>, index, index)
+  template.return
+}
