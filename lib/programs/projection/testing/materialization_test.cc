@@ -10,6 +10,7 @@
 #include "loomc/status.h"
 #include "gtest/gtest.h"
 #include "lib/loomify/linking.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -89,6 +90,7 @@ struct Input {
   bool gated_dense_route = false;
   bool gated_matrix_route = false;
   bool regular_pair = false;
+  bool enable_m256 = false;
   bool distinct_gate_up = false;
 };
 std::vector<Input> Inputs() {
@@ -680,17 +682,45 @@ std::vector<Input> Inputs() {
       dense_case(16, 64, 1, true);
     }
   }
-  // Same-codec Q5_K and IQ4_XS gate/up pairs use the fused integer M256
-  // route with distinct operand buffers.
-  for (int tag : {13, 23}) {
+  // Paired routes validate each operand's own codec and byte extent.
+  for (const auto &[gate, up, wide] :
+       std::vector<std::tuple<int, int, bool>>{{13, 13, false},
+                                               {23, 23, false},
+                                               {13, 13, true},
+                                               {23, 23, true},
+                                               {12, 13, true},
+                                               {13, 12, true},
+                                               {12, 23, true},
+                                               {23, 12, true},
+                                               {13, 23, true},
+                                               {23, 13, true},
+                                               {11, 23, true},
+                                               {23, 11, true},
+                                               {13, 14, true},
+                                               {14, 13, true},
+                                               {20, 13, true},
+                                               {13, 20, true},
+                                               {21, 23, true},
+                                               {23, 21, true}}) {
     Input v;
-    v.name = "gated_dense_integer_m256_codec" + std::to_string(tag);
-    v.tag = v.up_tag = tag;
-    v.width = 1024;
-    v.rows = v.capacity = 256;
-    v.columns = 1024;
-    v.bytes = v.up_bytes =
-        v.columns * (v.width / 256) * (tag == 13 ? 176 : 136);
+    v.name = "gated_dense_m256_codec" + std::to_string(gate) + "_" +
+             std::to_string(up);
+    if (gate == up && wide)
+      v.name += "_wide";
+    v.tag = gate;
+    v.up_tag = up;
+    v.enable_m256 = wide;
+    v.width = wide ? 5120 : 1024;
+    v.rows = v.capacity = wide ? 512 : 256;
+    v.columns = wide ? 16384 : 1024;
+    const auto bytes = [&](int tag, const Input &shape) {
+      for (const auto &[value, block, wire] : codecs)
+        if (tag == value)
+          return shape.columns * (shape.width / block) * wire;
+      return 0;
+    };
+    v.bytes = bytes(gate, v);
+    v.up_bytes = bytes(up, v);
     v.matrix_route = v.gated_dense_route = v.distinct_gate_up = true;
     v.dense_arithmetic = 1;
     cases.push_back(v);
@@ -704,6 +734,28 @@ std::vector<Input> Inputs() {
     short_up.name += "_short_up";
     short_up.expected = false;
     cases.push_back(short_up);
+    if (gate == 13 && up == 12) {
+      auto short_capacity = v;
+      short_capacity.name += "_short_capacity";
+      short_capacity.rows = short_capacity.capacity = 256;
+      cases.push_back(short_capacity);
+      auto narrow_input = v;
+      narrow_input.name += "_narrow_input";
+      narrow_input.width -= 256;
+      narrow_input.bytes = bytes(gate, narrow_input);
+      narrow_input.up_bytes = bytes(up, narrow_input);
+      cases.push_back(narrow_input);
+      auto narrow_output = v;
+      narrow_output.name += "_narrow_output";
+      narrow_output.columns -= 128;
+      narrow_output.bytes = bytes(gate, narrow_output);
+      narrow_output.up_bytes = bytes(up, narrow_output);
+      cases.push_back(narrow_output);
+      auto disabled_m256 = v;
+      disabled_m256.name += "_m256_disabled";
+      disabled_m256.enable_m256 = false;
+      cases.push_back(disabled_m256);
+    }
     v.name += "_arithmetic_disabled";
     v.dense_arithmetic = 0;
     cases.push_back(v);
@@ -1064,6 +1116,13 @@ TEST_P(ProjectionMaterializationTest,
   ASSERT_TRUE(stream);
   std::ostringstream source;
   source << stream.rdbuf();
+  if (input.enable_m256)
+    source
+        << "template.decl @llm.platform.projection.m256_enabled() -> (i1)\n"
+        << "template.def<@llm.platform.projection.m256_enabled> priority(20) @probe_enable_m256() -> (i1) {\n"
+        << "  %yes = scalar.constant true : i1\n"
+        << "  template.return %yes : i1\n"
+        << "}\n";
   if (input.regular_pair)
     source
         << "template.decl @llm.projection.regular_pair_store(%C:index,%P:index,%K:index,%N:index,%gt:index,%ut:index,%GB:index,%UB:index,%count:buffer,%input:buffer,%scales:buffer,%gate:view<[%GB]xi8>,%up:view<[%UB]xi8>,%output:buffer)\n";
@@ -1272,22 +1331,48 @@ TEST_P(ProjectionMaterializationTest,
         ++n;
       return n;
     };
-    const bool integer_m256 =
-        input.dense_arithmetic == 1 && input.rows >= 256 && input.rows <= 512 &&
-        input.rows % 256 == 0 && input.width >= 1024 &&
-        input.width % 256 == 0 && input.columns >= 1024 &&
-        input.columns % 128 == 0 && input.tag == input.up_tag &&
-        (input.tag == 13 || input.tag == 23);
+    const auto supported = [](int tag) {
+      return tag == 12 || tag == 13 || tag == 23;
+    };
+    const auto order = std::minmax(input.tag, input.up_tag);
+    const bool mixed = input.tag != input.up_tag;
+    std::string variant;
+    const bool standard =
+        mixed && supported(input.tag) && supported(input.up_tag);
+    if (order.first == 11 && order.second == 23)
+      variant = "_q3_iq4_xs";
+    if (order.first == 13 && order.second == 14)
+      variant = "_q5_q6";
+    if (order.first == 13 && order.second == 20)
+      variant = "_iq4_nl_q5";
+    if (order.first == 21 && order.second == 23)
+      variant = "_iq3_s_iq4_xs";
+    const bool wide = input.enable_m256 && input.dense_arithmetic == 1 &&
+                      input.rows == 512 && input.width >= 5120 &&
+                      input.width <= 32768 && input.width % 256 == 0 &&
+                      input.columns >= 16384 && input.columns <= 32768 &&
+                      input.columns % 128 == 0;
+    const bool mixed_m256 = wide && (standard || !variant.empty());
+    const bool same_f16 =
+        wide && !mixed && (input.tag == 13 || input.tag == 23);
+    const bool integer_m256 = input.dense_arithmetic == 1 && !mixed &&
+                              (input.tag == 13 || input.tag == 23) &&
+                              input.rows >= 256 && input.rows <= 512 &&
+                              input.rows % 256 == 0 && input.width >= 1024 &&
+                              input.width % 256 == 0 && input.columns >= 1024 &&
+                              input.columns % 128 == 0;
     const bool fused =
-        !integer_m256 && input.rows > 16 &&
+        !integer_m256 && !mixed_m256 && input.rows > 16 &&
         (input.gated_matrix_route || input.dense_arithmetic == 1);
     EXPECT_EQ(count("kernel.launch @llm.platform.paired_projection["),
-              fused ? 1u : 0u)
+              fused || mixed_m256 ? 1u : 0u)
         << text;
-    EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["),
-              fused ? 1u : 0u)
-        << text;
-    if (fused) {
+    if (integer_m256 || mixed_m256 || fused || !mixed) {
+      EXPECT_EQ(count("kernel.launch @llm.projection.prepare_scaled_f16["),
+                mixed_m256 || same_f16 || fused ? 1u : 0u)
+          << text;
+    }
+    if (mixed_m256 || fused || integer_m256) {
       EXPECT_EQ(count("kernel.launch @llm.projection.active_swiglu["), 0u)
           << text;
       EXPECT_EQ(count("kernel.launch @llm.platform.regular_projection.codec"),
@@ -1299,6 +1384,10 @@ TEST_P(ProjectionMaterializationTest,
         << text;
     EXPECT_EQ(count("kernel.launch @llm.platform.iq4_xs_integer_m256_swiglu["),
               integer_m256 && input.tag == 23 ? 1u : 0u)
+        << text;
+    EXPECT_EQ(count("kernel.launch @llm.platform.paired_projection.mixed_m256" +
+                    variant + "["),
+              mixed_m256 || same_f16 ? 1u : 0u)
         << text;
   }
   if (succeeded && (input.name.find("q4_row_reuse_") == 0 ||
@@ -1422,7 +1511,8 @@ TEST_P(ProjectionMaterializationTest,
     EXPECT_EQ(text.find("kernel.launch @llm.projection.prepare_scaled_f16["),
               std::string::npos);
   }
-  if (succeeded && input.name.find("regular_codec") != 0 &&
+  if (succeeded && !input.gated_dense_route &&
+      input.name.find("regular_codec") != 0 &&
       (input.tag == 20 || input.tag == 21 || input.tag == 11 ||
        input.tag == 41)) {
     loomc_source_t *raw_text = nullptr;

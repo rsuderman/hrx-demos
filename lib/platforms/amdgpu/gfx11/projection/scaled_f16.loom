@@ -94,7 +94,7 @@ template.def<@llm.platform.projection.scaled_f16.epilogue_body> device @llm_plat
 
 // Both launches share an immutable signed count. A partial or malformed count
 // uses the original 64x64 path, including its existing publication semantics.
-func.def readonly inline @llm.platform.projection.full_count_rows(%rows: index, %count: buffer) -> (index, index) {
+func.def public readonly inline @llm.platform.projection.full_count_rows(%rows: index, %count: buffer) -> (index, index) {
   %origin = index.constant 0 : offset
   %zero = index.constant 0 : index
   %expected = index.cast %rows : index to i32
