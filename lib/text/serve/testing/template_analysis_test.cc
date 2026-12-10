@@ -68,6 +68,176 @@ std::string OriginalSpark() {
   return std::string(std::istreambuf_iterator<char>(stream), {});
 }
 
+TEST(TemplateAnalysisTest, RetainedSplitSegmentsMatchJinja2) {
+  constexpr std::string_view source = R"jinja(
+{%- set split = namespace(reasoning='', content='') -%}
+{%- for part in text.split('</think>') -%}
+  {%- if loop.first -%}
+    {%- set split.reasoning = (part.split('<think>')|last).strip('\n') -%}
+  {%- else -%}
+    {%- set split.content = part.strip('\n') -%}
+  {%- endif -%}
+{%- endfor -%}
+{{- split.reasoning ~ '|' ~ split.content -}}
+)jinja";
+  constexpr auto input =
+      R"({"text":"ignored<think>earlier<think>\nfirst\n</think>middle</think>\nlast\n"})";
+  GeneratedTemplate product;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(
+      CompileTemplate(source, "retained-split.jinja", &product, &diagnostic))
+      << diagnostic.message;
+  for (bool bytecode : {false, true}) {
+    std::unique_ptr<PreparedTemplate> renderer;
+    std::string error, output;
+    ASSERT_TRUE(PreparedTemplate::Prepare(product, Root().string(), {},
+                                          bytecode, &renderer, &error))
+        << error;
+    ASSERT_TRUE(renderer->Render(input, &output, &error)) << error;
+    EXPECT_EQ(output, "first|last");
+  }
+}
+
+TEST(TemplateAnalysisTest, MiniMaxStockTemplateMatchesJinja2) {
+  std::ifstream stream(
+      Root() /
+      "lib/text/testing/fixtures/chat_templates/minimax/44ec5484.jinja");
+  ASSERT_TRUE(stream);
+  std::string line;
+  for (int i = 0; i < 2; ++i)
+    ASSERT_TRUE(std::getline(stream, line));
+  const std::string source((std::istreambuf_iterator<char>(stream)), {});
+  // Jinja2 3.1.6 with trim_blocks, lstrip_blocks and the Transformers
+  // tojson filter. Preserve whitespace and stock tool framing byte for byte.
+  const struct {
+    const char *name;
+    const char *environment;
+    const char *expected;
+    bool succeeds;
+  } cases[] = {
+      {"generation prompt",
+       R"minimax({"messages":[{"role":"user","content":"Now?"}],"add_generation_prompt":true})minimax",
+       R"minimax(]~!b[]~b]system
+You are a helpful assistant.[e~[
+]~b]user
+Now?[e~[
+]~b]ai
+<think>
+)minimax",
+       true},
+      {"last user visibility",
+       R"minimax({"messages":[{"role":"system","content":"Be concise.","current_date":"2026-12-10"},{"role":"user","content":"Before?"},{"role":"assistant","content":"Then.","reasoning_content":"hidden"},{"role":"user","content":"Now?"},{"role":"assistant","content":"Now.","reasoning_content":"visible"}]})minimax",
+       R"minimax(]~!b[]~b]system
+Be concise.
+Current date: 2026-12-10[e~[
+]~b]user
+Before?[e~[
+]~b]ai
+Then.[e~[
+]~b]user
+Now?[e~[
+]~b]ai
+<think>
+visible
+</think>
+
+Now.[e~[
+)minimax",
+       true},
+      {"loop-local reasoning split",
+       R"minimax({"messages":[{"role":"user","content":"Now?"},{"role":"assistant","content":"<think>first</think>middle</think>last"}]})minimax",
+       R"minimax(]~!b[]~b]system
+You are a helpful assistant.[e~[
+]~b]user
+Now?[e~[
+]~b]ai
+<think>first</think>middle</think>last[e~[
+)minimax",
+       true},
+      {"tool calls and grouped results",
+       R"minimax({"messages":[{"role":"user","content":"Now?"},{"role":"assistant","content":"Looking.","reasoning_content":"choose tool","tool_calls":[{"function":{"name":"lookup","arguments":{"city":"Paris","days":[1,2],"days_only":true}}}]},{"role":"tool","content":"sunny"},{"role":"tool","content":[{"output":"warm"},{"type":"text","text":"dry"}]}],"add_generation_prompt":true})minimax",
+       R"minimax(]~!b[]~b]system
+You are a helpful assistant.[e~[
+]~b]user
+Now?[e~[
+]~b]ai
+<think>
+choose tool
+</think>
+
+Looking.
+<minimax:tool_call>
+<invoke name="lookup">
+<parameter name="city">Paris</parameter>
+<parameter name="days">[1, 2]</parameter>
+<parameter name="days_only">true</parameter>
+</invoke>
+</minimax:tool_call>
+[e~[
+]~b]tool
+<response>sunny</response>
+<response>warm
+</response>
+<response>dry
+</response>[e~[
+]~b]ai
+<think>
+)minimax",
+       true},
+      {"missing preceding tool call",
+       R"minimax({"messages":[{"role":"user","content":"Now?"},{"role":"tool","content":"unexpected"}]})minimax",
+       R"minimax(Message has tool role, but there was no previous assistant message with a tool call!)minimax",
+       false},
+  };
+
+  for (bool bytecode : {false, true}) {
+    SCOPED_TRACE(bytecode ? "bytecode" : "source");
+    const auto options = Options(bytecode);
+    AnalyzedTemplate result;
+    Diagnostic diagnostic;
+    ASSERT_TRUE(CompileAndAnalyze(source, "tokenizer.chat_template", {},
+                                  options, &result, &diagnostic))
+        << diagnostic.line << ':' << diagnostic.column << ' '
+        << diagnostic.message;
+    std::unique_ptr<PreparedTemplate> renderer;
+    std::string error;
+    ASSERT_TRUE(PreparedTemplate::Prepare(result.renderer, options.helper_root,
+                                          {}, bytecode, &renderer, &error))
+        << error;
+    for (const auto &test : cases) {
+      SCOPED_TRACE(test.name);
+      std::string output;
+      if (test.succeeds) {
+        ASSERT_TRUE(renderer->Render(test.environment, &output, &error))
+            << error;
+        EXPECT_EQ(output, test.expected);
+      } else {
+        EXPECT_FALSE(renderer->Render(test.environment, &output, &error));
+        EXPECT_NE(error.find(test.expected), std::string::npos) << error;
+      }
+    }
+    TextTurnControls controls;
+    EXPECT_TRUE(EmitTextTurnControls(source, "tokenizer.chat_template",
+                                     result.format, {}, &controls, &diagnostic))
+        << diagnostic.line << ':' << diagnostic.column << ' '
+        << diagnostic.message;
+  }
+
+  // An emitting split loop must still be analyzed as a repeated sequence.
+  std::string emitting = source;
+  constexpr std::string_view split_loop = "{%- for part in parts %}";
+  const auto start = emitting.find(split_loop);
+  ASSERT_NE(start, std::string::npos);
+  emitting.insert(start + split_loop.size(), "{{- part -}}");
+  AnalyzedTemplate rejected;
+  Diagnostic diagnostic;
+  EXPECT_FALSE(CompileAndAnalyze(emitting, "emitting-split.jinja", {},
+                                 Options(false), &rejected, &diagnostic));
+  EXPECT_NE(diagnostic.message.find("unsupported repeated semantic sequence"),
+            std::string::npos)
+      << diagnostic.message;
+}
+
 TEST(TemplateAnalysisTest,
      NumericEffortMapKeepsNativeOptionsAndRawInputsDistinct) {
   std::ifstream stream(

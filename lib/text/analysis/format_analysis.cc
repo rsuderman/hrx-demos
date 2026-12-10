@@ -4631,46 +4631,47 @@ private:
               continue;
             bool same_sequence = true;
             const auto updates = writes.find(anchor.text);
-            if (updates != writes.end()) {
+            const Node *alias = nullptr;
+            if (updates != writes.end() && !updates->second.empty()) {
+              const auto *first = updates->second.front();
+              const bool direct_alias =
+                  anchor.text != "messages" &&
+                  std::any_of(nodes.begin(), nodes.end(),
+                              [&](const Node &node) { return &node == first; });
+              if ((indexed || direct_alias) && first->kind == Node::Kind::Set &&
+                  first->expression.kind == Expr::Kind::Name &&
+                  first->expression.text == "messages")
+                alias = first;
               for (const auto *write : updates->second) {
                 const auto &update = write->expression;
                 const bool identity = update.kind == Expr::Kind::Name &&
                                       update.text == anchor.text;
-                const bool initial_alias = indexed &&
-                                           write == updates->second.front() &&
-                                           update.kind == Expr::Kind::Name &&
-                                           update.text == "messages";
-                const bool root_prefix =
-                    indexed &&
-                    updates->second.front()->expression.kind ==
-                        Expr::Kind::Name &&
-                    updates->second.front()->expression.text == "messages";
-                const Expr base = root_prefix ? Name("messages") : anchor;
+                const Expr base = alias ? Name("messages") : anchor;
                 const bool nonempty = std::any_of(
                     write_guards[write].begin(), write_guards[write].end(),
                     [&](const Expr &guard) {
                       return ContainsConjunct(guard, anchor) ||
-                             (root_prefix && ContainsConjunct(guard, base));
+                             (alias && ContainsConjunct(guard, base));
                     });
                 const bool prefix_drop =
                     update.kind == Expr::Kind::Slice &&
                     update.args.size() == 4 &&
                     (SameExpressionIgnoringLocations(update.args[0], anchor) ||
-                     (root_prefix &&
+                     (alias &&
                       SameExpressionIgnoringLocations(update.args[0], base))) &&
                     IntegerIs(update.args[1], 1) &&
                     update.args[2].kind == Expr::Kind::None &&
                     update.args[3].kind == Expr::Kind::None && nonempty;
                 if (write->offset >= loop.offset ||
-                    (!identity && !initial_alias && !prefix_drop &&
+                    (!identity && write != alias && !prefix_drop &&
                      !tool_result_reorder_aliases_.count(write->offset)))
                   same_sequence = false;
               }
             }
-            // A root rewrite before a source-ordered alias is already part of
-            // its input. Rebinding the root after that snapshot is different:
-            // a later root-based slice could then change the indexed sequence.
-            if (indexed && updates != writes.end() && !updates->second.empty())
+            // Both the scan and the target loop must see the same snapshot.
+            // A later root-based slice would otherwise use a different root.
+            if (alias || (indexed && updates != writes.end() &&
+                          !updates->second.empty()))
               for (const auto *write : writes["messages"])
                 if (write->offset >= updates->second.front()->offset)
                   same_sequence = false;
@@ -4682,7 +4683,7 @@ private:
             FindSearchWrite(loop.body, loop, reversed, &strict);
             const auto &field_writes = writes[strict.root + "." + strict.index];
             auto effect_scope = strict;
-            if (indexed)
+            if (indexed || alias)
               effect_scope.loop_end =
                   source_.size(); // Reject later captured writes too.
             if (strict.index_write && field_writes.size() == 1 &&
@@ -7747,23 +7748,40 @@ private:
     return body;
   }
   // Buffered captures and ordinary For locals cannot add outer bytes or
-  // escape their lexical scope. This is only an inference proof: original
-  // source statements remain in the renderer and keep their eager errors.
+  // escape their lexical scope. The renderer still runs the original loop.
   bool SilentLocalLoop(const Node &loop, const Path &path) const {
     const auto &iterator = loop.expression;
-    if (!loop.otherwise.empty() || iterator.kind != Expr::Kind::Call ||
-        iterator.args.size() != 3 ||
-        iterator.args[0].kind != Expr::Kind::Name ||
-        iterator.args[0].text != "range" || path.bindings.count("range") ||
-        macros_.count("range") ||
-        std::any_of(iterator.keywords.begin(), iterator.keywords.end(),
-                    [](const auto &keyword) { return !keyword.empty(); }))
+    const auto positional = [](const Expr &call) {
+      return std::none_of(call.keywords.begin(), call.keywords.end(),
+                          [](const auto &key) { return !key.empty(); });
+    };
+    const bool range =
+        iterator.kind == Expr::Kind::Call && iterator.args.size() == 3 &&
+        iterator.args[0].kind == Expr::Kind::Name &&
+        iterator.args[0].text == "range" && !path.bindings.count("range") &&
+        !macros_.count("range") && positional(iterator);
+    const auto binding = iterator.kind == Expr::Kind::Name
+                             ? path.bindings.find(iterator.text)
+                             : path.bindings.end();
+    const auto &sequence =
+        binding == path.bindings.end() ? iterator : binding->second.expression;
+    const bool split = !loop.predicate && sequence.kind == Expr::Kind::Call &&
+                       sequence.args.size() == 2 && positional(sequence) &&
+                       sequence.args[0].kind == Expr::Kind::GetAttr &&
+                       sequence.args[0].text == "split" &&
+                       sequence.args[1].kind == Expr::Kind::String &&
+                       !sequence.args[1].text.empty();
+    if (!loop.otherwise.empty() || (!range && !split))
       return false;
     bool local = true, buffered = false;
     jinja::VisitSyntax(
         std::vector<Node>{loop},
         [&](const Node &node) {
           buffered |= node.kind == Node::Kind::Capture;
+          if (split && node.offset != loop.offset &&
+              node.kind != Node::Kind::If && node.kind != Node::Kind::Set &&
+              node.kind != Node::Kind::Text)
+            local = false;
           if ((node.kind == Node::Kind::Set &&
                node.text.find('.') != std::string::npos) ||
               node.kind == Node::Kind::Macro)
@@ -7799,7 +7817,7 @@ private:
       }
       return false;
     };
-    return local && buffered && !visible(visible, loop.body);
+    return local && (split || buffered) && !visible(visible, loop.body);
   }
   std::vector<Path> Walk(const std::vector<Node> &nodes,
                          std::vector<Path> paths, const Context &context) {

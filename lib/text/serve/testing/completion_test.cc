@@ -1378,6 +1378,31 @@ TEST(CompletionFactsTest, PresenceAdmissionDoesNotExposeCallCounts) {
   }
 }
 
+TEST_F(CompletionTest, MiniMaxStockNativeToolFormatterMatchesJinja2) {
+  const auto root = std::filesystem::path(Required("TEST_SRCDIR")) /
+                    Required("TEST_WORKSPACE");
+  std::ifstream stream(
+      root / "lib/text/testing/fixtures/chat_templates/minimax/44ec5484.jinja");
+  ASSERT_TRUE(stream);
+  std::string line;
+  for (int i = 0; i < 2; ++i)
+    ASSERT_TRUE(std::getline(stream, line));
+  const std::string source((std::istreambuf_iterator<char>(stream)), {});
+  constexpr std::string_view args =
+      R"({"city":"Paris","days":[1,2],"days_only":true})";
+  constexpr std::string_view expected =
+      "<invoke name=\"lookup\">\n"
+      "<parameter name=\"city\">Paris</parameter>\n"
+      "<parameter name=\"days\">[1, 2]</parameter>\n"
+      "<parameter name=\"days_only\">true</parameter>\n</invoke>\n";
+  for (bool bytecode : {false, true}) {
+    bytecode_ = bytecode;
+    SCOPED_TRACE(bytecode ? "bytecode" : "source");
+    ASSERT_NO_FATAL_FAILURE(Prepare(source, args, "", "", 0, true));
+    EXPECT_EQ(Render("{}"), expected);
+  }
+}
+
 TEST_F(CompletionTest, CanonicalToolOnlyContentReachesSourceNullLoopFailure) {
   std::string source(kTools);
   const auto content = source.find("{{ m.content }}");
