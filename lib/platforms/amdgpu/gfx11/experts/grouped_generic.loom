@@ -182,6 +182,12 @@ template.def<@llm.ffn.grouped_generic.compact_tiles> priority(10) @llm_ffn_gfx11
   template.return %clip : i1
 }
 
+// For top-eight K-quant blocks, dispatch only the buckets with assignments.
+template.def<@llm.ffn.grouped_generic.compact_tiles> priority(10) @llm_ffn_gfx11_grouped_compact_top8_k(%D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index) -> (i1) where [range(%D, 1024, 3072), range(%F, 512, 1536), eq(%X, 64), eq(%T, 8), eq(%gt, 12), eq(%ut, 12), range(%dt, 12, 14), multiple_of(%dt, 2)] {
+  %clip = scalar.constant true : i1
+  template.return %clip : i1
+}
+
 func.decl pure @llm.experts.grouped_dispatch_rows(%capacity: index, %used: i32) -> (index)
 
 template.decl @llm.ffn.grouped_generic.launch_large(%G: index, %M: index, %K: index, %N: index, %X: index, %T: index, %Q: index, %R: index, %GB: index, %UB: index, %tag: index, %up_tag: index, %kind: index, %minimum: index, %selection_count: view<3xi32>, %clip: i1, %occupied: view<1xi32>, %tiles: view<[%Q]xi32>, %map: view<[%G]xi32>, %input: view<[%R]x[%K]xf16>, %factors: view<[%R]x2xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: view<[%G]x[%N]xf32>, %activation_limit: f32)
