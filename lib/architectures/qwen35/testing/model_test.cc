@@ -529,15 +529,10 @@ protected:
   void InspectParameters(loomc_module_t *module,
                          const model::ModelDescriptor &facts,
                          uint64_t pool = 512) {
-    loomc_module_t *raw = nullptr;
-    ASSERT_TRUE(Ok(
-        loomc_module_clone(module, workspace, loomc_allocator_system(), &raw)));
-    Module expanded(raw, loomc_module_release);
-    Pass(expanded.get(), "inline-callables,canonicalize");
     loomc_module_interop_view_t view{};
     loomc_result_t *result = nullptr;
     ASSERT_TRUE(Ok(loomc_module_get_interop_view(
-        expanded.get(), loomc_allocator_system(), &view, &result)));
+        module, loomc_allocator_system(), &view, &result)));
     ASSERT_TRUE(result && loomc_result_succeeded(result))
         << Diagnostics(result);
     loomc_result_release(result);
@@ -704,6 +699,26 @@ protected:
     loomc_compiler_release(compiler);
     loomc_target_profile_release(profile);
   }
+  Module MaterializeModel(const std::string &configuration,
+                          const char *provider,
+                          loomc_module_t *bound = nullptr) {
+    std::string error;
+    loomc_module_t *module = nullptr;
+    EXPECT_TRUE(LinkConfiguredProducts(
+        context, workspace,
+        configuration + ::hrx::loomify_gguf::testing::StopFacts({}),
+        {root + "/lib/architectures/qwen35/" + provider,
+         root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
+         root +
+             "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
+         root +
+             "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
+         root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
+        {"generated.qwen_epoch"}, true, &module, &error, nullptr, nullptr, {},
+        bound))
+        << error;
+    return Module(module, loomc_module_release);
+  }
   Module MaterializeGates(const model::ModelDescriptor &facts, uint64_t tokens,
                           const char *provider, bool enable_fused_q8 = false) {
     ConfigurationFacts configuration;
@@ -741,20 +756,7 @@ protected:
         return Module(nullptr, loomc_module_release);
       }
     }
-    loomc_module_t *module = nullptr;
-    EXPECT_TRUE(LinkConfiguredProducts(
-        context, workspace,
-        configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
-        {path, root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
-         root +
-             "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
-         root +
-             "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
-         root + "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
-        {"generated.qwen_epoch"}, true, &module, &error, nullptr, nullptr, {},
-        bound.get()))
-        << error;
-    return Module(module, loomc_module_release);
+    return MaterializeModel(configuration.source, provider, bound.get());
   }
   void InspectGdnGateInputs(loomc_module_t *module,
                             const model::ModelDescriptor &facts,
@@ -1224,7 +1226,10 @@ TEST_F(QwenModelTest, CompleteSequenceSurvivesBothProviderEncodings) {
     ASSERT_TRUE(module);
     UnrollCommands(module.get());
     InspectCalls(module.get(), facts, 4);
-    InspectParameters(module.get(), facts);
+    // Parameter and state witnesses require selected numerical templates.
+    auto numerical = MaterializeModel(configuration.source, name);
+    ASSERT_TRUE(numerical);
+    InspectParameters(numerical.get(), facts);
     const bool f32_gates = std::any_of(
         facts.layers.front().tensors.begin(),
         facts.layers.front().tensors.end(), [](const auto &binding) {
@@ -1313,12 +1318,8 @@ TEST_F(QwenModelTest, AlteredScalarDataReachesAllGdnConsumers) {
   facts.rms_epsilon = 2e-5;
   for (const char *name :
        {"implementation_text.loom", "implementation.loombc"}) {
-    auto config = Parse(configuration.source +
-                        ::hrx::loomify_gguf::testing::StopFacts({}));
-    auto implementation = Load(root + "/lib/architectures/qwen35/" + name);
-    auto module = Link(config.get(), implementation.get());
+    auto module = MaterializeModel(configuration.source, name);
     ASSERT_TRUE(module);
-    UnrollCommands(module.get());
     InspectParameters(module.get(), facts);
   }
 }
@@ -1340,7 +1341,9 @@ TEST_F(QwenModelTest, IndependentAlternatingGgufUsesUnchangedCompleteBlocks) {
     ASSERT_TRUE(module);
     UnrollCommands(module.get());
     InspectCalls(module.get(), facts, 3);
-    InspectParameters(module.get(), facts, 128);
+    auto numerical = MaterializeModel(configuration.source, name);
+    ASSERT_TRUE(numerical);
+    InspectParameters(numerical.get(), facts, 128);
     Compile(module.get());
   }
 }
@@ -1364,25 +1367,9 @@ TEST_F(QwenModelTest, ChangedGgufFactsReachTheNormalConstructor) {
       ASSERT_TRUE(module);
       UnrollCommands(module.get());
       InspectCalls(module.get(), facts, 3);
-      InspectParameters(module.get(), facts, 128);
-      // The product path used by the public builder must actually materialize
-      // operation predicates; plain LINK alone is insufficient admission.
-      loomc_module_t *raw = nullptr;
-      ASSERT_TRUE(LinkConfiguredProducts(
-          context, workspace,
-          configuration.source + ::hrx::loomify_gguf::testing::StopFacts({}),
-          {root + "/lib/architectures/qwen35/" + name,
-           root + "/lib/platforms/amdgpu/gfx11/targets.loombc",
-           root +
-               "/lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc",
-           root +
-               "/lib/platforms/amdgpu/gfx11/attention_h256_implementation.loombc",
-           root +
-               "/lib/platforms/amdgpu/gfx11/projection/implementation.loombc"},
-          {"generated.qwen_epoch"}, true, &raw, &error))
-          << error;
-      Module constructed(raw, loomc_module_release);
+      auto constructed = MaterializeModel(configuration.source, name);
       ASSERT_TRUE(constructed);
+      InspectParameters(constructed.get(), facts, 128);
       Compile(constructed.get());
     }
   }
