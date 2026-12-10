@@ -69,6 +69,7 @@ filegroup(
     srcs = [
         "projection.loom",
         "//lib/kernels/projection:bf16_q8_packing.loom",
+        "//lib/kernels/projection:storage_geometry.loom",
         "//lib/kernels/quantization:q8_1_x4.loom",
         "//lib/kernels/qwen:bf16_projection.loom",
         "//lib/programs/projection:matrix_sources",
