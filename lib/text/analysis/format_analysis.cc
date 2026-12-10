@@ -6367,6 +6367,20 @@ private:
           }
           return parent;
         }
+        // Newline normalization changes the historical payload's whitespace
+        // without introducing framing text. Retain the native method call.
+        if (parent.origin == Origin::Content && parent.expansion.empty() &&
+            callee.text == "replace" && expr.args.size() == 3 &&
+            expr.args[1].kind == Expr::Kind::String &&
+            expr.args[2].kind == Expr::Kind::String &&
+            (expr.args[1].text == "\r\n" || expr.args[1].text == "\n\n" ||
+             expr.args[1].text == "\n") &&
+            expr.args[2].text == "\n") {
+          Expr rebuilt = expr;
+          rebuilt.args[0].args[0] = parent.expression;
+          return TransformedPayload(std::move(parent), std::move(rebuilt),
+                                    expr);
+        }
         if (parent.origin == Origin::Content && callee.text == "split") {
           Expr rebuilt = expr;
           rebuilt.args[0].args[0] = parent.expression;

@@ -427,7 +427,12 @@ bool FinalizeTokenPolicy(
   policy.roles = prepared.impl_->roles;
   for (size_t i = 0; i < terminals.size(); ++i) {
     const auto &terminal = terminals[i];
-    if (framing_only[i]) {
+    // A whitespace-only closure belongs to the rendered history. If it
+    // contains no special token, keep its bytes and use the runtime stop.
+    if (framing_only[i] ||
+        (!terminal &&
+         frame_suffixes[i].find_first_of("\r\n") != std::string::npos &&
+         OnlyFrameWhitespace(frame_suffixes[i]))) {
       policy.common_frame_terminal = false;
       continue;
     }

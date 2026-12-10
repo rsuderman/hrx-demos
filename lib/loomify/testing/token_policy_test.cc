@@ -992,6 +992,53 @@ TEST_F(TokenPolicyTest, EmptyAssistantSuffixRejectsInvalidDeclaredEos) {
     EXPECT_EQ(bound.text_source, "prior");
   }
 }
+TEST_F(TokenPolicyTest, NewlineNormalizationPreservesHistoryAndRuntimeEos) {
+  Open();
+  const ChatTemplateSelection selected{
+      "newline.jinja",
+      {},
+      R"({% for m in messages %}{% if m.role == 'assistant' %})"
+      R"({{ 'A:' + m.content.strip().replace('\r\n', '\n').replace('\n\n', '\n') + '\n' }})"
+      R"({% else %}{{ 'U:' + m.content + '\n' }}{% endif %}{% endfor %})"
+      R"({% if add_generation_prompt %}A:{% endif %})"};
+  PreparedTokenBindings bindings;
+  ASSERT_TRUE(PrepareTokenBindings({}, text, Json(), &bindings, &error))
+      << error;
+  BoundTokenPolicy bound;
+  ASSERT_TRUE(FinalizeTokenPolicy(file.get(), bindings, text, {}, {"\n"}, {},
+                                  &bound, &error))
+      << error;
+  EXPECT_EQ(bound.terminal.id, 4);
+  EXPECT_FALSE(bound.common_frame_terminal);
+  const PublicationTokenFacts publication{{{2, "<|end_of_text|>"}}, 0, {}};
+  ASSERT_TRUE(FinalizeTokenPolicy(file.get(), bindings, text, publication,
+                                  {"\n"}, {}, &bound, &error))
+      << error;
+  EXPECT_EQ(bound.terminal.id, 2);
+  EXPECT_FALSE(bound.common_frame_terminal);
+
+  for (bool bytecode : {false, true}) {
+    SCOPED_TRACE(bytecode);
+    const auto options = PreparationOptions(bytecode);
+    PreparedTextControl prepared;
+    ASSERT_TRUE(PrepareGeneratedText(selected, file.get(), text, {}, Json(),
+                                     options, &prepared, &error))
+        << error;
+    EXPECT_EQ(
+        prepared.token_source.find(EmitTerminalMarkerSource("<|eot_id|>")), 0u);
+    std::unique_ptr<jinja::PreparedTemplate> chat;
+    ASSERT_TRUE(jinja::PreparedTemplate::Prepare(
+        PreparedChatProduct(prepared), options.helper_root,
+        options.scratch_parent, bytecode, &chat, &error))
+        << error;
+    std::string rendered;
+    ASSERT_TRUE(chat->Render(
+        R"({"messages":[{"role":"user","content":"q"},{"role":"assistant","content":" a\r\nb\n\n\nc "},{"role":"user","content":"r"}]})",
+        &rendered, &error))
+        << error;
+    EXPECT_EQ(rendered, "U:q\nA:a\nb\n\nc\nU:r\nA:");
+  }
+}
 TEST_F(TokenPolicyTest, EmptyAssistantSuffixPreservesInitialPromptAndTokenIds) {
   Open();
   auto source = EncodedInputSource();
