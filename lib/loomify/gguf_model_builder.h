@@ -26,6 +26,8 @@ struct GgufPackageOptions {
   loomc_source_format_t format = LOOMC_SOURCE_FORMAT_BYTECODE;
   // Optional named entry from this GGUF; never a provider/profile override.
   std::optional<std::string> template_name;
+  // Optional local Jinja source, mutually exclusive with a named GGUF entry.
+  std::optional<std::string> template_file;
 };
 class GgufConfiguration;
 class BuiltGgufModule final {

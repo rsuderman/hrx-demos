@@ -390,6 +390,11 @@ bool BindDecoderExpertLayer(Producer &p, const model::LayerDescriptor &l,
 }
 } // namespace
 namespace {
+bool IsCompactLlama(const model::ModelDescriptor &model) {
+  return model.family == "llama" && model.embedding_width == 288 &&
+         model.key_head_width == 48;
+}
+
 bool BindDecoderGlobals(Producer &p, const model::ModelDescriptor &m,
                         bool decision, OrdinaryEmbeddingFacts *embedding,
                         CanonicalProjectionFacts *output,
@@ -423,10 +428,14 @@ bool ValidateAndBindGlobals(Producer &p, const model::ModelDescriptor &m,
     global_roles.insert("rope_frequencies");
   if (longrope || low_rank)
     global_roles.insert({"rope_factors_short", "rope_factors_long"});
-  for (const auto &binding : m.globals)
+  for (const auto &binding : m.globals) {
     if (!global_roles.count(binding.role))
       return Fail(p.error,
                   "unexpected decoder global tensor role: " + binding.role);
+    if (IsCompactLlama(m) && binding.tensor.rank == 2 &&
+        binding.tensor.storage_type != 8)
+      return Fail(p.error, "compact Llama requires Q8_0 weights");
+  }
   if (!BindDecoderGlobals(p, m, decision, &globals.embedding, &output))
     return false;
   if (low_rank &&
@@ -727,15 +736,17 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
   const bool direct_softmax =
       spec.routing.dispatch == model::RoutingDispatch::kDirect;
   const bool yarn = m.rope.scaling_kind == "yarn";
+  const bool compact_llama = IsCompactLlama(m);
   if (m.layers.empty() || m.layers.size() > 64 ||
       (!adjacent && !direct_softmax && !partial && !hybrid &&
        !m.training_context) ||
-      E < geometry.hidden_min || E > geometry.hidden_max ||
-      E % geometry.hidden_multiple || !V || V > geometry.vocabulary_limit ||
+      (!compact_llama && (E < geometry.hidden_min || E > geometry.hidden_max ||
+                          E % geometry.hidden_multiple)) ||
+      !V || V > geometry.vocabulary_limit ||
       (low_rank
            ? (!H || H > 128)
            : (H != geometry.head_width && H != geometry.alternate_head_width &&
-              !(biased && H == 64))) ||
+              !(biased && H == 64) && !compact_llama)) ||
       (!low_rank && m.value_head_width != H) || m.ssm ||
       bool(m.decision) != decision ||
       (hybrid ? (!m.short_convolution || m.short_convolution->width != E ||
@@ -841,7 +852,7 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
   if (!QH || QH > geometry.query_heads_limit || !KH || KH > QH || QH % KH ||
       (spec.routing.dispatch == model::RoutingDispatch::kPreweightedTop1 &&
        (H != 128 || QH != 5 * KH)) ||
-      (low_rank && QH != KH) ||
+      (low_rank && QH != KH) || (compact_llama && (QH != 6 || KH != 6)) ||
       !ComputeAttentionSizes(QH, KH, low_rank ? 128 : H, low_rank ? 128 : H,
                              &sizes, nullptr) ||
       sizes.query_width > 32768 ||
@@ -920,12 +931,17 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   const auto F = l.feed_forward_width;
   const auto alignment = layout.fused_ffn && layout.norm.sandwich ? 32 : 256;
   if (l.index != i || (!direct_softmax && l.recurrent_ordinal) ||
-      ((hybrid || !routed) && (!F || F > 32768 || F % alignment)))
+      ((hybrid || !routed) && (!F || F > 32768 || F % alignment)) ||
+      (IsCompactLlama(m) && F != 768))
     return Fail(error, "unsupported decoder layer identity or FFN geometry");
-  for (const auto &binding : l.tensors)
+  for (const auto &binding : l.tensors) {
     if (!roles.count(binding.role))
       return Fail(error,
                   "unexpected decoder layer tensor role: " + binding.role);
+    if (IsCompactLlama(m) && binding.tensor.rank == 2 &&
+        binding.tensor.storage_type != 8)
+      return Fail(error, "compact Llama requires Q8_0 weights");
+  }
   if (!layout.norm.post_only &&
       !p.Tensor(l.tensors, "input_norm", E, 1, {0}, i))
     return false;

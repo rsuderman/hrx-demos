@@ -43,6 +43,8 @@ IREE_FLAG_NAMED(
     "Written before native export and retained if later native export fails.");
 IREE_FLAG_NAMED(string, chat_template, "chat-template", nullptr,
                 "Named GGUF chat template; requires tokenizer.");
+IREE_FLAG_NAMED(string, chat_template_file, "chat-template-file", nullptr,
+                "Explicit local Jinja template; requires tokenizer.");
 IREE_FLAG(string, tokenizer, nullptr,
           "Matching external tokenizer.json for package data.");
 IREE_FLAG_NAMED(
@@ -134,12 +136,17 @@ bool CheckControl(const fs::path &library_root, std::string *error) {
   const auto name = FLAG_chat_template
                         ? std::optional<std::string>(FLAG_chat_template)
                         : std::nullopt;
+  const auto template_file =
+      FLAG_chat_template_file
+          ? std::optional<std::string>(FLAG_chat_template_file)
+          : std::nullopt;
   outcome = "compilation_failed";
   if (!hrx::model::ReadGgufCatalog(file.get(), &catalog, error) ||
       !hrx::model::ReadTextMetadata(file.get(), catalog, &metadata, error))
     return false;
   outcome = "input_unavailable";
-  if (!SelectChatTemplateSource(metadata, name, &selected, error))
+  if (!SelectChatTemplateSource(metadata, name, &selected, error,
+                                template_file))
     return false;
   if (selected.source_key.size() > 4096) {
     outcome = "internal_error";
@@ -282,9 +289,11 @@ int Run(int argc, char **argv) {
     return Error("--gguf=PATH is required");
   for (const auto *path :
        {FLAG_output, FLAG_output_dir, FLAG_configuration_output, FLAG_tokenizer,
-        FLAG_chat_template})
+        FLAG_chat_template, FLAG_chat_template_file})
     if (path && !*path)
       return Error("explicit paths/template names must not be empty");
+  if (FLAG_chat_template && FLAG_chat_template_file)
+    return Error("select --chat-template or --chat-template-file");
   if (FLAG_strict_prefill_audit &&
       (!module || package || inspect || FLAG_check_control))
     return Error("--strict-prefill-audit requires numerical-only --output");
@@ -299,9 +308,9 @@ int Run(int argc, char **argv) {
   if ((!module && !package && !inspect) || (module && package))
     return Error(
         "select --output, --output-dir, or --configuration-output; module and package outputs conflict");
-  if ((package && !tokenizer) ||
-      (module && (tokenizer || FLAG_chat_template)) ||
-      (FLAG_chat_template && !tokenizer) || (tokenizer && !package && !inspect))
+  const bool template_selected = FLAG_chat_template || FLAG_chat_template_file;
+  if ((package && !tokenizer) || (module && (tokenizer || template_selected)) ||
+      (template_selected && !tokenizer) || (tokenizer && !package && !inspect))
     return Error(
         "tokenizer is required for packages and accepted for inspection-only package preparation; chat-template requires tokenizer");
   if ((std::strcmp(FLAG_format, "bc") && std::strcmp(FLAG_format, "loom")) ||
@@ -354,6 +363,8 @@ int Run(int argc, char **argv) {
     options.tokenizer = FLAG_tokenizer;
   if (FLAG_chat_template)
     options.template_name = FLAG_chat_template;
+  if (FLAG_chat_template_file)
+    options.template_file = FLAG_chat_template_file;
   options.format = std::strcmp(FLAG_format, "bc") == 0
                        ? LOOMC_SOURCE_FORMAT_BYTECODE
                        : LOOMC_SOURCE_FORMAT_TEXT;

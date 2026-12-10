@@ -41,6 +41,14 @@ exports_files(["gemma4_routed.loom"])
 exports_files(["bf16_rows.loom"])
 
 filegroup(
+    name = "bf16_row_sources",
+    srcs = [
+        "bf16_rows.loom",
+        "//lib/kernels/projection:bf16_q8.loom",
+    ],
+)
+
+filegroup(
     name = "bf16_sources",
     srcs = [
         "bf16_rows.loom",

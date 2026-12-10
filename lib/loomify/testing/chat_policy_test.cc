@@ -64,6 +64,24 @@ TEST(ChatTemplateSource, PreservesSelectionOnMetadataAndNameFailures) {
       {"tokenizer.chat_template", "malformed source metadata"});
   check(metadata, {});
 }
+TEST(ChatTemplateSource, SelectsLocalFileWithoutEmbeddedTemplate) {
+  const std::string path =
+      "lib/text/testing/fixtures/chat_templates/llama/5816fce1.jinja";
+  model::TextMetadata metadata;
+  ChatTemplateSelection selected;
+  std::string error;
+  ASSERT_TRUE(SelectChatTemplateSource(metadata, {}, &selected, &error, path))
+      << error;
+  EXPECT_EQ(selected.source_key, "local.chat_template");
+  EXPECT_FALSE(selected.source_text.empty());
+  const auto source = selected.source_text;
+  EXPECT_FALSE(
+      SelectChatTemplateSource(metadata, "chat", &selected, &error, path));
+  EXPECT_FALSE(SelectChatTemplateSource(
+      metadata, {}, &selected, &error,
+      std::filesystem::path(path).parent_path().string()));
+  EXPECT_EQ(selected.source_text, source);
+}
 struct SourceFixture {
   const char *name;
   const char *path;

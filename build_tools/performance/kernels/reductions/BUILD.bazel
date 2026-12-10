@@ -11,6 +11,8 @@ package(default_visibility = ["//visibility:public"])
     srcs = [
         "programs.loom",
         "//lib/kernels/normalization:rmsnorm_row.loom",
+        "//lib/kernels/projection:qk_mmvq_compat.loom",
+        "//lib/kernels/quantization:q8_1_x4.loom",
         "//lib/kernels/selection:greedy_argmax.loom",
         "//lib/kernels/epoch:active_rows.loom",
         "//lib/kernels/llama:norm/norm.loom",

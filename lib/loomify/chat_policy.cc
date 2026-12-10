@@ -4,6 +4,9 @@
 #include "lib/loomify/token_conventions.h"
 #include "lib/loomify/tokenizer_materialization.h"
 #include "lib/text/serve/text_control.h"
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -135,9 +138,33 @@ bool PrepareGeneratedText(
 
 bool SelectChatTemplateSource(const model::TextMetadata &metadata,
                               const std::optional<std::string> &template_name,
-                              ChatTemplateSelection *out, std::string *error) {
+                              ChatTemplateSelection *out, std::string *error,
+                              const std::optional<std::string> &template_file) {
   if (!out)
     return Fail(error, "chat template selection needs an output slot");
+  if (template_file && template_name)
+    return Fail(error, "select a named GGUF template or a local template file");
+  if (template_file) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(*template_file, ec) || ec)
+      return Fail(error, "local chat template must be a regular file");
+    std::ifstream file(*template_file, std::ios::binary);
+    if (!file)
+      return Fail(error, "cannot open local chat template");
+    ChatTemplateSelection selected;
+    selected.source_key = "local.chat_template";
+    try {
+      selected.source_text.assign(std::istreambuf_iterator<char>(file), {});
+    } catch (const std::ios_base::failure &) {
+      return Fail(error, "cannot read local chat template");
+    }
+    if (file.bad() || selected.source_text.empty())
+      return Fail(error, "cannot read a nonempty local chat template");
+    *out = std::move(selected);
+    if (error)
+      error->clear();
+    return true;
+  }
   if (template_name && template_name->empty())
     return Fail(error, "chat template name must not be empty");
   if (!metadata.template_issues.empty()) {

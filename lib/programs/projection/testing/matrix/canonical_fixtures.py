@@ -9,7 +9,8 @@ import struct
 import sys
 
 # Bazel declares this parent helper as a generator input.
-sys.path.insert(0, str(Path(__file__).parent.parent))
+# Keep the matrix-local fixtures module ahead of the shared fixture_config.
+sys.path.append(str(Path(__file__).parent.parent))
 from fixture_config import fixture_config
 
 f32 = lambda x: struct.unpack("<f", struct.pack("<f", x))[0]

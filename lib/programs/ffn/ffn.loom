@@ -203,6 +203,10 @@ template.def<@loomify.ffn.admit> @loomify_ffn_independent_admit(%hidden: index, 
   template.return
 }
 
+template.def<@loomify.ffn.admit> @loomify_ffn_independent_admit_288(%hidden: index, %ffn: index, %profile: index) where [eq(%hidden, 288), eq(%ffn, 768), eq(%profile, 0)] {
+  template.return
+}
+
 template.decl @loomify.ffn(%hidden: index, %ffn: index, %rows: index, %phase: index, %profile: index, %epsilon: f32, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>)
 
 template.decl @loomify.ffn.with_input(%input_kind: index, %input: buffer, %hidden: index, %ffn: index, %rows: index, %phase: index, %profile: index, %epsilon: f32, %gate_tag: index, %up_tag: index, %down_tag: index, %gate_bytes: index, %up_bytes: index, %down_bytes: index, %residual: buffer, %count: buffer, %gamma: view<[%hidden]xf32>, %gate: view<[%gate_bytes]xi8>, %up: view<[%up_bytes]xi8>, %down: view<[%down_bytes]xi8>)

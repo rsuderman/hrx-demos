@@ -225,7 +225,7 @@ bool ConfigurePackageData(
   // Numerical BuildModule has no chat compiler or tokenizer dependency.
   ChatTemplateSelection selected;
   if (!SelectChatTemplateSource(text_metadata, package.template_name, &selected,
-                                error))
+                                error, package.template_file))
     return false;
   std::string tokenizer_json;
   if (!ReadText(tokenizer, &tokenizer_json, error))
@@ -403,7 +403,9 @@ bool GgufConfiguration::WritePackage(loomc_context_t *context,
     return false;
   // The effective manifest rejects arbitrary metadata. Documentary identity is
   // kept in the existing text provider, without changing the runtime contract.
-  companions.control = "// GGUF template " + Json(impl_->package->source_key) +
+  const char *template_origin =
+      package.template_file ? "// Local template " : "// GGUF template ";
+  companions.control = template_origin + Json(impl_->package->source_key) +
                        " bytes " + std::to_string(impl_->package->source_size) +
                        "\n" + companions.control;
   if (!ValidateGgufMembers(impl_->members, error))

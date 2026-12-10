@@ -49,8 +49,10 @@ bool PrepareGeneratedText(
 
 // Source selection is independent of control compilation and numerical
 // execution. On failure, preserve the caller's output.
-bool SelectChatTemplateSource(const model::TextMetadata &,
-                              const std::optional<std::string> &template_name,
-                              ChatTemplateSelection *out, std::string *error);
+bool SelectChatTemplateSource(
+    const model::TextMetadata &,
+    const std::optional<std::string> &template_name, ChatTemplateSelection *out,
+    std::string *error,
+    const std::optional<std::string> &template_file = std::nullopt);
 } // namespace hrx::loomify_gguf
 #endif

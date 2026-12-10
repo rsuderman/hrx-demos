@@ -3,6 +3,8 @@
 # Shared build rules are loaded by Loomify's native packages.
 exports_files(glob(["*.bzl"]))
 
+exports_files(["loomify_serve.py"])
+
 exports_files([
     "patches/hrx-command-compile-cache.patch",
     "patches/hrx-unreachable-low-calls.patch",

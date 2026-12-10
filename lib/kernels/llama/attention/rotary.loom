@@ -216,7 +216,7 @@ kernel.def @llama32_unit_rope_factors() {
   // Model configuration resolves before target compilation, so H/2 is a fixed
   // workgroup size rather than a command launch argument.
   %head_width = config.get @loomify.model.head_size : index
-  %width = index.assume %head_width [range(%head_width, 64, 128), multiple_of(%head_width, 64)] : index
+  %width = index.assume %head_width [range(%head_width, 48, 128), multiple_of(%head_width, 16)] : index
   %threads = index.div %width, %two : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%factors: buffer) {

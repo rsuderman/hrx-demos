@@ -10,6 +10,10 @@ template.def<@loomify.llama.model_layout> @loomify_llama_model_layout(%hidden: i
   template.return
 }
 
+template.def<@loomify.llama.model_layout> @loomify_llama_model_layout_h48(%hidden: index, %head: index, %vocabulary: index) where [eq(%hidden, 288), eq(%head, 48), range(%vocabulary, 1, 262144)] {
+  template.return
+}
+
 // Explicit opt-in for the qualified dense FFN P512 route. The shared
 // operation independently checks shape, formats and packed extents.
 template.decl @llm.ffn.matrix_swiglu_unit_f16_policy(%rows: index) -> (i1)

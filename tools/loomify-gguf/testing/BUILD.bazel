@@ -1,5 +1,6 @@
 # Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
+load("@hrx_system//build_tools/bazel:cc.bzl", "cc_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 sh_test(
@@ -17,5 +18,49 @@ sh_test(
         "//lib/loomify:reflect_parameters",
         "@hrx_system//loom/src/loom/tools/loom-link",
         "@hrx_system//loom/src/loom/tools/loom-compile",
+    ],
+)
+
+# This manual diagnostic uses the same pinned native Serve interfaces as the
+# LFM2 retained-state test. Select it explicitly with --check_visibility=false.
+cc_binary(
+    name = "tinystories_runner",
+    testonly = True,
+    srcs = ["tinystories_runner.cc"],
+    cxxopts = ["-std=c++17"],
+    tags = [
+        "amdgpu",
+        "gpu",
+        "manual",
+    ],
+    deps = [
+        "@hrx_system//loom/src/loom/runtime/testing:application",
+        "@hrx_system//loom/src/loom/serve/service/text:model",
+        "@hrx_system//loom/src/loom/serve/testing:model",
+        "@hrx_system//loom/src/loom/tooling/target/amdgpu/serve:test_compiler",
+        "@hrx_system//loom/src/loom/tooling/target/amdgpu/serve:test_device",
+        "@hrx_system//runtime/src/iree/testing:gtest",
+        "@hrx_system//runtime/src/iree/testing:gtest_main",
+        "@hrx_system//runtime/src/iree/tokenizer",
+    ],
+)
+
+sh_test(
+    name = "tinystories_amd_gpu_hardware_test",
+    size = "medium",
+    srcs = ["tinystories_gpu_test.py"],
+    args = [
+        "$(rootpath //tools/loomify-gguf)",
+        "$(rootpath :tinystories_runner)",
+    ],
+    data = [
+        ":tinystories_runner",
+        "//build_tools:loomify_serve.py",
+        "//tools/loomify-gguf",
+    ],
+    tags = [
+        "amdgpu",
+        "gpu",
+        "manual",
     ],
 )
