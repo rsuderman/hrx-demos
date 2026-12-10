@@ -424,6 +424,7 @@ bool SameErrorPattern(const Parts &a, const Parts &b) {
   for (size_t i = 0; i < a.size(); ++i)
     if (a[i].capture != b[i].capture || a[i].literal != b[i].literal ||
         a[i].explicit_argument_string != b[i].explicit_argument_string ||
+        a[i].direct_call_repetition != b[i].direct_call_repetition ||
         a[i].value_codec.has_value() != b[i].value_codec.has_value() ||
         (a[i].value_codec &&
          !SameCodec(*a[i].value_codec, *b[i].value_codec)) ||
@@ -8292,6 +8293,8 @@ private:
             result.adaptation = body.adaptation;
             TextFormatPart part;
             part.capture = repeat;
+            part.direct_call_repetition =
+                repeat == TextCapture::RepeatCalls && DirectSemantic(sequence);
             if (sequence.origin == Origin::ArgumentItems)
               part.value_expression = sequence.expression;
             part.body = std::move(body.parts);
@@ -9469,16 +9472,41 @@ private:
     }
     return states;
   }
-  // Repeated bodies may execute zero times; transformed expressions are opaque.
-  bool GuaranteedCapture(const Parts &parts, TextCapture capture) const {
+  // Only a direct call loop with a proved nonempty call list must execute.
+  // Transformed expressions remain opaque.
+  bool GuaranteedCapture(const Parts &parts, TextCapture capture,
+                         bool calls_present = false) const {
     for (const auto &part : parts) {
       if (part.capture == capture)
         return true;
+      if (calls_present && part.direct_call_repetition &&
+          GuaranteedCapture(part.body, capture))
+        return true;
+      if (calls_present && part.capture == TextCapture::Choice) {
+        Path known;
+        known.future_truth[Origin::Calls] = true;
+        known.domains[Origin::Calls] = 64;
+        auto choice = RecordTruth(part.predicate, known);
+        const auto &condition = part.predicate;
+        if (!choice && condition.kind == Expr::Kind::Binary &&
+            condition.args.size() == 2 && condition.text == ">" &&
+            IntegerIs(condition.args[1], 0)) {
+          const auto &length = condition.args[0];
+          if (length.kind == Expr::Kind::Filter && length.text == "length" &&
+              length.args.size() == 1 &&
+              RecordField(length.args[0]) == Origin::Calls)
+            choice = true;
+        }
+        if (choice && GuaranteedCapture(*choice ? part.body : part.otherwise,
+                                        capture, true))
+          return true;
+      }
       if (part.capture == TextCapture::Choice &&
           !(part.HasBodyError() && part.HasOtherwiseError()) &&
-          (part.HasBodyError() || GuaranteedCapture(part.body, capture)) &&
+          (part.HasBodyError() ||
+           GuaranteedCapture(part.body, capture, calls_present)) &&
           (part.HasOtherwiseError() ||
-           GuaranteedCapture(part.otherwise, capture)))
+           GuaranteedCapture(part.otherwise, capture, calls_present)))
         return true;
     }
     return false;
@@ -9511,15 +9539,21 @@ private:
           };
           const bool calls_body = tool_body(part.body);
           const bool calls_other = tool_body(part.otherwise);
+          const auto &tool_arm = calls_body ? part.body : part.otherwise;
+          Path call_path;
+          Narrow(part.predicate, calls_body, &call_path);
+          const auto call_fact = call_path.future_truth.find(Origin::Calls);
+          const bool calls_present =
+              call_fact != call_path.future_truth.end() && call_fact->second;
           // A tool handoff can carry analysis/content before its call. Its
           // closure is still not the ordinary assistant-content terminal.
           if (calls_body != calls_other &&
               (calls_body ? content_other : content_body) &&
               (!(calls_body ? content_body : content_other) ||
-               (GuaranteedCapture(calls_body ? part.body : part.otherwise,
-                                  TextCapture::FunctionName) &&
-                GuaranteedCapture(calls_body ? part.body : part.otherwise,
-                                  TextCapture::Arguments))))
+               (GuaranteedCapture(tool_arm, TextCapture::FunctionName,
+                                  calls_present) &&
+                GuaranteedCapture(tool_arm, TextCapture::Arguments,
+                                  calls_present))))
             return Trailing(calls_body ? part.otherwise : part.body, true) +
                    result;
           if (content_body && content_other) {

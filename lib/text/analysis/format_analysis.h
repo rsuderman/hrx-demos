@@ -117,6 +117,8 @@ struct TextFormatPart {
   // An explicit source STRING guard folded after argument type narrowing.
   // Its provenance distinguishes a STRING branch from an untyped else arm.
   bool explicit_argument_string = false;
+  // This repeat traverses the original completed call list in full.
+  bool direct_call_repetition = false;
   std::vector<TextFormatPart> otherwise;
   SourceRange source;
 };

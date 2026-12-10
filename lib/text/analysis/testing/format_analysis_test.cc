@@ -2527,6 +2527,36 @@ TEST(TextFormatAnalysisTest, OptionalCallsDoNotHideOrdinaryContentEnding) {
   }
 }
 
+TEST(TextFormatAnalysisTest, RepeatedPresentCallsHaveTheirOwnEnding) {
+  const std::string source =
+      "{% for m in messages %}{% if m.role=='assistant' %}<assistant>"
+      "{% if 'tool_calls' in m %}{% if m.tool_calls|length > 0 %}"
+      "<python>{{ m.content }}</python>"
+      "{% for c in m.tool_calls %}"
+      "{\"name\":{{ c.function.name|tojson }},"
+      "\"parameters\":{{ c.function.arguments|tojson }}}"
+      "{% endfor %}<tool_end>{% endif %}"
+      "{% else %}{{ m.content }}</turn>{% endif %}{% endif %}{% endfor %}"
+      "{% if add_generation_prompt %}<assistant>{% endif %}";
+  TextFormatAnalysis result;
+  Diagnostic diagnostic;
+  ASSERT_TRUE(AnalyzeTextFormat(source, "present-calls-ending.jinja", {},
+                                &result, &diagnostic))
+      << diagnostic.message;
+  ASSERT_FALSE(result.alternatives.empty());
+  for (const auto &alternative : result.alternatives)
+    EXPECT_EQ(alternative.frame_suffix, "</turn>");
+
+  auto optional = source;
+  const std::string emit = "{\"name\":{{ c.function.name|tojson }},"
+                           "\"parameters\":{{ c.function.arguments|tojson }}}";
+  ASSERT_NE(optional.find(emit), std::string::npos);
+  optional.replace(optional.find(emit), emit.size(),
+                   "{% if 'x' in m.content %}" + emit + "{% endif %}");
+  EXPECT_FALSE(AnalyzeTextFormat(optional, "optional-repeat-ending.jinja", {},
+                                 &result, &diagnostic));
+}
+
 TEST(TextFormatAnalysisTest, NamespaceDefaultsRequireSafeLiteralProof) {
   const auto source = [](std::string_view initializer,
                          std::string_view middle) {
