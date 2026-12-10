@@ -1,0 +1,94 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+func.decl import("prepare", "memory_bytes") @table_placement.memory_bytes() -> (i64)
+
+func.decl import("input", "require") @table_placement.require(%condition: i32, %diagnostic: buffer)
+
+// Modes are 0 = auto, 1 = resident, and 2 = file. Return true for resident.
+// Byte counts are nonnegative signed i64. Compare against a shrinking
+// balance so even very large valid estimates cannot wrap and appear to fit.
+func.def public pure @table_placement.resident(%mode: i32, %budget: i64, %backbone: i64, %table: i64, %scratch: i64, %requested_kv: i64, %floor_kv: i64) -> (i1) {
+  %zero = scalar.constant 0 : i64
+  %resident_mode = scalar.constant 1 : i32
+  %auto_mode = scalar.constant 0 : i32
+  %forced = scalar.cmpi eq, %mode, %resident_mode : i32
+  %auto = scalar.cmpi eq, %mode, %auto_mode : i32
+  %have_budget = scalar.cmpi sgt, %budget, %zero : i64
+  %use_budget = scalar.andi %auto, %have_budget : i1
+  %requested_more = scalar.cmpi ugt, %requested_kv, %floor_kv : i64
+  %kv = scf.select %requested_more, %requested_kv, %floor_kv : i64
+  %kv_ok = scalar.cmpi ule, %kv, %budget : i64
+  %after_kv = scalar.subi %budget, %kv : i64
+  %backbone_ok = scalar.cmpi ule, %backbone, %after_kv : i64
+  %after_backbone = scalar.subi %after_kv, %backbone : i64
+  %scratch_ok = scalar.cmpi ule, %scratch, %after_backbone : i64
+  %after_scratch = scalar.subi %after_backbone, %scratch : i64
+  %table_ok = scalar.cmpi ule, %table, %after_scratch : i64
+  %reserve_ok = scalar.andi %kv_ok, %backbone_ok : i1
+  %remaining_ok = scalar.andi %scratch_ok, %table_ok : i1
+  %fits = scalar.andi %reserve_ok, %remaining_ok : i1
+  %automatic_resident = scalar.andi %use_budget, %fits : i1
+  %resident = scalar.ori %forced, %automatic_resident : i1
+  func.return %resident : i1
+}
+
+// Cold prepare entry for model adapters. The requested KV estimate is
+// independent of the trial pool capacity assigned by Serve's sizing probes.
+func.def public @table_placement.select(%mode: i32, %backbone: i64, %table: i64, %scratch: i64, %requested_kv: i64, %floor_kv: i64) -> (i1) {
+  %last_mode = scalar.constant 2 : i32
+  %valid_mode = scalar.cmpi ule, %mode, %last_mode : i32
+  %zero = scalar.constant 0 : i64
+  %model_bytes = scalar.ori %backbone, %table : i64
+  %working_bytes = scalar.ori %model_bytes, %scratch : i64
+  %kv_bytes = scalar.ori %requested_kv, %floor_kv : i64
+  %all_bytes = scalar.ori %working_bytes, %kv_bytes : i64
+  %valid_bytes = scalar.cmpi sge, %all_bytes, %zero : i64
+  %valid = scalar.andi %valid_mode, %valid_bytes : i1
+  %ok = scalar.extui %valid : i1 to i32
+  %diagnostic = buffer.constant utf8("table placement requires auto, resident, or file and nonnegative byte counts") : buffer
+  func.call @table_placement.require(%ok, %diagnostic) : (i32, buffer)
+  %budget = func.call @table_placement.memory_bytes() : () -> (i64)
+  %resident = func.call pure @table_placement.resident(%mode, %budget, %backbone, %table, %scratch, %requested_kv, %floor_kv) : (i32, i64, i64, i64, i64, i64, i64) -> (i1)
+  func.return %resident : i1
+}
+
+// Model adapters can pass a decoded options string here. The empty name
+// represents an omitted override. Unknown spellings are rejected by select.
+func.def public @table_placement.mode(%name: buffer) -> (i32) {
+  %origin = index.constant 0 : offset
+  %size = buffer.length %name
+  %empty = index.cmp eq, %size, %origin : offset
+  %zero = scalar.constant 0 : i32
+  %one = scalar.constant 1 : i32
+  %two = scalar.constant 2 : i32
+  %invalid = scalar.constant -1 : i32
+  %auto_word = buffer.constant utf8("auto") : buffer
+  %resident_word = buffer.constant utf8("resident") : buffer
+  %file_word = buffer.constant utf8("file") : buffer
+  %auto = func.call @table_placement.equal(%name, %auto_word) : (buffer, buffer) -> (i1)
+  %resident = func.call @table_placement.equal(%name, %resident_word) : (buffer, buffer) -> (i1)
+  %file = func.call @table_placement.equal(%name, %file_word) : (buffer, buffer) -> (i1)
+  %default = scalar.ori %empty, %auto : i1
+  %file_mode = scf.select %file, %two, %invalid : i32
+  %explicit_mode = scf.select %resident, %one, %file_mode : i32
+  %mode = scf.select %default, %zero, %explicit_mode : i32
+  func.return %mode : i32
+}
+
+func.def @table_placement.equal(%lhs: buffer, %rhs: buffer) -> (i1) {
+  %origin = index.constant 0 : offset
+  %lhs_size = buffer.length %lhs
+  %rhs_size = buffer.length %rhs
+  %same_size = index.cmp eq, %lhs_size, %rhs_size : offset
+  %equal = scf.if %same_size -> (i1) {
+    %cmp = buffer.compare %lhs[%origin], %rhs[%origin], %lhs_size
+    %zero = scalar.constant 0 : i32
+    %same_bytes = scalar.cmpi eq, %cmp, %zero : i32
+    scf.yield %same_bytes : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  func.return %equal : i1
+}

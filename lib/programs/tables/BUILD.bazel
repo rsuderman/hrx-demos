@@ -5,4 +5,5 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "file_backed_rows.loom",
     "file_backed_rows_device.loom",
+    "placement.loom",
 ])

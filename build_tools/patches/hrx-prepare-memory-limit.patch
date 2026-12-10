@@ -1,0 +1,282 @@
+diff --git a/loom/src/loom/runtime/program/preparation.c b/loom/src/loom/runtime/program/preparation.c
+index d6c4efd..a61a60e 100644
+--- a/loom/src/loom/runtime/program/preparation.c
++++ b/loom/src/loom/runtime/program/preparation.c
+@@ -39,6 +39,7 @@ typedef enum loom_runtime_preparation_function_e {
+   LOOM_RUNTIME_PREPARATION_FUNCTION_HOST_STORAGE,
+   LOOM_RUNTIME_PREPARATION_FUNCTION_FEEDBACK,
+   LOOM_RUNTIME_PREPARATION_FUNCTION_REQUEST_STORAGE,
++  LOOM_RUNTIME_PREPARATION_FUNCTION_MEMORY_BYTES,
+   LOOM_RUNTIME_PREPARATION_FUNCTION_COUNT,
+ } loom_runtime_preparation_function_t;
+
+@@ -150,6 +151,8 @@ typedef struct loom_runtime_preparation_module_t {
+   loom_model_card_t* card;
+   // Borrowed service-owned component contract retained through card.
+   const loom_model_component_t* component;
++  // Selected service pool capacity, or zero when the service supplies none.
++  uint64_t memory_limit_bytes;
+   // One serialized source invocation's declaration capability.
+   struct {
+     // Only an explicitly scoped invocation may declare or configure stages.
+@@ -810,6 +813,14 @@ static iree_status_t loom_runtime_preparation_module_start(
+   const iree_vm_call_packet_t* call = &params->call;
+   const loom_runtime_preparation_function_t function =
+       (loom_runtime_preparation_function_t)params->function_ordinal;
++  if (function == LOOM_RUNTIME_PREPARATION_FUNCTION_MEMORY_BYTES) {
++    // Budget is an i64 byte count in Loom. Saturation preserves a conservative
++    // capacity when a host supplies a larger unsigned sentinel.
++    iree_vm_call_value_result_store(
++        call, 0, iree_min(module->memory_limit_bytes, (uint64_t)INT64_MAX));
++    *out_outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
++    return iree_ok_status();
++  }
+   const loom_runtime_preparation_flags_t storage_capability =
+       (function == LOOM_RUNTIME_PREPARATION_FUNCTION_STORAGE ||
+        function == LOOM_RUNTIME_PREPARATION_FUNCTION_HOST_STORAGE)
+@@ -984,6 +995,8 @@ static iree_status_t loom_runtime_preparation_module_start(
+
+ static const iree_vm_module_signature_type_t preparation_stage_arguments[] = {
+     {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0}, {IREE_VM_SCALAR_TYPE_I64, 0}};
++static const iree_vm_module_signature_type_t preparation_memory_bytes_results[] =
++    {{IREE_VM_SCALAR_TYPE_I64, 0}};
+ static const iree_vm_module_signature_type_t preparation_stage_results[] = {
+     {IREE_VM_SCALAR_TYPE_I32, 0}};
+ static const iree_vm_module_signature_type_t
+@@ -1030,6 +1043,8 @@ static const iree_vm_module_signature_type_t preparation_scope_arguments[] = {
+
+ static const iree_vm_module_callable_type_declaration_t
+     preparation_callables[] = {
++        {.signature = {.results = {preparation_memory_bytes_results, 1, 1, 0,
++                                   0}}},
+         {.signature = {.arguments = {preparation_arena_arguments, 1, 1, 0, 0},
+                        .results = {preparation_stage_results, 1, 1, 0, 0}}},
+         {.signature = {.arguments = {preparation_memory_forecast_arguments, 1,
+@@ -1058,55 +1073,58 @@ static const iree_vm_module_callable_type_declaration_t
+
+ static const iree_vm_module_export_declaration_t preparation_exports[] = {
+     {.export_name = IREE_SVL("bind_parameters"),
+-     .callable_type_ordinal = 1,
++     .callable_type_ordinal = 2,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_BIND_PARAMETERS},
+     {.export_name = IREE_SVL("config"),
+-     .callable_type_ordinal = 9,
++     .callable_type_ordinal = 10,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_CONFIG},
+     {.export_name = IREE_SVL("config_i64"),
+-     .callable_type_ordinal = 8,
++     .callable_type_ordinal = 9,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_CONFIG_I64},
+     {.export_name = IREE_SVL("dispatch"),
+-     .callable_type_ordinal = 6,
++     .callable_type_ordinal = 7,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_DISPATCH},
+     {.export_name = IREE_SVL("feedback"),
+-     .callable_type_ordinal = 0,
++     .callable_type_ordinal = 1,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_FEEDBACK},
+     {.export_name = IREE_SVL("host_storage"),
+-     .callable_type_ordinal = 4,
++     .callable_type_ordinal = 5,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_HOST_STORAGE},
++    {.export_name = IREE_SVL("memory_bytes"),
++     .callable_type_ordinal = 0,
++     .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_MEMORY_BYTES},
+     {.export_name = IREE_SVL("memory_forecast"),
+-     .callable_type_ordinal = 1,
++     .callable_type_ordinal = 2,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_MEMORY_FORECAST},
+     {.export_name = IREE_SVL("parameter"),
+-     .callable_type_ordinal = 10,
++     .callable_type_ordinal = 11,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_PARAMETER},
+     {.export_name = IREE_SVL("parameter_arena"),
+-     .callable_type_ordinal = 0,
++     .callable_type_ordinal = 1,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_PARAMETER_ARENA},
+     {.export_name = IREE_SVL("parameter_bank"),
+-     .callable_type_ordinal = 11,
++     .callable_type_ordinal = 12,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_PARAMETER_BANK},
+     {.export_name = IREE_SVL("request_storage"),
+-     .callable_type_ordinal = 5,
++     .callable_type_ordinal = 6,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_REQUEST_STORAGE},
+     {.export_name = IREE_SVL("source"),
+-     .callable_type_ordinal = 7,
++     .callable_type_ordinal = 8,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_SOURCE},
+     {.export_name = IREE_SVL("source_append"),
+-     .callable_type_ordinal = 9,
++     .callable_type_ordinal = 10,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_SOURCE_APPEND},
+     {.export_name = IREE_SVL("source_scope"),
+-     .callable_type_ordinal = 2,
++     .callable_type_ordinal = 3,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_SOURCE_SCOPE},
+     {.export_name = IREE_SVL("stage"),
+-     .callable_type_ordinal = 6,
++     .callable_type_ordinal = 7,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_STAGE},
+     {.export_name = IREE_SVL("storage"),
+-     .callable_type_ordinal = 4,
++     .callable_type_ordinal = 5,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_STORAGE},
+     {.export_name = IREE_SVL("workspace_limit"),
+-     .callable_type_ordinal = 3,
++     .callable_type_ordinal = 4,
+      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_WORKSPACE_LIMIT},
+ };
+
+@@ -1172,6 +1190,7 @@ iree_status_t loom_runtime_preparation_module_create(
+   module->host_allocator = host_allocator;
+   module->card = card;
+   module->component = component;
++  module->memory_limit_bytes = 0;
+   loom_model_card_retain(card);
+   module->buffer_type = types.buffer;
+   module->descriptor = (iree_vm_module_descriptor_t){
+@@ -1181,7 +1200,7 @@ iree_status_t loom_runtime_preparation_module_create(
+       .counts = {.function_count = LOOM_RUNTIME_PREPARATION_FUNCTION_COUNT,
+                  .callable_type_count = IREE_ARRAYSIZE(preparation_callables),
+                  .export_count = IREE_ARRAYSIZE(preparation_exports),
+-                 .callable_fields = {.value_count = 23, .ref_count = 12}},
++                 .callable_fields = {.value_count = 24, .ref_count = 12}},
+   };
+   iree_status_t status = iree_vm_module_initialize(
+       &preparation_module_vtable, &module->descriptor, &module->base);
+@@ -1240,11 +1259,26 @@ iree_status_t loom_runtime_preparation_evaluate(
+     iree_vm_variant_span_t results, iree_vm_module_span_t libraries,
+     iree_allocator_t host_allocator,
+     loom_runtime_preparation_t** out_preparation) {
++  return loom_runtime_preparation_evaluate_with_memory_limit(
++      environment, module, sources, entry, flags, 0, arguments, results,
++      libraries, host_allocator, out_preparation);
++}
++
++iree_status_t loom_runtime_preparation_evaluate_with_memory_limit(
++    iree_vm_environment_t* environment, iree_vm_module_t* module,
++    const loom_runtime_sources_t* sources, iree_string_view_t entry,
++    loom_runtime_preparation_flags_t flags, uint64_t memory_limit_bytes,
++    iree_vm_variant_span_t arguments,
++    iree_vm_variant_span_t results, iree_vm_module_span_t libraries,
++    iree_allocator_t host_allocator,
++    loom_runtime_preparation_t** out_preparation) {
+   *out_preparation = NULL;
+   iree_vm_module_t* library = NULL;
+   IREE_RETURN_IF_ERROR(loom_runtime_preparation_module_create(
+       environment, sources->card, sources->component, host_allocator,
+       &library));
++  ((loom_runtime_preparation_module_t*)library)->memory_limit_bytes =
++      memory_limit_bytes;
+   loom_runtime_preparation_module_begin(library, 0, NULL, flags);
+   loom_runtime_program_t* program = NULL;
+   iree_vm_module_t** linked = NULL;
+diff --git a/loom/src/loom/runtime/program/preparation.h b/loom/src/loom/runtime/program/preparation.h
+index c6dc2e2..597814e 100644
+--- a/loom/src/loom/runtime/program/preparation.h
++++ b/loom/src/loom/runtime/program/preparation.h
+@@ -202,6 +202,7 @@ void loom_runtime_preparation_module_recycle(
+ //   parameter_bank(i32 stage, i32 binding, i32 arena, buffer sources,
+ //                  buffer policy) -> i32 bank
+ //   bind_parameters(buffer root)
++//   memory_bytes() -> i64
+ //   memory_forecast(buffer root)
+ //   storage(i64 bytes, i64 alignment) -> i32 buffer
+ //   host_storage(i64 bytes, i64 alignment) -> i32 buffer
+@@ -282,6 +283,17 @@ iree_status_t loom_runtime_preparation_evaluate(
+     iree_allocator_t host_allocator,
+     loom_runtime_preparation_t** out_preparation);
+
++// Cold evaluation with the selected service pool limit. memory_bytes returns
++// zero when the service has no pool limit and saturates to INT64_MAX.
++iree_status_t loom_runtime_preparation_evaluate_with_memory_limit(
++    iree_vm_environment_t* environment, iree_vm_module_t* module,
++    const loom_runtime_sources_t* sources, iree_string_view_t entry,
++    loom_runtime_preparation_flags_t flags, uint64_t memory_limit_bytes,
++    iree_vm_variant_span_t arguments,
++    iree_vm_variant_span_t results, iree_vm_module_span_t libraries,
++    iree_allocator_t host_allocator,
++    loom_runtime_preparation_t** out_preparation);
++
+ void loom_runtime_preparation_free(loom_runtime_preparation_t* preparation);
+
+ iree_host_size_t loom_runtime_preparation_stage_count(
+diff --git a/loom/src/loom/runtime/program/preparation_test.cc b/loom/src/loom/runtime/program/preparation_test.cc
+index 511a618..20d5633 100644
+--- a/loom/src/loom/runtime/program/preparation_test.cc
++++ b/loom/src/loom/runtime/program/preparation_test.cc
+@@ -97,6 +97,39 @@ TEST_F(PreparationTest, CompiledPreparationRetainsIndependentCaptures) {
+   iree_vm_module_release(module);
+ }
+
++TEST_F(PreparationTest, SelectedMemoryLimitIsScopedToColdEvaluation) {
++  const iree_string_view_t entry = IREE_SV("memory_limit");
++  iree_vm_module_t* module = nullptr;
++  IREE_ASSERT_OK(loom_runtime_program_compile_service(
++      target_environment, environment, &sources,
++      iree_make_cstring_view(FLAG_boundary_source), 1, &entry, {}, &compilation,
++      host_allocator, &module));
++  const uint64_t limits[] = {48ull << 30, 88ull << 30, UINT64_MAX, 0};
++  for (const uint64_t limit : limits) {
++    const uint64_t expected = iree_min(limit, (uint64_t)INT64_MAX);
++    loom_runtime_preparation_t* candidate = nullptr;
++    if (limit) {
++      IREE_EXPECT_OK(loom_runtime_preparation_evaluate_with_memory_limit(
++          environment, module, &sources, entry,
++          LOOM_RUNTIME_PREPARATION_FLAG_PARAMETERS, limit,
++          iree_vm_variant_span_empty(), iree_vm_variant_span_empty(),
++          iree_vm_module_span_empty(), host_allocator, &candidate));
++    } else {
++      IREE_EXPECT_OK(loom_runtime_preparation_evaluate(
++          environment, module, &sources, entry,
++          LOOM_RUNTIME_PREPARATION_FLAG_PARAMETERS, iree_vm_variant_span_empty(),
++          iree_vm_variant_span_empty(), iree_vm_module_span_empty(),
++          host_allocator, &candidate));
++    }
++    EXPECT_NE(candidate, nullptr);
++    if (candidate) {
++      EXPECT_EQ(loom_runtime_preparation_stage(candidate, 0)->tag, expected);
++      loom_runtime_preparation_free(candidate);
++    }
++  }
++  iree_vm_module_release(module);
++}
++
+ TEST_F(PreparationTest, DirectDeclarationRetainsProductAndSpecialization) {
+   IREE_ASSERT_OK(loom_runtime_preparation_allocate(
+       target_environment, environment, &sources,
+diff --git a/loom/src/loom/runtime/program/testdata/preparation/boundaries.loom b/loom/src/loom/runtime/program/testdata/preparation/boundaries.loom
+index 52aa4f6..f875822 100644
+--- a/loom/src/loom/runtime/program/testdata/preparation/boundaries.loom
++++ b/loom/src/loom/runtime/program/testdata/preparation/boundaries.loom
+@@ -425,3 +425,12 @@ func.def public @declare_request_storage(%capacity: i64, %root: buffer) {
+   func.call @request_storage(%capacity, %root) : (i64, buffer)
+   func.return
+ }
++
++func.decl import("prepare") @memory_bytes() -> (i64)
++
++func.def public @memory_limit() {
++  %budget = func.call @memory_bytes() : () -> (i64)
++  %root = buffer.constant utf8("stage_root") : buffer
++  %stage = func.call @stage(%root, %budget) : (buffer, i64) -> (i32)
++  func.return
++}
+diff --git a/loom/src/loom/serve/service/text/source.c b/loom/src/loom/serve/service/text/source.c
+index 0d3f487..f5345d8 100644
+--- a/loom/src/loom/serve/service/text/source.c
++++ b/loom/src/loom/serve/service/text/source.c
+@@ -86,10 +86,11 @@ static iree_status_t loom_serve_text_prepare(
+                                              host_allocator, &modules[1]);
+   }
+   if (iree_status_is_ok(status)) {
+-    status = loom_runtime_preparation_evaluate(
++    status = loom_runtime_preparation_evaluate_with_memory_limit(
+         source->environment, module, &options->sources, IREE_SV("prepare"),
+         LOOM_RUNTIME_PREPARATION_FLAG_PARAMETERS |
+             LOOM_RUNTIME_PREPARATION_FLAG_STORAGE,
++        options->cache_limit_bytes,
+         iree_vm_variant_span_from_ptr(arguments, argument_count),
+         iree_vm_variant_span_from_array(results),
+         iree_vm_module_span_from_array(modules), host_allocator,

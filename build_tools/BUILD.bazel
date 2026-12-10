@@ -5,4 +5,5 @@ exports_files([
     "patches/hrx-command-compile-cache.patch",
     "patches/hrx-unreachable-low-calls.patch",
     "patches/hrx-wide-ssa-encoding.patch",
+    "patches/hrx-prepare-memory-limit.patch",
 ])

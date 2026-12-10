@@ -8,7 +8,7 @@ module(
 # --override_module="hrx=$PWD/../hrx-system" from the shell.
 bazel_dep(name = "hrx", version = "0.0.0", repo_name = "hrx_system")
 
-# Drop these backports once the pinned compiler includes the fixes.
+# Drop these backports once the pinned HRX revision includes the fixes.
 git_override(
     module_name = "hrx",
     commit = "5fbb30ba847ffadf872e3f2fe527ad4f36f69180",
@@ -17,6 +17,7 @@ git_override(
         "//build_tools:patches/hrx-unreachable-low-calls.patch",
         "//build_tools:patches/hrx-command-compile-cache.patch",
         "//build_tools:patches/hrx-wide-ssa-encoding.patch",
+        "//build_tools:patches/hrx-prepare-memory-limit.patch",
     ],
     remote = "https://github.com/ROCm/hrx-system.git",
 )
