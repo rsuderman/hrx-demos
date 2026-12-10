@@ -528,6 +528,32 @@ TEST(TokenMaterialization, IdentityNormalizationPreservesAddedTokenMatching) {
     EXPECT_TRUE(twice.empty());
   }
 }
+TEST(TokenMaterialization, CompatibilityDecompositionThenComposition) {
+  const std::string original =
+      R"({"normalizer":{"type":"NFKC"},"model":{"type":"BPE","vocab":{"Å":0,"f":1,"i":2},"merges":[]}})";
+  std::string derived, error;
+  ASSERT_TRUE(MaterializeTokenizer(original, {}, &derived, &error)) << error;
+  ASSERT_FALSE(derived.empty());
+  std::string repeated = "prior";
+  ASSERT_TRUE(MaterializeTokenizer(derived, {}, &repeated, &error)) << error;
+  EXPECT_TRUE(repeated.empty());
+  iree_tokenizer_t *raw = nullptr;
+  ASSERT_TRUE(iree_status_is_ok(iree_tokenizer_from_huggingface_json(
+      iree_make_cstring_view(derived.c_str()), iree_allocator_system(), &raw)));
+  std::unique_ptr<iree_tokenizer_t, decltype(&iree_tokenizer_free)> tokenizer(
+      raw, iree_tokenizer_free);
+  for (const char *value : {u8"Ａ\u030Aﬁ", u8"Åfi"}) {
+    int32_t ids[16] = {};
+    iree_host_size_t count = 0;
+    ASSERT_TRUE(iree_status_is_ok(iree_tokenizer_encode(
+        raw, iree_make_cstring_view(value), 0,
+        iree_tokenizer_make_token_output(ids, nullptr, nullptr, 16),
+        iree_allocator_system(), &count)));
+    EXPECT_EQ(std::vector<int32_t>(ids, ids + count),
+              (std::vector<int32_t>{0, 1, 2}));
+  }
+}
+
 TEST(TokenMaterialization, NormalizedAddedTokensStillRejectRealNormalizers) {
   for (const std::string normalizer :
        {R"({"type":"Lowercase"})",

@@ -3,6 +3,8 @@
 #include "lib/jinja/source_template.h"
 #include "lib/jinja/ast_tools.h"
 
+#include <charconv>
+#include <map>
 #include <utility>
 
 namespace hrx::jinja {
@@ -95,6 +97,166 @@ bool ToJsonIndent(const Expr &expression, int64_t *indent, bool *sort_keys) {
 
 } // namespace internal
 
+namespace {
+
+std::optional<int64_t> IntegerLiteral(const Expr &expression) {
+  if (expression.kind != Expr::Kind::Integer)
+    return std::nullopt;
+  int64_t value;
+  const auto *end = expression.text.data() + expression.text.size();
+  const auto parsed = std::from_chars(expression.text.data(), end, value);
+  return parsed.ec == std::errc{} && parsed.ptr == end
+             ? std::optional<int64_t>(value)
+             : std::nullopt;
+}
+
+struct IntegerTable {
+  Node *declaration = nullptr;
+  std::map<int64_t, Expr> entries;
+  std::vector<std::pair<Expr *, Expr>> replacements;
+  bool closed = true;
+};
+
+Expr SortedRows(const IntegerTable &table) {
+  Expr rows;
+  rows.kind = Expr::Kind::List;
+  for (const auto &[key, value] : table.entries) {
+    Expr row;
+    row.kind = Expr::Kind::List;
+    Expr number;
+    number.kind = Expr::Kind::Integer;
+    number.text = std::to_string(key);
+    row.args = {std::move(number), value};
+    rows.args.push_back(std::move(row));
+  }
+  return rows;
+}
+
+bool DestructuresUnobservedRows(const Node &loop) {
+  if (loop.kind != Node::Kind::For || loop.text.find(',') == std::string::npos)
+    return false;
+  // Packed tuple provenance cannot flow to a namespace field. Ordinary pair
+  // rows are equivalent if only their two unpacked values can be observed.
+  bool observes_loop = false;
+  VisitSyntax(
+      loop.body, [](const Node &) {},
+      [&](const Expr &value) {
+        observes_loop |= value.kind == Expr::Kind::Name && value.text == "loop";
+      });
+  return !observes_loop;
+}
+
+// Native JSON mappings use text keys. A constant integer table can avoid
+// that representation when all uses are dominated numeric lookup or sort.
+void SpecializeIntegerTables(Template *ast) {
+  std::map<std::string, IntegerTable> tables;
+  for (auto &node : ast->body) {
+    const auto &dict = node.expression;
+    if (node.kind != Node::Kind::Set || dict.kind != Expr::Kind::Dict ||
+        dict.args.empty())
+      continue;
+    IntegerTable table;
+    table.declaration = &node;
+    for (size_t i = 0; i < dict.args.size(); i += 2) {
+      const auto key = IntegerLiteral(dict.args[i]);
+      const auto &value = dict.args[i + 1];
+      if (!key || (value.kind != Expr::Kind::Integer &&
+                   value.kind != Expr::Kind::String &&
+                   value.kind != Expr::Kind::Boolean &&
+                   value.kind != Expr::Kind::None)) {
+        table.closed = false;
+        break;
+      }
+      table.entries[*key] = value;
+    }
+    if (table.closed)
+      tables.try_emplace(node.text, std::move(table));
+  }
+  if (tables.empty())
+    return;
+
+  const auto bind = [&](std::string_view name, const Node &node) {
+    auto found = tables.find(std::string(name));
+    if (found != tables.end() && found->second.declaration != &node)
+      found->second.closed = false;
+  };
+  auto use = [&](auto &&self, Expr &expression, size_t statement,
+                 bool dominated, bool loop_input) -> void {
+    if (expression.kind == Expr::Kind::Name) {
+      if (auto found = tables.find(expression.text); found != tables.end())
+        found->second.closed = false;
+      return;
+    }
+    if (dominated && !expression.args.empty() &&
+        expression.args.front().kind == Expr::Kind::Name) {
+      const auto found = tables.find(expression.args.front().text);
+      if (found != tables.end() &&
+          found->second.declaration->offset < statement) {
+        auto &table = found->second;
+        std::optional<Expr> replacement;
+        if (expression.kind == Expr::Kind::GetItem &&
+            expression.args.size() == 2) {
+          const auto key = IntegerLiteral(expression.args[1]);
+          if (key)
+            if (const auto entry = table.entries.find(*key);
+                entry != table.entries.end())
+              replacement = entry->second;
+        } else if (loop_input && internal::DictSortCase(expression)) {
+          replacement = SortedRows(table);
+        }
+        if (replacement) {
+          replacement->offset = expression.offset;
+          replacement->end = expression.end;
+          table.replacements.emplace_back(&expression, std::move(*replacement));
+          return;
+        }
+      }
+    }
+    for (auto &arg : expression.args)
+      self(self, arg, statement, dominated, false);
+  };
+  auto visit = [&](auto &&self, Node &node, size_t statement,
+                   bool dominated) -> void {
+    if (node.kind == Node::Kind::Set || node.kind == Node::Kind::Capture)
+      bind(std::string_view(node.text).substr(0, node.text.find('.')), node);
+    if (node.kind == Node::Kind::For) {
+      const auto comma = node.text.find(',');
+      bind(std::string_view(node.text).substr(0, comma), node);
+      if (comma != std::string::npos)
+        bind(std::string_view(node.text).substr(comma + 1), node);
+    }
+    if (node.kind == Node::Kind::Macro) {
+      bind(node.text, node);
+      for (const auto &parameter : node.parameters)
+        bind(parameter, node);
+      dominated = false;
+    }
+    use(use, node.expression, statement, dominated,
+        DestructuresUnobservedRows(node));
+    if (node.predicate)
+      use(use, *node.predicate, statement, dominated, false);
+    for (auto &value : node.defaults)
+      use(use, value, statement, dominated, false);
+    for (auto &child : node.body)
+      self(self, child, statement, dominated);
+    for (auto &child : node.otherwise)
+      self(self, child, statement, dominated);
+  };
+  for (auto &node : ast->body)
+    visit(visit, node, node.offset, true);
+  for (auto &[name, table] : tables) {
+    if (!table.closed || table.replacements.empty())
+      continue;
+    auto &dict = table.declaration->expression;
+    dict.kind = Expr::Kind::List;
+    dict.args.clear();
+    for (auto &[original, replacement] : table.replacements)
+      *original = std::move(replacement);
+  }
+}
+
+} // namespace
+
 bool SourceTemplate::Parse(std::string_view source,
                            std::string_view source_name,
                            std::unique_ptr<SourceTemplate> *out,
@@ -107,6 +269,7 @@ bool SourceTemplate::Parse(std::string_view source,
     parsed->source_ = std::string(source);
     parsed->source_name_ = std::string(source_name);
     if (ParseTemplate(parsed->source_, &parsed->ast_, &error)) {
+      SpecializeIntegerTables(&parsed->ast_);
       parsed->macro_analysis_ = AnalyzeMacros(parsed->ast_.body);
       parsed->source_names_ = SourceNames(parsed->ast_.body);
       *out = std::move(parsed);

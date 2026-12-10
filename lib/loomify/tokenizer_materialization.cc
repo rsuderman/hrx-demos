@@ -153,6 +153,28 @@ bool MaterializeTokenizer(std::string_view original, const TokenConventions &c,
       *error = "tokenizer output required";
     return false;
   }
+  Fields root;
+  if (!Ok(iree_json_enumerate_object(V(original), Field, &root), error))
+    return false;
+  std::string compatible;
+  if (const auto at = root.values.find("normalizer"); at != root.values.end()) {
+    Fields normalizer;
+    const auto value = at->second;
+    if (Ok(iree_json_enumerate_object(value, Field, &normalizer), nullptr) &&
+        normalizer.values.size() == 1 && normalizer.values.count("type") &&
+        iree_string_view_equal(normalizer.values.at("type"), IREE_SV("NFKC"))) {
+      // Compatibility decomposition followed by canonical composition is
+      // NFKC. Keep the stock file and derive the native representation.
+      compatible = original;
+      compatible.replace(
+          size_t(value.data - original.data()), value.size,
+          R"({"type":"Sequence","normalizers":[{"type":"NFKD"},{"type":"NFC"}]})");
+      original = compatible;
+      root.values.clear();
+      if (!Ok(iree_json_enumerate_object(V(original), Field, &root), error))
+        return false;
+    }
+  }
   iree_tokenizer_t *raw = nullptr;
   if (!Ok(iree_tokenizer_from_huggingface_json(V(original),
                                                iree_allocator_system(), &raw),
@@ -194,9 +216,6 @@ bool MaterializeTokenizer(std::string_view original, const TokenConventions &c,
       return false;
     }
   }
-  Fields root;
-  if (!Ok(iree_json_enumerate_object(V(original), Field, &root), error))
-    return false;
   Rows rows{&repairs};
   const auto normalizer = root.values.find("normalizer");
   rows.identity_normalizer = normalizer == root.values.end() ||
@@ -242,7 +261,7 @@ bool MaterializeTokenizer(std::string_view original, const TokenConventions &c,
       return false;
     iree_tokenizer_free(check);
   }
-  *derived = std::move(result);
+  *derived = rows.changed ? std::move(result) : std::move(compatible);
   if (error)
     error->clear();
   return true;

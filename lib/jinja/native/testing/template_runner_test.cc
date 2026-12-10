@@ -105,6 +105,57 @@ TEST_P(TemplateProbeRunnerTest, RepeatedRenderRecoversAfterTemplateError) {
   EXPECT_TRUE(output.empty());
 }
 
+TEST_P(TemplateProbeRunnerTest, ConstantIntegerTablePreservesNumericKeys) {
+  GeneratedTemplate generated;
+  std::string error, rendered;
+  ASSERT_TRUE(Compile(
+      "{% set tiers={20:2,4:9,4:1} %}"
+      "{% for key,value in tiers|dictsort %}"
+      "{{ key }}={{ value }}{% if limit <= key %}!{% endif %};{% endfor %}"
+      "{{ tiers[4] }}",
+      &generated, &error))
+      << error;
+  std::unique_ptr<PreparedTemplate> prepared;
+  ASSERT_TRUE(Prepare(generated, &prepared, &error)) << error;
+  ASSERT_TRUE(prepared->Render(R"({"limit":10})", &rendered, &error)) << error;
+  EXPECT_EQ(rendered, "4=1;20=2!;1");
+  EXPECT_FALSE(Compile("{% set tiers={4:1} %}"
+                       "{% for row in tiers|dictsort %}{{ row }}{% endfor %}",
+                       &generated, &error));
+  EXPECT_FALSE(
+      Compile("{% set tiers={4:1} %}{{ tiers[key] }}", &generated, &error));
+  EXPECT_FALSE(Compile("{% set tiers={4:1} %}{% set tiers={4:2} %}"
+                       "{{ tiers[4] }}",
+                       &generated, &error));
+}
+
+TEST_P(TemplateProbeRunnerTest, ContinueKeepsOutputAndLoopPositions) {
+  GeneratedTemplate generated;
+  std::string error, rendered;
+  ASSERT_TRUE(
+      Compile("{% for i in range(messages|length) %}{% set m=messages[i] %}"
+              "{% if i==0 %}{% if m.role=='system' %}S={{ m.content }};"
+              "{% continue %}{% endif %}{% endif %}"
+              "{{ loop.index }}:{{ m.content }}:{{ loop.last }};{% endfor %}",
+              &generated, &error))
+      << error;
+  std::unique_ptr<PreparedTemplate> prepared;
+  ASSERT_TRUE(Prepare(generated, &prepared, &error)) << error;
+  ASSERT_TRUE(prepared->Render(
+      R"({"messages":[{"role":"system","content":"x"},{"role":"user","content":"y"}]})",
+      &rendered, &error))
+      << error;
+  EXPECT_EQ(rendered, "S=x;2:y:True;");
+  ASSERT_TRUE(prepared->Render(
+      R"({"messages":[{"role":"user","content":"y"}]})", &rendered, &error))
+      << error;
+  EXPECT_EQ(rendered, "1:y:True;");
+  EXPECT_FALSE(Compile("{% continue %}", &generated, &error));
+  EXPECT_FALSE(Compile("{% for m in messages %}{% continue %}"
+                       "{% else %}empty{% endfor %}",
+                       &generated, &error));
+}
+
 TEST_P(TemplateProbeRunnerTest, CopiesAliasedBufferBeforeArgumentRelease) {
   std::unique_ptr<PreparedTemplate> prepared;
   std::string error;

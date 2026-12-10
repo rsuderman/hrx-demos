@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
+#include <iterator>
 #include <utility>
 
 namespace hrx::jinja {
@@ -795,6 +796,8 @@ public:
       return false;
     if (position_ != segments_.size())
       return Error(segments_[position_].begin, "unexpected closing block");
+    if (lowered_continue_ && !CheckContinuationDepth(parsed.body, 0))
+      return false;
     *out = std::move(parsed);
     return true;
   }
@@ -994,8 +997,59 @@ private:
       ++at;
     return at == s.end || Error(at, "unexpected block arguments");
   }
+  struct ContinueScope {
+    std::string flag;
+    size_t count = 0;
+  };
+  bool CheckContinuationDepth(const std::vector<Node> &nodes, size_t depth) {
+    for (const auto &node : nodes) {
+      if (depth > 256)
+        return Error(node.offset,
+                     "continued loop exceeds compiler nesting limit");
+      if (!CheckContinuationDepth(node.body, depth + 1) ||
+          !CheckContinuationDepth(node.otherwise, depth + 1))
+        return false;
+    }
+    return true;
+  }
+  static bool GuardContinuedTail(std::vector<Node> *nodes,
+                                 const std::string &flag) {
+    bool continued = false;
+    // Process the tail first so every guard has only one physical copy of its
+    // source statements and preserves the original evaluation order.
+    for (size_t i = nodes->size(); i > 0; --i) {
+      auto &node = (*nodes)[i - 1];
+      bool skips = node.kind == Node::Kind::Set && node.text == flag;
+      if (node.kind == Node::Kind::If || node.kind == Node::Kind::Generation) {
+        skips |= GuardContinuedTail(&node.body, flag);
+        skips |= GuardContinuedTail(&node.otherwise, flag);
+      }
+      if (!skips)
+        continue;
+      continued = true;
+      if (i == nodes->size())
+        continue;
+      Node guard;
+      guard.kind = Node::Kind::If;
+      guard.offset = node.end;
+      guard.end = nodes->back().end;
+      guard.expression.kind = Expr::Kind::Unary;
+      guard.expression.text = "not";
+      Expr condition;
+      condition.kind = Expr::Kind::Name;
+      condition.text = flag;
+      guard.expression.args.push_back(std::move(condition));
+      auto tail = nodes->begin() + i;
+      guard.body.assign(std::make_move_iterator(tail),
+                        std::make_move_iterator(nodes->end()));
+      nodes->erase(tail, nodes->end());
+      nodes->push_back(std::move(guard));
+    }
+    return continued;
+  }
   bool Nodes(std::initializer_list<std::string_view> stop,
-             std::vector<Node> *out, size_t depth, size_t elif_depth) {
+             std::vector<Node> *out, size_t depth, size_t elif_depth,
+             ContinueScope *continuation = nullptr) {
     if (depth > 64 || depth + elif_depth > 256)
       return Error(position_ < segments_.size() ? segments_[position_].begin
                                                 : source_.size(),
@@ -1040,14 +1094,30 @@ private:
           node.end = segments_[position_++].end;
         }
       } else if (keyword.first == "if") {
-        if (!If(&node, depth, elif_depth))
+        if (!If(&node, depth, elif_depth, continuation))
           return false;
+      } else if (keyword.first == "continue") {
+        if (!continuation)
+          return Error(s.begin,
+                       "continue is only supported inside a loop body");
+        if (!EmptyTail(s, keyword.second))
+          return false;
+        node.kind = Node::Kind::Set;
+        if (++continuation->count > 64)
+          return Error(s.begin,
+                       "continued loop exceeds compiler nesting limit");
+        node.text = continuation->flag;
+        lowered_continue_ = true;
+        node.expression.kind = Expr::Kind::Boolean;
+        node.expression.text = "true";
+        ++position_;
       } else if (keyword.first == "generation") {
         node.kind = Node::Kind::Generation;
         if (!EmptyTail(s, keyword.second))
           return false;
         ++position_;
-        if (!Nodes({"endgeneration"}, &node.body, depth + 1, elif_depth))
+        if (!Nodes({"endgeneration"}, &node.body, depth + 1, elif_depth,
+                   continuation))
           return false;
         if (position_ == segments_.size())
           return Error(s.begin, "missing endgeneration");
@@ -1075,14 +1145,33 @@ private:
                  .ParseFor(&node.text, &node.expression, &node.predicate))
           return false;
         ++position_;
-        if (!Nodes({"else", "endfor"}, &node.body, depth + 1, elif_depth))
+        // No stock template identifier can collide with this loop-local name.
+        ContinueScope local{"$continue_" + std::to_string(node.offset)};
+        if (!Nodes({"else", "endfor"}, &node.body, depth + 1, elif_depth,
+                   &local))
           return false;
+        const bool can_continue = GuardContinuedTail(&node.body, local.flag);
+        if (can_continue) {
+          Node initialize;
+          initialize.kind = Node::Kind::Set;
+          initialize.text = local.flag;
+          initialize.offset = s.end;
+          initialize.end = s.end;
+          initialize.expression.kind = Expr::Kind::Boolean;
+          initialize.expression.text = "false";
+          node.body.insert(node.body.begin(), std::move(initialize));
+        }
         if (position_ == segments_.size())
           return Error(s.begin, "missing endfor");
         auto closing = Keyword(segments_[position_]);
         if (!EmptyTail(segments_[position_], closing.second))
           return false;
         if (closing.first == "else") {
+          // Loop-else observes whether the body reaches its footer, not just
+          // whether the iterator produced a row.
+          if (can_continue)
+            return Error(closing.second,
+                         "continue with loop else is unsupported");
           ++position_;
           if (!Nodes({"endfor"}, &node.otherwise, depth + 1, elif_depth))
             return false;
@@ -1100,7 +1189,8 @@ private:
     }
     return true;
   }
-  bool If(Node *node, size_t depth, size_t elif_depth) {
+  bool If(Node *node, size_t depth, size_t elif_depth,
+          ContinueScope *continuation) {
     std::vector<Node *> branches;
     for (;;) {
       const Segment &s = segments_[position_++];
@@ -1110,7 +1200,8 @@ private:
       branches.push_back(node);
       if (!ExpressionParser(source_, keyword.second, s.end, diagnostic_)
                .Parse(&node->expression) ||
-          !Nodes({"elif", "else", "endif"}, &node->body, depth + 1, elif_depth))
+          !Nodes({"elif", "else", "endif"}, &node->body, depth + 1, elif_depth,
+                 continuation))
         return false;
       if (position_ == segments_.size())
         return Error(s.begin, "missing endif");
@@ -1126,7 +1217,8 @@ private:
         return false;
       if (closing.first == "else") {
         ++position_;
-        if (!Nodes({"endif"}, &node->otherwise, depth + 1, elif_depth))
+        if (!Nodes({"endif"}, &node->otherwise, depth + 1, elif_depth,
+                   continuation))
           return false;
         if (position_ == segments_.size())
           return Error(s.begin, "missing endif");
@@ -1144,6 +1236,7 @@ private:
   Diagnostic *diagnostic_;
   std::vector<Segment> segments_;
   size_t position_ = 0;
+  bool lowered_continue_ = false;
 };
 } // namespace
 
