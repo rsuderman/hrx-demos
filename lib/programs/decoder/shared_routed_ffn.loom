@@ -1,0 +1,76 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+func.decl pure @llm.projection.matrix_output_rows(%rows: index) -> (index)
+
+func.decl pure @loomify.config.layer_dense_ffn(%layer: index) -> (index, index, index, index, index, index, index)
+
+func.decl pure @loomify.config.layer_experts(%layer: index) -> (index, index, index, index, index, index)
+
+func.decl pure @loomify.config.layer_shared_ffn(%layer: index) -> (index, index, index, index, index, index, index)
+
+kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %delta: buffer, %residual: buffer)
+
+kernel.decl @loomify.qwen35moe.combine(%rows: index) launch(%count: buffer, %logits: buffer, %shared: buffer, %routed: buffer)
+
+template.decl @llm.ffn.direct_routed(%rows: index, %hidden: index, %width: index, %experts: index, %top: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %router: view<[%experts]x[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
+
+template.decl @llm.ffn.corrected_shared_products(%prefill: i1, %rows: index, %hidden: index, %width: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
+
+template.decl @llm.projection.f32_rows(%rows: index, %input_width: index, %output_width: index, %count: buffer, %input: buffer, %weight: view<[%output_width]x[%input_width]xf32>, %output: buffer)
+
+command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %word = index.constant 4 : offset
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %leading = config.get @loomify.model.leading_dense_layers : index
+  %dense = index.cmp ult, %layer, %leading : index
+  %prefill = index.cmp eq, %phase, %zero : index
+  %row_bytes = index.scale %hidden, %word : index, offset -> offset
+  %normal_bytes = index.scale %rows, %row_bytes : index, offset -> offset
+  %padded_rows = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %projected_bytes = index.scale %padded_rows, %row_bytes : index, offset -> offset
+  %normal = buffer.alloca<global> align(256) %normal_bytes : buffer
+  %result = buffer.alloca<global> align(256) %projected_bytes : buffer
+  %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normal) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  scf.if %dense {
+    %width, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_dense_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
+    %gate = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
+    %up = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
+    %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
+    template.apply<@llm.ffn.corrected_shared_products>(%prefill, %rows, %hidden, %width, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %gate, %up, %down, %result) : (i1, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+  } else {
+    %width = config.get @loomify.model.expert_width : index
+    %experts = config.get @loomify.model.expert_count : index
+    %top = config.get @loomify.model.experts_per_token : index
+    %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_experts(%layer) : (index) -> (index, index, index, index, index, index)
+    %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<[%experts]x[%hidden]xf32>
+    %gate = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<[%gb]xi8>
+    %up = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<[%ub]xi8>
+    %down = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%db]xi8>
+    template.apply<@llm.ffn.direct_routed>(%rows, %hidden, %width, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %router, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%experts]x[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+    %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb = func.call pure @loomify.config.layer_shared_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
+    %shared_gate = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<[%sgb]xi8>
+    %shared_up = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<[%sub]xi8>
+    %shared_down = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<[%sdb]xi8>
+    %shared = buffer.alloca<global> align(256) %projected_bytes : buffer
+    template.apply<@llm.ffn.corrected_shared_products>(%prefill, %rows, %hidden, %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb, %count, %normal, %shared_gate, %shared_up, %shared_down, %shared) : (i1, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%sgb]xi8>, view<[%sub]xi8>, view<[%sdb]xi8>, buffer)
+    %gate_config = config.get @loomify.model.shared_expert_gate : index
+    %gated = index.cmp ne, %gate_config, %zero : index
+    scf.if %gated {
+      %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_inp_shexp.weight"[%layer] : view<1x[%hidden]xf32>
+      %logit_bytes = index.scale %rows, %word : index, offset -> offset
+      %logits = buffer.alloca<global> align(256) %logit_bytes : buffer
+      template.apply<@llm.projection.f32_rows>(%rows, %hidden, %one, %count, %normal, %gate_weight, %logits) : (index, index, index, buffer, buffer, view<1x[%hidden]xf32>, buffer)
+      kernel.launch @loomify.qwen35moe.combine[%rows](%count, %logits, %shared, %result) : [index](buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %shared, %result) : [index, index](index, buffer, buffer, buffer)
+    }
+  }
+  kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %result, %residual) : [index, index](index, buffer, buffer, buffer)
+  command.return
+}

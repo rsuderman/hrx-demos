@@ -167,6 +167,23 @@ constexpr ArchitectureSpec Gemma3nDecoder() {
   s.ffn = FeedForward::kDense;
   return s;
 }
+constexpr ArchitectureSpec ClassicSharedMoe(const char *family, bool gated) {
+  ArchitectureSpec s{family,
+                     family,
+                     gated ? kBiasedAttention : AttentionSpec{},
+                     gated ? DecoderRotary::kPlain : DecoderRotary::kAdjacent,
+                     TextVision::kNone,
+                     10000};
+  s.publication = SourcePublication::kEos;
+  s.ffn = FeedForward::kRouted;
+  s.routing = {RoutingScore::kSoftmax, gated ? RoutingDispatch::kGatedShared
+                                             : RoutingDispatch::kRmsRouted};
+  s.routing.use_full_softmax_probabilities = true;
+  s.routing.shared_width_from_count = !gated;
+  s.shared_experts = true;
+  s.untied_output_required = gated;
+  return s;
+}
 constexpr ArchitectureSpec GatedDeltaDecoder(const char *family, bool routed) {
   ArchitectureSpec s{family,
                      family,
@@ -498,6 +515,8 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        false,
        false,
        true},
+      ClassicSharedMoe("qwen2moe", true),
+      ClassicSharedMoe("deepseek", false),
       GatedDeltaDecoder("qwen35", false),
       GatedDeltaDecoder("qwen35moe", true),
       Qwen3NextDecoder(),
@@ -755,15 +774,27 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
   RoutedExpertsDescriptor e;
   e.expert_count = l.Int("expert_count");
   e.experts_per_token = l.Int("expert_used_count");
-  e.feed_forward_width = l.Int(spec.routing.width_from_feed_forward
-                                   ? "feed_forward_length"
-                                   : "expert_feed_forward_length");
+  const bool implied_widths = gated && !spec.mixer.gated_delta;
+  std::optional<uint64_t> implied_expert_width;
+  if (implied_widths) {
+    const auto total = l.Int("feed_forward_length");
+    if (!e.experts_per_token)
+      l.Fail("missing shared expert fanout");
+    if (total % e.experts_per_token && !l.Field("expert_feed_forward_length"))
+      l.Fail("invalid implied routed feed-forward width");
+    implied_expert_width = total / e.experts_per_token;
+  }
+  e.feed_forward_width =
+      l.Int(spec.routing.width_from_feed_forward ? "feed_forward_length"
+                                                 : "expert_feed_forward_length",
+            implied_expert_width);
   if (spec.routing.width_from_feed_forward &&
       l.Int("expert_feed_forward_length", e.feed_forward_width, false) !=
           e.feed_forward_width)
     l.Fail("conflicting routed feed-forward widths");
   e.shared_feed_forward_width =
-      l.Int("expert_shared_feed_forward_length", 0, false);
+      l.Int("expert_shared_feed_forward_length",
+            implied_widths ? l.Int("feed_forward_length") : 0, false);
   const bool corrected =
       spec.routing.dispatch == RoutingDispatch::kCorrectedTop8;
   const bool corrected4 =

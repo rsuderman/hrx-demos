@@ -19,6 +19,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 
 namespace hrx::loomify_gguf {
 namespace {
@@ -100,6 +101,141 @@ TEST(Qwen3MoeConfiguration, RoutedVocabularyFollowsSelectedOrdinaryGather) {
                                        &facts, &error));
       EXPECT_EQ(facts.source, "preserved");
       EXPECT_FALSE(error.empty());
+    }
+  }
+}
+TEST(ClassicMoeConfiguration, PreservesCheckpointExpertGeometry) {
+  for (bool shared_gate : {false, true}) {
+    const std::string family = shared_gate ? "qwen2moe" : "deepseek";
+    const uint64_t dense_width = shared_gate ? 5632 : 10944;
+    const uint64_t count = shared_gate ? 60 : 64;
+    const uint64_t fanout = shared_gate ? 4 : 6;
+    const uint64_t shared_width = shared_gate ? 5632 : 2816;
+    SCOPED_TRACE(family);
+    auto catalog =
+        testing::qwen3moe::Catalog(2, false, dense_width, count, fanout, 1280);
+    catalog.architecture = family;
+    for (auto &entry : catalog.metadata) {
+      if (entry.key.rfind("qwen3moe.", 0) == 0)
+        entry.key.replace(0, 8, family);
+      if (entry.key == family + ".expert_feed_forward_length")
+        entry.scalar = uint64_t{1408};
+      if (entry.key == family + ".attention.head_count")
+        entry.scalar = uint64_t{16};
+      if (entry.key == family + ".attention.head_count_kv")
+        entry.scalar = uint64_t{16};
+    }
+    if (shared_gate) {
+      catalog.metadata.erase(
+          std::remove_if(catalog.metadata.begin(), catalog.metadata.end(),
+                         [&](const auto &entry) {
+                           return entry.key ==
+                                  family + ".expert_feed_forward_length";
+                         }),
+          catalog.metadata.end());
+    } else {
+      catalog.metadata.push_back(
+          {"deepseek.leading_dense_block_count", 4, uint64_t{1}});
+      catalog.metadata.push_back(
+          {"deepseek.expert_shared_count", 4, uint64_t{2}});
+    }
+    const auto suffix = [](const std::string &name, std::string_view expected) {
+      return name.size() >= expected.size() &&
+             name.compare(name.size() - expected.size(), expected.size(),
+                          expected) == 0;
+    };
+    catalog.tensors.erase(
+        std::remove_if(catalog.tensors.begin(), catalog.tensors.end(),
+                       [&](const auto &tensor) {
+                         return suffix(tensor.name, "attn_q_norm.weight") ||
+                                suffix(tensor.name, "attn_k_norm.weight") ||
+                                (!shared_gate &&
+                                 tensor.name.rfind("blk.0.ffn_", 0) == 0 &&
+                                 !suffix(tensor.name, "ffn_norm.weight"));
+                       }),
+        catalog.tensors.end());
+    const auto add = [&](std::string name, uint32_t tag, uint32_t rank,
+                         uint64_t first, uint64_t second = 1) {
+      model::TensorRecord tensor;
+      tensor.name = std::move(name);
+      tensor.rank = rank;
+      tensor.normalized_extents = {int64_t(first), int64_t(second), 1, 1};
+      tensor.storage_type = tag;
+      catalog.tensors.push_back(std::move(tensor));
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto prefix = "blk." + std::to_string(i) + ".";
+      if (shared_gate)
+        for (const char *bias : {"attn_q.bias", "attn_k.bias", "attn_v.bias"})
+          add(prefix + bias, 0, 1, 2048);
+      if (!i && !shared_gate) {
+        add(prefix + "ffn_gate.weight", 12, 2, 2048, dense_width);
+        add(prefix + "ffn_up.weight", 12, 2, 2048, dense_width);
+        add(prefix + "ffn_down.weight", 8, 2, dense_width, 2048);
+        continue;
+      }
+      add(prefix + "ffn_gate_shexp.weight", 12, 2, 2048, shared_width);
+      add(prefix + "ffn_up_shexp.weight", 12, 2, 2048, shared_width);
+      add(prefix + "ffn_down_shexp.weight", i ? 14 : 12, 2, shared_width, 2048);
+      if (shared_gate)
+        add(prefix + "ffn_gate_inp_shexp.weight", 0, 1, 2048);
+    }
+    uint64_t next = 4096;
+    for (auto &tensor : catalog.tensors) {
+      if (suffix(tensor.name, "attn_q.weight") ||
+          suffix(tensor.name, "attn_k.weight") ||
+          suffix(tensor.name, "attn_v.weight") ||
+          suffix(tensor.name, "attn_output.weight"))
+        tensor.normalized_extents = {2048, 2048, 1, 1};
+      if (suffix(tensor.name, "ffn_gate_exps.weight") ||
+          suffix(tensor.name, "ffn_up_exps.weight"))
+        tensor.normalized_extents[1] = 1408;
+      if (suffix(tensor.name, "ffn_down_exps.weight")) {
+        tensor.normalized_extents[0] = 1408;
+        tensor.storage_type = tensor.name.rfind("blk.0.", 0) == 0 ? 6 : 8;
+      }
+      ASSERT_TRUE(model::EncodedTensorByteSize(
+          tensor.storage_type, tensor.normalized_extents[0],
+          tensor.normalized_extents[1] * tensor.normalized_extents[2],
+          &tensor.byte_size))
+          << tensor.name;
+      tensor.absolute_offset = next;
+      next += (tensor.byte_size + 31) / 32 * 32;
+    }
+    model::ModelDescriptor descriptor;
+    ConfigurationFacts facts;
+    std::string error;
+    ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
+        << error;
+    ASSERT_TRUE(descriptor.routed_experts);
+    EXPECT_EQ(descriptor.routed_experts->feed_forward_width, 1408u);
+    EXPECT_EQ(descriptor.routed_experts->expert_count, count);
+    EXPECT_EQ(descriptor.routed_experts->shared_feed_forward_width,
+              shared_width);
+    ASSERT_TRUE(DeriveConfiguration(descriptor, "classic-moe", {17, 512},
+                                    &facts, &error))
+        << error;
+    ExpectPreserved(catalog, facts);
+    EXPECT_NE(facts.source.find("@loomify.model.shared_expert_gate = " +
+                                std::to_string(shared_gate)),
+              std::string::npos);
+    EXPECT_NE(facts.source.find("@loomify.model.rope_adjacent = " +
+                                std::to_string(!shared_gate)),
+              std::string::npos);
+    testing::CheckPlatformMaterialization(descriptor);
+    if (!shared_gate) {
+      catalog.tensors.erase(std::remove_if(catalog.tensors.begin(),
+                                           catalog.tensors.end(),
+                                           [](const auto &t) {
+                                             return t.name == "output.weight";
+                                           }),
+                            catalog.tensors.end());
+      ASSERT_TRUE(model::LoadModelDescriptor(catalog, &descriptor, &error))
+          << error;
+      EXPECT_TRUE(descriptor.output_tied_to_embedding);
+      catalog.metadata.push_back({"deepseek.attention.scale", 6, 0.25});
+      EXPECT_FALSE(model::LoadModelDescriptor(catalog, &descriptor, &error));
+      EXPECT_NE(error.find("attention.scale"), std::string::npos) << error;
     }
   }
 }

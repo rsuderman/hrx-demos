@@ -95,6 +95,8 @@ config.decl @loomify.model.rope_log_step_global : f32
 
 config.decl @loomify.model.rope_factor_global : f32
 
+config.decl @loomify.model.shared_expert_gate : index
+
 config.decl @loomify.model.leading_dense_layers : index
 
 config.decl @loomify.model.expert_count : index

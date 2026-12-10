@@ -7,6 +7,8 @@
 
 func.decl @llm.routing.project_f32(%tokens: index, %token: index, %experts: index, %width: index, %input: buffer, %router: buffer, %logits: buffer)
 
+func.decl @llm.routing.project_f32_expert_tail(%tokens: index, %token: index, %experts: index, %width: index, %input: buffer, %router: buffer, %logits: buffer)
+
 func.decl @llm.routing.normalize_selected(%probability: f32, %total: f32) -> (f32)
 
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
@@ -109,11 +111,20 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_topk(%tokens
   %multiplier = index.constant 1 : index
   %active = func.call @llm.experts.active(%tokens, %multiplier, %token, %count) : (index, index, index, buffer) -> (i1)
   scf.if %active {
-    %cE = index.assume %experts_arg [range(%experts_arg, 64, 256), multiple_of(%experts_arg, 64)] : index
+    %cE = index.assume %experts_arg [range(%experts_arg, 32, 256)] : index
     %logit_word_bytes = index.constant 4 : offset
     %lg_bytes = index.scale %cE, %logit_word_bytes : index, offset -> offset
     %lg = buffer.alloca<workgroup> align(16) %lg_bytes : buffer
-    func.call @llm.routing.project_f32(%tokens, %token, %cE, %width, %x, %w, %lg) : (index, index, index, index, buffer, buffer, buffer)
+    %tile = index.constant 32 : index
+    %zero = index.constant 0 : index
+    %tail = index.rem %cE, %tile : index
+    %aligned = index.cmp eq, %tail, %zero : index
+    scf.if %aligned {
+      %whole = index.assume %cE [multiple_of(%cE, 32)] : index
+      func.call @llm.routing.project_f32(%tokens, %token, %whole, %width, %x, %w, %lg) : (index, index, index, index, buffer, buffer, buffer)
+    } else {
+      func.call @llm.routing.project_f32_expert_tail(%tokens, %token, %cE, %width, %x, %w, %lg) : (index, index, index, index, buffer, buffer, buffer)
+    }
 
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     template.apply<@llm.routing.select_softmax_topk>(%tokens, %token, %cE, %topk, %lg, %ids, %wts) : (index, index, index, index, buffer, buffer, buffer)

@@ -98,7 +98,7 @@ template.def<@llm.experts.exact_extent> @llm_experts_exact_extent(%actual: index
 // Public profiles bound every product before this helper is used.
 template.decl @llm.experts.weight_extent(%K: index, %N: index, %experts: index, %tag: index, %bytes: index)
 
-template.def<@llm.experts.weight_extent> @llm_experts_weight_extent(%K: index, %N: index, %experts: index, %tag: index, %bytes: index) where [range(%K, 1, 4096), range(%N, 1, 4096), range(%experts, 64, 512), multiple_of(%experts, 32)] {
+template.def<@llm.experts.weight_extent> @llm_experts_weight_extent(%K: index, %N: index, %experts: index, %tag: index, %bytes: index) where [range(%K, 1, 4096), range(%N, 1, 4096), range(%experts, 32, 512)] {
   template.apply<@llm.experts.down_tag>(%tag) : (index)
   %block_values, %block_bytes = func.call pure @llm.experts.encoding_block(%tag) : (index) -> (index, index)
   %blocks = index.div %K, %block_values : index
@@ -126,7 +126,7 @@ template.def<@llm.experts.packet_capacity> @llm_experts_packet_capacity(%C: inde
 
 template.decl @llm.experts.assignment_profile(%A: index, %X: index, %T: index)
 
-template.def<@llm.experts.assignment_profile> @llm_experts_assignment_profile(%A: index, %X: index, %T: index) where [range(%A, 4, 5120), range(%X, 64, 512), multiple_of(%X, 32), range(%T, 4, 10), multiple_of(%T, 2), multiple_of(%A, %T)] {
+template.def<@llm.experts.assignment_profile> @llm_experts_assignment_profile(%A: index, %X: index, %T: index) where [range(%A, 4, 5120), range(%X, 32, 512), range(%T, 4, 10), multiple_of(%T, 2), multiple_of(%A, %T)] {
   %C = index.div %A, %T : index
   template.apply<@llm.experts.packet_capacity>(%C) : (index)
   template.return
@@ -254,7 +254,7 @@ template.def<@llm.experts.indexed_swiglu_small> @llm_experts_indexed_swiglu_smal
 
 template.decl @llm.experts.selected_profile(%D: index, %F: index, %X: index, %T: index)
 
-template.def<@llm.experts.selected_profile> @llm_experts_selected_profile(%D: index, %F: index, %X: index, %T: index) where [range(%D, 2048, 4096), multiple_of(%D, 256), range(%F, 512, 1536), multiple_of(%F, 128), range(%X, 64, 256), multiple_of(%X, 64), range(%T, 4, 8), multiple_of(%T, 2)] {
+template.def<@llm.experts.selected_profile> @llm_experts_selected_profile(%D: index, %F: index, %X: index, %T: index) where [range(%D, 2048, 4096), multiple_of(%D, 256), range(%F, 512, 1536), multiple_of(%F, 128), range(%X, 32, 256), range(%T, 4, 8), multiple_of(%T, 2)] {
   template.return
 }
 
@@ -379,7 +379,7 @@ template.def<@llm.ffn.indexed_experts_body_with_tile> @llm_ffn_indexed_experts_b
   %fanout = index.assume %T [range(%T, 4, 10), multiple_of(%T, 2)] : index
   %hidden_width = index.assume %D [range(%D, 2048, 4096), multiple_of(%D, 256)] : index
   %expert_width = index.assume %F [range(%F, 512, 1536), multiple_of(%F, 128)] : index
-  %experts = index.assume %X [range(%X, 64, 512), multiple_of(%X, 32)] : index
+  %experts = index.assume %X [range(%X, 32, 512)] : index
   %assignments = index.mul %C, %fanout : index
   %input_group_values = index.constant 32 : index
   %input_group_bytes = index.constant 40 : offset
@@ -422,7 +422,7 @@ template.def<@llm.ffn.selected_experts_minimum> @llm_ffn_selected_experts_minimu
   // Compact tiles amortize grouping at 128 active rows on their qualified shape.
   // Other grouped providers keep the 256-row density rule.
   %fanout = index.assume %T [range(%T, 4, 10), multiple_of(%T, 2)] : index
-  %experts = index.assume %X [range(%X, 64, 512), multiple_of(%X, 32)] : index
+  %experts = index.assume %X [range(%X, 32, 512)] : index
   %zero = index.constant 0 : index
   %threshold = index.constant 256 : index
   %x64 = index.constant 64 : index
@@ -470,7 +470,7 @@ template.def<@llm.ffn.prepare_selected_products_limited> @llm_ffn_prepare_select
   %fanout = index.assume %T [range(%T, 4, 10), multiple_of(%T, 2)] : index
   %hidden_width = index.assume %D [range(%D, 2048, 4096), multiple_of(%D, 256)] : index
   %expert_width = index.assume %F [range(%F, 512, 1536), multiple_of(%F, 128)] : index
-  %experts = index.assume %X [range(%X, 64, 512), multiple_of(%X, 32)] : index
+  %experts = index.assume %X [range(%X, 32, 512)] : index
   %assignments = index.mul %C, %fanout : index
   // Validate encodings/extents before scratch allocation or work launch.
   template.apply<@llm.experts.gate_up_tag>(%gate_tag) : (index)

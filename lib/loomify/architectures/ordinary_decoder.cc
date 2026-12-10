@@ -213,6 +213,10 @@ bool EmitDecoderBaseFacts(Producer &p, const model::ModelDescriptor &m,
 }
 } // namespace
 namespace {
+bool UsesFullSoftmaxSharedFfn(const model::ArchitectureSpec &spec) {
+  return spec.shared_experts && spec.routing.use_full_softmax_probabilities;
+}
+
 // Admission mirrors the existing selected routing operation, never a model
 // checkpoint name. General expert kernels do not broaden a narrower caller.
 bool CheckDecoderRouting(const model::ModelDescriptor &m,
@@ -238,12 +242,23 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
   const bool yarn = m.rope.scaling_kind == "yarn" && m.rope.original_context;
   const bool factored_partial =
       spec.rope_schedule.layers == model::LayerRope::kFactoredPartial;
+  const bool full_shared = UsesFullSoftmaxSharedFfn(spec);
+  const bool shared_gate =
+      spec.routing.dispatch == model::RoutingDispatch::kGatedShared;
+  const bool full_shared_profile = full_shared && E >= 2048 && E <= 3072 &&
+                                   E % 256 == 0 && F >= 512 && F <= 1536 &&
+                                   F % 128 == 0 && X >= 32 && X <= 256 &&
+                                   T >= 4 && T <= 8 && T % 2 == 0 && !yarn;
   bool supported = false;
   switch (spec.routing.dispatch) {
   case model::RoutingDispatch::kRmsRouted:
   case model::RoutingDispatch::kEncoded:
-    supported = selected_profile &&
-                (!spec.routing.use_full_softmax_probabilities || X == 64);
+    supported = full_shared_profile ||
+                (selected_profile &&
+                 (!spec.routing.use_full_softmax_probabilities || X == 64));
+    break;
+  case model::RoutingDispatch::kGatedShared:
+    supported = full_shared_profile;
     break;
   case model::RoutingDispatch::kDirect:
     supported = selected_profile && yarn;
@@ -274,13 +289,16 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
   }
   if (!supported || e.leading_dense_layers >= m.layers.size() ||
       (spec.shared_experts
-           ? ((!corrected &&
+           ? ((!corrected && !shared_gate &&
                (!e.shared_expert_count ||
                 e.shared_feed_forward_width % e.shared_expert_count)) ||
               !e.shared_feed_forward_width ||
               e.shared_feed_forward_width > 32768 ||
               e.shared_feed_forward_width % (fixed_partial ? 128 : 256) ||
-              (!corrected && !preweighted && !e.leading_dense_layers))
+              (!full_shared && !corrected && !preweighted &&
+               !e.leading_dense_layers) ||
+              (shared_gate &&
+               (e.shared_expert_count || e.leading_dense_layers)))
            : ((!corrected4 && e.shared_expert_count) ||
               e.shared_feed_forward_width ||
               (spec.routing.dispatch !=
@@ -315,7 +333,17 @@ bool BindDecoderExpertLayer(Producer &p, const model::LayerDescriptor &l,
                     "unexpected dense/routed feed-forward tensor role");
     }
   }
+  const bool full_shared = UsesFullSoftmaxSharedFfn(spec);
   if (l.index < e.leading_dense_layers) {
+    if (full_shared) {
+      if (!l.feed_forward_width || l.feed_forward_width > 32768 ||
+          l.feed_forward_width % 32 ||
+          !BindCanonicalFfnProjections(p, l, E, dense))
+        return false;
+      experts.push_back(std::vector<uint64_t>(6, 0));
+      shared.push_back(std::vector<uint64_t>(7, 0));
+      return true;
+    }
     if (corrected4) {
       if (!BindCanonicalFfnProjections(p, l, E, dense))
         return false;
@@ -342,7 +370,7 @@ bool BindDecoderExpertLayer(Producer &p, const model::LayerDescriptor &l,
   if (((spec.shared_experts || spec.expert_bias) && !corrected &&
        l.feed_forward_width != F) ||
       !p.Tensor(l.tensors, "expert_router", E, X,
-                (spec.shared_experts && !corrected)
+                (spec.shared_experts && !corrected && !full_shared)
                     ? std::initializer_list<uint32_t>{0, 30}
                     : std::initializer_list<uint32_t>{0},
                 l.index, 2))
@@ -373,9 +401,13 @@ bool BindDecoderExpertLayer(Producer &p, const model::LayerDescriptor &l,
     dense.push_back(std::vector<uint64_t>(7, 0));
   if (spec.shared_experts) {
     const auto &r = *Role(l.tensors, "expert_router");
-    if (!corrected)
+    if (!corrected && !full_shared)
       AppendRouterRow(routers,
                       {E, X, e.experts_per_token, r.storage_type, r.byte_size});
+    if (full_shared &&
+        spec.routing.dispatch == model::RoutingDispatch::kGatedShared &&
+        !p.Tensor(l.tensors, "shared_router", E, 1, {0}, l.index, 1))
+      return false;
     FfnValues values;
     if (!BindCanonicalSharedFfn(p, l, E, e.shared_feed_forward_width, &values))
       return false;
@@ -512,6 +544,9 @@ std::set<std::string> DecoderLayerRoles(const model::ArchitectureSpec &spec) {
     roles.insert(spec.expert_correction_role);
   if (spec.shared_experts)
     roles.insert({"shared_gate", "shared_up", "shared_down"});
+  if (UsesFullSoftmaxSharedFfn(spec) &&
+      spec.routing.dispatch == model::RoutingDispatch::kGatedShared)
+    roles.insert("shared_router");
   if (spec.expert_bias)
     roles.insert({"expert_router_bias", "expert_gate_bias", "expert_up_bias",
                   "expert_down_bias"});
@@ -603,9 +638,10 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
   const bool scout =
       spec.routing.dispatch == model::RoutingDispatch::kPreweightedTop1;
   if (spec.checkpoint_scales || spec.attention.projection_norm ||
-      layout.norm.centered_shared_input || scout || backbone == "qwen2" ||
-      backbone == "qwen3" || backbone == "mistral3" || fixed_partial ||
-      backbone == "smollm3" || backbone == "qwen3moe") {
+      UsesFullSoftmaxSharedFfn(spec) || layout.norm.centered_shared_input ||
+      scout || backbone == "qwen2" || backbone == "qwen3" ||
+      backbone == "mistral3" || fixed_partial || backbone == "smollm3" ||
+      backbone == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
     const uint64_t mode = scout                                              ? 5
                           : fixed_partial && !spec.attention.projection_norm ? 4
@@ -642,12 +678,17 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
                    ? "loomify.config.layer_ffn"
                    : "loomify.config.layer_dense_ffn",
                layers.ffn);
+    if (layers.ffn.empty() && UsesFullSoftmaxSharedFfn(spec))
+      p.Lookup("loomify.config.layer_dense_ffn", {std::vector<uint64_t>(7, 0)});
     if (!layers.shared.empty())
       p.Lookup("loomify.config.layer_shared_ffn", layers.shared);
     if (!layers.routers.empty())
       p.Lookup("loomify.config.layer_router", layers.routers);
     const auto &e = *m.routed_experts;
     p.Index("loomify.model.leading_dense_layers", e.leading_dense_layers);
+    if (UsesFullSoftmaxSharedFfn(spec))
+      p.Index("loomify.model.shared_expert_gate",
+              spec.routing.dispatch == model::RoutingDispatch::kGatedShared);
     p.Index("loomify.model.expert_count", e.expert_count);
     p.Index("loomify.model.expert_width", e.feed_forward_width);
     p.Index("loomify.model.experts_per_token", e.experts_per_token);
@@ -1156,7 +1197,8 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   if (independent)
     layers.windows.push_back({l.attention_window, enabled ? H / 2 : 0});
   if (spec.rope_schedule.disabled_every || variable_rope || factored_partial ||
-      spec.checkpoint_scales || layout.norm.centered_shared_input)
+      spec.checkpoint_scales || layout.norm.centered_shared_input ||
+      UsesFullSoftmaxSharedFfn(spec))
     layers.rotary.push_back(
         {l.attention_window, enabled ? rw : 0,
          enabled ? float(-2 * std::log(l.rope_base) / rw) : 0});

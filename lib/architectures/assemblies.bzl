@@ -50,6 +50,24 @@ _CENTERED_PARALLEL_DECODER = [
     "//lib/kernels/publication:epoch_two_stops.loom",
 ]
 
+_FULL_SOFTMAX_SHARED_PROGRAMS = [
+    "//lib/architectures/olmo:router.loom",
+    "//lib/programs/decoder:model.loom",
+    "//lib/programs/decoder:layer.loom",
+    "//lib/programs/decoder:implementation_sources",
+    "//lib/programs/decoder:qk_rope_store_sources",
+    "//lib/programs/decoder:shared_routed_ffn.loom",
+    "//lib/programs/ffn:corrected_shared.loom",
+    "//lib/programs/ffn:gate_up_sources",
+    "//lib/programs/ffn:matrix_products_sources",
+    "//lib/programs/ffn:routed_selection_sources",
+    "//lib/programs/output:configured_norm.loom",
+    "//lib/programs/output:last_greedy.loom",
+    "//lib/programs/qwen35moe:combine.loom",
+    "//lib/kernels/embedding:ordinary_f32_sources",
+    "//lib/kernels/publication:epoch_two_stops.loom",
+]
+
 _LEGACY_GEMMA_PROGRAMS = [
     "//lib/programs/projection:matrix_sources",
     "//lib/programs/decoder:scaled_attention_sources",
@@ -122,6 +140,20 @@ ASSEMBLIES = [
             "//lib/programs/decoder:layer.loom",
             "//lib/programs/decoder:routed_ffn.loom",
         ],
+        implementation_srcs = _ORDINARY_ROUTED_DEPS,
+    ),
+    ordinary_assembly(
+        family = "qwen2moe",
+        resource_stem = "Qwen2Moe",
+        unsupported = "Qwen2MoE requires full-softmax routed and sigmoid-gated shared text decoding",
+        architecture_srcs = _FULL_SOFTMAX_SHARED_PROGRAMS + ["//lib/programs/decoder:prepare_qkv.loom"],
+        implementation_srcs = _ORDINARY_ROUTED_DEPS,
+    ),
+    ordinary_assembly(
+        family = "deepseek",
+        resource_stem = "DeepSeek",
+        unsupported = "DeepSeek v1 requires adjacent rotary and full-softmax routed and shared text decoding",
+        architecture_srcs = _FULL_SOFTMAX_SHARED_PROGRAMS + ["//lib/programs/decoder:prepare_qkv_rotary.loom"],
         implementation_srcs = _ORDINARY_ROUTED_DEPS,
     ),
     ordinary_assembly(

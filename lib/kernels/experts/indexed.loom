@@ -83,7 +83,7 @@ func.def inline @llm_indexed_swiglu_body(%n_arg: index, %tokens_arg: index, %wid
     %zero_f = scalar.constant 0.0 : f32
     %zero32 = vector.splatf 0.0 : vector<32xf32>
     %c0_i32 = scalar.constant 0 : i32
-    %expert_count = index.assume %experts_arg [range(%experts_arg, 64, 512), multiple_of(%experts_arg, 32)] : index
+    %expert_count = index.assume %experts_arg [range(%experts_arg, 32, 512)] : index
     %expert_last = index.sub %expert_count, %c1 : index
     %cE1_i32 = index.cast %expert_last : index to i32
     %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]xi32>
@@ -199,7 +199,7 @@ func.def public inline @llm.experts.indexed_single_body(%n_arg: index, %tokens_a
     %zero_f = scalar.constant 0.0 : f32
     %zero32 = vector.splatf 0.0 : vector<32xf32>
     %c0_i32 = scalar.constant 0 : i32
-    %expert_count = index.assume %experts_arg [range(%experts_arg, 64, 512), multiple_of(%experts_arg, 32)] : index
+    %expert_count = index.assume %experts_arg [range(%experts_arg, 32, 512)] : index
     %expert_last = index.sub %expert_count, %c1 : index
     %cE1_i32 = index.cast %expert_last : index to i32
     %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]xi32>
