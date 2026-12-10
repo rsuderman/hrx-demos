@@ -147,7 +147,7 @@ func.def inline @llm.experts.bf16_swiglu(%gate: f32, %up: f32) -> (bf16) {
 func.decl pure @llm.experts.selected_launch_count(%groups: index, %capacity: index, %minimum: index, %large: i1, %active: i32) -> (index)
 
 kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_project(%capacity: index, %gate_tag: index, %up_tag: index, %gated: i1, %shared: i1, %live_count: view<3xi32>, %bucket_minimum: index, %singleton: i1) {
-  %bounded = index.assume %capacity [range(%capacity, 1, 512)] : index
+  %bounded = index.assume %capacity [range(%capacity, 1, 2048)] : index
   %one = index.constant 1 : index
   %active_experts = config.get @llm.experts.bf16.active_experts : index
   %E = config.get @llm.experts.bf16.hidden_size : index
@@ -170,15 +170,15 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_project(%capaci
     %valid = scalar.andi %nonnegative, %fits : i1
     %active_i32 = scf.select %valid, %count, %zero : i32
     %active_index = index.cast %active_i32 : i32 to index
-    %active = index.assume %active_index [range(%active_index, 0, 512)] : index
+    %active = index.assume %active_index [range(%active_index, 0, 2048)] : index
     %small = scalar.constant false : i1
     %direct_rows = func.call pure @llm.experts.selected_launch_count(%active, %bounded, %bucket_minimum, %small, %count) : (index, index, index, i1, i32) -> (index)
     scf.yield %direct_rows : index
   }
-  %direct = index.assume %rows [range(%rows, 0, 512)] : index
+  %direct = index.assume %rows [range(%rows, 0, 2048)] : index
   kernel.launch.config workgroups(%groups, %direct, %slots) workgroup_size(%threads, %one, %one) : index
 } launch(%capacity_arg: index, %gate_tag: index, %up_tag: index, %gated: i1, %shared: i1, %count: buffer, %input: buffer, %ids: buffer, %gate_weight: buffer, %up_weight: buffer, %output: buffer) {
-  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
+  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 2048)] : index
   %token0 = kernel.workgroup.id<y> : index
   %token = index.assume %token0 [lt(%token0, %capacity)] : index
   %one = index.constant 1 : index
@@ -253,7 +253,7 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_project(%capaci
 // F32 router/shared coefficients retain eight independent accumulators per
 // lane and the donor's block order over the original BF16 activation row.
 kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_router(%capacity: index) {
-  %bounded = index.assume %capacity [range(%capacity, 1, 512)] : index
+  %bounded = index.assume %capacity [range(%capacity, 1, 2048)] : index
   %expert_count = config.get @llm.experts.bf16.expert_count : index
   %four = index.constant 4 : index
   %base_groups = index.div %expert_count, %four : index
@@ -262,7 +262,7 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_router(%capacit
   %threads = index.constant 128 : index
   kernel.launch.config workgroups(%groups, %bounded, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%capacity_arg: index, %count: buffer, %input: buffer, %router: buffer, %shared_weight: buffer, %logits: buffer, %shared_gate: buffer) {
-  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
+  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 2048)] : index
   %token = kernel.workgroup.id<y> : index
   %one = index.constant 1 : index
   %active = func.call @llm.experts.active(%capacity, %one, %token, %count) : (index, index, index, buffer) -> (i1)
@@ -324,14 +324,14 @@ kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_router(%capacit
 }
 
 kernel.def target(@llm.platform.target.wave32) @llm.experts.bf16_combine(%capacity: index) {
-  %bounded = index.assume %capacity [range(%capacity, 1, 512)] : index
+  %bounded = index.assume %capacity [range(%capacity, 1, 2048)] : index
   %one = index.constant 1 : index
   %E = config.get @llm.experts.bf16.hidden_size : index
   %eight = index.constant 8 : index
   %threads = index.div %E, %eight : index
   kernel.launch.config workgroups(%bounded, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%capacity_arg: index, %count: buffer, %experts: buffer, %weights: buffer, %shared: buffer, %gate: buffer, %output: buffer) {
-  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
+  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 2048)] : index
   %token = kernel.workgroup.id<x> : index
   %one = index.constant 1 : index
   %active = func.call @llm.experts.active(%capacity, %one, %token, %count) : (index, index, index, buffer) -> (i1)

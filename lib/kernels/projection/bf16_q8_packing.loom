@@ -9,18 +9,19 @@ kernel.def @llm.projection.pack_counted_bf16_q8(%rows: index, %width: index) {
   %one = index.constant 1 : index
   %wave = index.constant 32 : index
   %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%width) : (index) -> (index)
-  %groups = index.mul %rows, %per_row : index
-  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%wave, %one, %one) : index
+  %active_rows = index.assume %rows [range(%rows, 0, 2048)] : index
+  kernel.launch.config workgroups(%per_row, %active_rows, %one) workgroup_size(%wave, %one, %one) : index
 } launch(%rows_arg: index, %width_arg: index, %count: buffer, %input: buffer, %first_pack: buffer, %output: buffer, %refine: i1) {
-  %rows = index.assume %rows_arg [range(%rows_arg, 1, 512)] : index
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 2048)] : index
   %width = index.assume %width_arg [range(%width_arg, 256, 32768), multiple_of(%width_arg, 256)] : index
   %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%width) : (index) -> (index)
   %groups = index.mul %rows, %per_row : index
-  %group_id = kernel.workgroup.id<x> : index
-  %group = index.assume %group_id [lt(%group_id, %groups)] : index
-  %row_id = index.div %group, %per_row : index
+  %packet_id = kernel.workgroup.id<x> : index
+  %row_id = kernel.workgroup.id<y> : index
   %row = index.assume %row_id [lt(%row_id, %rows)] : index
-  %packet = index.rem %group, %per_row : index
+  %packet = index.assume %packet_id [lt(%packet_id, %per_row)] : index
+  %group_id = index.madd %row, %per_row, %packet : index
+  %group = index.assume %group_id [lt(%group_id, %groups)] : index
   %lane = kernel.workitem.id<x> : index
   %wave = index.constant 32 : index
   %four = index.constant 4 : index
@@ -82,7 +83,7 @@ kernel.def @llm.projection.publish_bf16_rows(%rows: index, %width: index) {
   %groups = index.div %rounded, %tile : index
   kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%wave, %one, %one) : index
 } launch(%rows_arg: index, %width_arg: index, %count: buffer, %input: buffer, %residual: buffer, %output: buffer) {
-  %rows = index.assume %rows_arg [range(%rows_arg, 1, 512)] : index
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 2048)] : index
   %width = index.assume %width_arg [range(%width_arg, 512, 262208), multiple_of(%width_arg, 4)] : index
   %four = index.constant 4 : index
   %words = index.div %width, %four : index

@@ -33,7 +33,7 @@ kernel.decl @qwen4exp_qsa_attention_partial(%query_count: index) launch(%key_ori
 
 kernel.decl @qwen4exp_qsa_attention_merge(%query_count: index) launch(%span: buffer, %query_gate: buffer, %partial_buffer: buffer, %output: buffer)
 
-command.def public @qwen4exp_sparse_attention(%layer_origin: offset) launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+command.def @qwen4exp_sparse_attention_rows(%layer_origin: offset, %launch_rows: index) launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
   %T = config.get @loomify.model.token_capacity : index
   %C = config.get @loomify.model.context_capacity : index
   %yes = scalar.constant true : i1
@@ -90,23 +90,31 @@ command.def public @qwen4exp_sparse_attention(%layer_origin: offset) launch(%epo
   %partials = buffer.alloca<global> align(256) %partials_bytes : buffer
   %tile, %unused_output_bytes, %score_bytes = func.call pure @qwen4exp_qsa_score_layout(%T, %C) : (index, index) -> (index, offset, offset)
   %scores = buffer.alloca<global> align(256) %score_bytes : buffer
-  kernel.launch @qwen4exp_qsa_index_dot[%T, %i](%i, %epoch, %input, %ik, %rawindex) : [index, index](index, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_index_dot[%launch_rows, %i](%i, %epoch, %input, %ik, %rawindex) : [index, index](index, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_pool_blocks[%yes](%tail_origin, %epoch, %epoch, %rows, %rawindex, %state, %pooled) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes](%tail_origin, %index_origin, %epoch, %epoch, %rows, %pooled, %ikn, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_publish_tail[%yes](%tail_origin, %epoch, %rows, %rawindex, %state) : [i1](offset, buffer, buffer, buffer, buffer)
   command.launch @qwen4exp_project[%h, %small, %weight_origin](%epoch, %input, %kw, %key) : [index, index, offset](buffer, buffer, buffer, buffer)
   command.launch @qwen4exp_project[%h, %small, %weight_origin](%epoch, %input, %vw, %value) : [index, index, offset](buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_append_kv[%yes](%layer_origin, %value_origin, %epoch, %epoch, %rows, %key, %value, %kn, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_index_dot[%T, %small](%small, %epoch, %input, %iq, %indexqueryraw) : [index, index](index, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_index_dot[%launch_rows, %small](%small, %epoch, %input, %iq, %indexqueryraw) : [index, index](index, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_queries[%yes, %four](%i, %four, %i, %epoch, %epoch, %indexqueryraw, %iqn, %indexquery) : [i1, index](index, index, index, buffer, buffer, buffer, buffer, buffer)
   command.launch @qwen4exp_project[%h, %wide, %weight_origin](%epoch, %input, %qw, %querygate) : [index, index, offset](buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_queries[%yes, %heads](%d, %heads, %small, %epoch, %epoch, %querygate, %qn, %query) : [i1, index](index, index, index, buffer, buffer, buffer, buffer, buffer)
-  scf.for %begin = [%zero to %T step %tile] {
-    kernel.launch @qwen4exp_qsa_score_blocks[%tile](%begin, %index_origin, %epoch, %epoch, %rows, %indexquery, %state, %scores) : [index](index, offset, buffer, buffer, buffer, buffer, buffer, buffer)
-    kernel.launch @qwen4exp_qsa_select_blocks[%tile](%begin, %epoch, %epoch, %scores, %selected) : [index](index, buffer, buffer, buffer, buffer)
+  %rows_fit = index.cmp ule, %launch_rows, %tile : index
+  %launch_tile = scf.select %rows_fit, %launch_rows, %tile : index
+  scf.for %begin = [%zero to %launch_rows step %tile] {
+    kernel.launch @qwen4exp_qsa_score_blocks[%launch_tile](%begin, %index_origin, %epoch, %epoch, %rows, %indexquery, %state, %scores) : [index](index, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @qwen4exp_qsa_select_blocks[%launch_tile](%begin, %epoch, %epoch, %scores, %selected) : [index](index, buffer, buffer, buffer, buffer)
   }
-  kernel.launch @qwen4exp_qsa_attention_partial[%T](%layer_origin, %value_origin, %epoch, %epoch, %rows, %query, %querygate, %state, %selected, %partials) : [index](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_attention_merge[%T](%epoch, %querygate, %partials, %attended) : [index](buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_attention_partial[%launch_rows](%layer_origin, %value_origin, %epoch, %epoch, %rows, %query, %querygate, %state, %selected, %partials) : [index](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_attention_merge[%launch_rows](%epoch, %querygate, %partials, %attended) : [index](buffer, buffer, buffer, buffer)
   command.launch @qwen4exp_project[%outwidth, %h, %weight_origin](%epoch, %attended, %ow, %output) : [index, index, offset](buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @qwen4exp_sparse_attention(%layer_origin: offset) launch(%epoch: buffer, %rows: buffer, %input: buffer, %ik: buffer, %ikn: buffer, %iq: buffer, %iqn: buffer, %kw: buffer, %kn: buffer, %vw: buffer, %qw: buffer, %qn: buffer, %ow: buffer, %state: buffer, %output: buffer) {
+  %T = config.get @loomify.model.token_capacity : index
+  command.launch @qwen4exp_sparse_attention_rows[%layer_origin, %T](%epoch, %rows, %input, %ik, %ikn, %iq, %iqn, %kw, %kn, %vw, %qw, %qn, %ow, %state, %output) : [offset, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

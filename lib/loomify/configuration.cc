@@ -67,7 +67,8 @@ bool DeriveConfiguration(const model::ModelDescriptor &m,
       std::string_view(architecture->execution_backbone) != spec->backbone)
     return Fail(error, "architecture spec and execution backbone disagree");
   const auto limit = spec->context_limit;
-  if (!s.token_capacity || s.token_capacity > 512 ||
+  const auto token_limit = m.qwen4exp ? kQwen4ExpMaxPrefillCapacity : 512;
+  if (!s.token_capacity || s.token_capacity > token_limit ||
       s.context_capacity < s.token_capacity || s.context_capacity > limit)
     return Fail(error, "unsupported configuration token/context capacities");
   if (!s.runtime_pool_keys.empty()) {

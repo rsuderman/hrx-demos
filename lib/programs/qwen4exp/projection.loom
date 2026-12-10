@@ -7,7 +7,24 @@ func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index) where [ran
 
 template.decl @llm.platform.projection.q8_integer_m256_eligible(%rows: index, %k: index, %n: index, %tag: index) -> (i1)
 
-func.decl readonly @llm.projection.q4_donor_full_rows(%rows: index, %count: buffer) -> (index, index)
+func.def readonly inline @qwen4exp_q8_tile_rows(%rows: index, %count: buffer) -> (index, index) {
+  %origin = index.constant 0 : offset
+  %control = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %actual = view.load %control[0] : view<3xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %maximum = index.cast %rows : index to i32
+  %valid = scalar.cmpi ule, %actual, %maximum : i32
+  %bounded = scf.select %valid, %actual, %zero32 : i32
+  %active_index = index.cast %bounded : i32 to index
+  %active = index.assume %active_index [range(%active_index, 0, 2048)] : index
+  %zero = index.constant 0 : index
+  %tile = index.constant 256 : index
+  %tail = index.rem %active, %tile : index
+  %aligned = index.cmp eq, %tail, %zero : index
+  %tiled = scf.select %aligned, %active, %zero : index
+  %fallback = scf.select %aligned, %zero, %active : index
+  func.return %tiled, %fallback : index, index
+}
 
 kernel.decl @llm.projection.pack_counted_bf16_q8(%rows: index, %width: index) launch(%rows_arg: index, %width_arg: index, %count: buffer, %input: buffer, %first_pack: buffer, %output: buffer, %refine: i1)
 
@@ -47,8 +64,8 @@ command.def @qwen4exp_project(%K: index, %N: index, %weight_base: offset) launch
   %q8 = index.constant 8 : index
   %integer_tile = template.apply<@llm.platform.projection.q8_integer_m256_eligible>(%rows, %K, %N, %q8) : (index, index, index, index) -> (i1)
   scf.if %integer_tile {
-    // A partial epoch retains the original BF16 projection and arithmetic.
-    %full_rows, %fallback_rows = func.call readonly @llm.projection.q4_donor_full_rows(%rows, %count) : (index, buffer) -> (index, index)
+    // Aligned live rows can use WMMA within a larger baked capacity.
+    %full_rows, %fallback_rows = func.call readonly @qwen4exp_q8_tile_rows(%rows, %count) : (index, buffer) -> (index, index)
     %elements = index.mul %rows, %N : index
     %f32_bytes = index.constant 4 : offset
     %result_bytes = index.scale %elements, %f32_bytes : index, offset -> offset

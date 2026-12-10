@@ -11,12 +11,12 @@ target.decl @llm.platform.target.wave32
 func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
 
 kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_top10(%capacity: index) {
-  %bounded = index.assume %capacity [range(%capacity, 1, 512)] : index
+  %bounded = index.assume %capacity [range(%capacity, 1, 2048)] : index
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%bounded, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%capacity_arg: index, %count: buffer, %logits: buffer, %ids: buffer, %weights: buffer) {
-  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
+  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 2048)] : index
   %token0 = kernel.workgroup.id<x> : index
   %token = index.assume %token0 [lt(%token0, %capacity)] : index
   %one = index.constant 1 : index

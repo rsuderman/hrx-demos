@@ -13,7 +13,7 @@ template.def<@llm.platform.projection.q8_integer_m256_tile> @qwen4exp_q8_integer
   template.return %unavailable : i1
 }
 
-func.decl readonly @llm.projection.q4_donor_full_rows(%rows: index, %count: buffer) -> (index, index)
+func.decl readonly @qwen4exp_q8_tile_rows(%rows: index, %count: buffer) -> (index, index)
 
 command.decl @qwen4exp_q8_corrected_products(%rows: index, %full_rows: index, %K: index, %N: index, %weight_base: offset) launch(%count: buffer, %input: buffer, %weight: buffer, %result: buffer, %correction: buffer)
 
@@ -56,7 +56,7 @@ command.def public @qwen4exp_hyperconnection(%packed: i1, %prefill: i1) launch(%
   %tile_pair = scalar.andi %tile_down, %tile_up : i1
   %tiled = scalar.andi %prefill, %tile_pair : i1
   scf.if %tiled {
-    %full_rows, %fallback_rows = func.call readonly @llm.projection.q4_donor_full_rows(%T, %count) : (index, buffer) -> (index, index)
+    %full_rows, %fallback_rows = func.call readonly @qwen4exp_q8_tile_rows(%T, %count) : (index, buffer) -> (index, index)
     %elements = index.mul %T, %rank : index
     %bytes = index.scale %elements, %f32_bytes : index, offset -> offset
     %result = buffer.alloca<global> align(256) %bytes : buffer
@@ -69,7 +69,7 @@ command.def public @qwen4exp_hyperconnection(%packed: i1, %prefill: i1) launch(%
   }
   kernel.launch @qwen4exp_hc_inject[%T](%packed, %count, %normalized, %injection_weight, %injection) : [index](i1, buffer, buffer, buffer, buffer)
   scf.if %tiled {
-    %full_rows, %fallback_rows = func.call readonly @llm.projection.q4_donor_full_rows(%T, %count) : (index, buffer) -> (index, index)
+    %full_rows, %fallback_rows = func.call readonly @qwen4exp_q8_tile_rows(%T, %count) : (index, buffer) -> (index, index)
     %elements = index.mul %T, %width : index
     %bytes = index.scale %elements, %f32_bytes : index, offset -> offset
     %result = buffer.alloca<global> align(256) %bytes : buffer

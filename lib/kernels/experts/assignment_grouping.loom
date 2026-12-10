@@ -39,7 +39,7 @@ func.def public inline @llm.experts.group_active_assignments_for(%tokens: index,
   %valid = scalar.andi %nonnegative, %bounded : i1
   %safe = scf.select %valid, %n, %zero : i32
   %active0 = index.cast %safe : i32 to index
-  %active = index.assume %active0 [range(%active0, 0, 512), le(%active0, %tokens)] : index
+  %active = index.assume %active0 [range(%active0, 0, 2048), le(%active0, %tokens)] : index
   %assignments = index.mul %active, %fanout : index
   func.return %assignments : index
 }
@@ -67,7 +67,7 @@ template.def<@llm.experts.group_counts.body> device @llm_group_counts_body(%X: i
   %constant_one = index.constant 1 : index
   %padding = index.sub %B, %constant_one : index
 
-  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 2048)] : index
   %expert0 = kernel.workgroup.id<x> : index
   %expert = index.assume %expert0 [range(%expert0, 0, 255), lt(%expert0, %X)] : index
   %expert32 = index.cast %expert : index to i32
@@ -104,7 +104,7 @@ template.def<@llm.experts.group_offsets.body> device @llm_group_offsets_body(%X:
   %constant_one = index.constant 1 : index
   %padding = index.sub %B, %constant_one : index
 
-  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 2048)] : index
   %required_rows = func.call @llm.experts.group_capacity_for(%tokens, %X, %T, %B) : (index, index, index, index) -> (index)
   %rows = index.assume %rows_arg [range(%rows_arg, 16, 20224), multiple_of(%rows_arg, 16), eq(%rows_arg, %required_rows)] : index
   %thread0 = kernel.workitem.id<x> : index
@@ -125,7 +125,7 @@ template.def<@llm.experts.group_offsets.body> device @llm_group_offsets_body(%X:
       %e = index.assume %e0 [range(%e0, 0, 255)] : index
       %n32 = view.load %source[%e] : view<[%X]xi32> -> i32
       %n0 = index.cast %n32 : i32 to index
-      %n = index.assume %n0 [range(%n0, 0, 4096)] : index
+      %n = index.assume %n0 [range(%n0, 0, 16384)] : index
       %rounded = index.add %n, %padding : index
       %chunks = index.div %rounded, %B : index
       %padded = index.mul %chunks, %B : index
@@ -172,7 +172,7 @@ template.def<@llm.experts.group_pack.body> device @llm_group_pack_body(%X: index
   %constant_one = index.constant 1 : index
   %padding = index.sub %B, %constant_one : index
 
-  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 2048)] : index
   %required_rows = func.call @llm.experts.group_capacity_for(%tokens, %X, %T, %B) : (index, index, index, index) -> (index)
   %rows = index.assume %rows_arg [range(%rows_arg, 16, 20224), multiple_of(%rows_arg, 16), eq(%rows_arg, %required_rows)] : index
   %expert0 = kernel.workgroup.id<x> : index
@@ -198,7 +198,7 @@ template.def<@llm.experts.group_pack.body> device @llm_group_pack_body(%X: index
   %start = index.assume %start0 [range(%start0, 0, 20224), le(%start0, %rows), multiple_of(%start0, 16)] : index
   %n32 = view.load %count_view[%expert] : view<[%X]xi32> -> i32
   %n0 = index.cast %n32 : i32 to index
-  %n = index.assume %n0 [range(%n0, 0, 4096)] : index
+  %n = index.assume %n0 [range(%n0, 0, 16384)] : index
   %rounded = index.add %n, %padding : index
   %group_tiles = index.div %rounded, %B : index
   %first_tile = index.div %start, %B : index

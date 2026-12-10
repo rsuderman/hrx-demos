@@ -53,8 +53,9 @@ IREE_FLAG_NAMED(string, check_result, "check-result", nullptr,
                 "New JSON file with a typed compilation outcome.");
 IREE_FLAG_NAMED(int64_t, context_capacity, "context-capacity", 512,
                 "Baked context capacity.");
-IREE_FLAG_NAMED(int64_t, prefill_capacity, "prefill-capacity", 128,
-                "Baked prefill chunk size (1..512).");
+IREE_FLAG_NAMED(
+    int64_t, prefill_capacity, "prefill-capacity", 128,
+    "Baked prefill chunk size (up to 2048 for Qwen4Exp, 512 otherwise).");
 
 IREE_FLAG_NAMED(
     bool, strict_prefill_audit, "strict-prefill-audit", false,
@@ -304,7 +305,7 @@ int Run(int argc, char **argv) {
     return Error(
         "tokenizer is required for packages and accepted for inspection-only package preparation; chat-template requires tokenizer");
   if ((std::strcmp(FLAG_format, "bc") && std::strcmp(FLAG_format, "loom")) ||
-      FLAG_prefill_capacity < 1 || FLAG_prefill_capacity > 512 ||
+      FLAG_prefill_capacity < 1 || FLAG_prefill_capacity > 2048 ||
       FLAG_context_capacity < FLAG_prefill_capacity ||
       FLAG_context_capacity > 262144)
     return Error("unsupported format or context/prefill capacities");

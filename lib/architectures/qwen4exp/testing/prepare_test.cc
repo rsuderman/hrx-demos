@@ -7,6 +7,7 @@
 #include "loomc/target/vm.h"
 #include "tools/model/architectures/qwen4exp.h"
 #include "gtest/gtest.h"
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <map>
@@ -147,7 +148,7 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
   for (bool bc : {false, true})
     for (int64_t pages : {0, 1, 3, 1024})
       for (auto [T, C] : std::vector<std::pair<int64_t, int64_t>>{
-               {8, 128}, {17, 2048}, {8, 262144}}) {
+               {8, 128}, {17, 2048}, {1024, 4096}, {2048, 4096}, {8, 262144}}) {
         const bool pooled = pages != 0;
         SCOPED_TRACE(::testing::Message() << "T=" << T << " C=" << C << " BC="
                                           << bc << " pages=" << pages);
@@ -170,7 +171,7 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
                   pooled ? cache : stride},
                  {4192, 0},
                  {pooled ? 768 : 512, 0},
-                 {4096, 0},
+                 {std::max<int64_t>(4096, T * 4), 0},
                  {64, 0},
                  {0, 0},
                  {0, 0},

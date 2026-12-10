@@ -123,7 +123,12 @@ func.def @storage(%pool: i64, %context: i64) -> (buffer, buffer, buffer, buffer,
   %mapped_table = scalar.constant 768 : i64
   %table = scf.select %pooled, %mapped_table, %plain_table : i64
   func.call @allocation(%allocations, %slot3, %table, %zero64) : (buffer, index, i64, i64)
-  %tokens = scalar.constant 4096 : i64
+  %token_capacity = config.get @loomify.model.token_capacity : index
+  %token_rows = index.cast %token_capacity : index to i64
+  %token_bytes = scalar.constant 4 : i64
+  %prefill_token_bytes = scalar.muli %token_rows, %token_bytes : i64
+  %minimum_token_bytes = scalar.constant 4096 : i64
+  %tokens = scalar.maxui %prefill_token_bytes, %minimum_token_bytes : i64
   func.call @allocation(%allocations, %slot4, %tokens, %zero64) : (buffer, index, i64, i64)
   %outputs = scalar.constant 64 : i64
   func.call @allocation(%allocations, %slot5, %outputs, %zero64) : (buffer, index, i64, i64)

@@ -41,7 +41,8 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
     return Fail(error, "unsupported ordinary Qwen4Exp numerical geometry");
   if (!f.logical_vocabulary_size ||
       f.logical_vocabulary_size > m.vocabulary_size ||
-      !settings.token_capacity || settings.token_capacity > 512 ||
+      !settings.token_capacity ||
+      settings.token_capacity > kQwen4ExpMaxPrefillCapacity ||
       settings.context_capacity < settings.token_capacity ||
       settings.context_capacity > m.training_context ||
       m.layers.size() > m.stored_layer_count ||
