@@ -56,7 +56,7 @@ func.def inline @ggml_q4k_compat_terms(%header: vector<4xi32>, %packed0: i32, %p
 }
 
 func.def inline @ggml_q4k_compat_row(%input_size: index, %weight: buffer, %weight_row_byte_base: offset, %q8_input: buffer, %q8_row_byte_base: offset, %lane: index, %one_row: i1, %reverse_minima: i1) -> (f32) {
-  %bounded_input = index.assume %input_size [range(%input_size, 256, 32768), multiple_of(%input_size, 256)] : index
+  %bounded_input = index.assume %input_size [range(%input_size, 256, 36864), multiple_of(%input_size, 256)] : index
   %bounded_lane = index.assume %lane [range(%lane, 0, 31)] : index
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
@@ -171,7 +171,7 @@ kernel.def target(@llm.platform.target.wave32) export("ggml_linear_q4k_q8_1_x4_c
   %token_capacity = config.get @ggml.linear_q4k_q8_1_x4.token_capacity : index
   %output_capacity = config.get @ggml.linear_q4k_q8_1_x4.output_capacity : index
   %bounded_token_count = index.assume %token_count [range(%token_count, 1, 2048), le(%token_count, %token_capacity)] : index
-  %bounded_input_size = index.assume %input_size [range(%input_size, 256, 32768), multiple_of(%input_size, 256)] : index
+  %bounded_input_size = index.assume %input_size [range(%input_size, 256, 36864), multiple_of(%input_size, 256)] : index
   %bounded_output_size = index.assume %output_size [range(%output_size, 1, 262144), le(%output_size, %output_capacity)] : index
   %subgroup_size = target.subgroup.size : index
   %workgroup_size = index.constant 256 : index
@@ -231,7 +231,7 @@ kernel.def target(@llm.platform.target.wave32) export("llm.projection.q4k_compat
   %token_capacity = config.get @ggml.linear_q4k_q8_1_x4.token_capacity : index
   %output_capacity = config.get @ggml.linear_q4k_q8_1_x4.output_capacity : index
   %bounded_token_count = index.assume %token_count [range(%token_count, 1, 2048), le(%token_count, %token_capacity)] : index
-  %bounded_input_size = index.assume %input_size [range(%input_size, 256, 32768), multiple_of(%input_size, 256)] : index
+  %bounded_input_size = index.assume %input_size [range(%input_size, 256, 36864), multiple_of(%input_size, 256)] : index
   %bounded_output_size = index.assume %output_size [range(%output_size, 1, 262144), le(%output_size, %output_capacity)] : index
   %subgroup_size = target.subgroup.size : index
   %workgroup_size = index.constant 256 : index

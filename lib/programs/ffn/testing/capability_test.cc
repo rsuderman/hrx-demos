@@ -210,13 +210,14 @@ std::vector<Input> Inputs() {
       }
     }
   }
-  // Q6 down projections now admit reductions through 27648. Keep the former
-  // rejection as a positive witness and reject the next aligned width instead.
+  // The shared Q6 projection can exceed the independent SwiGLU shape limit.
+  // Cover the old projection boundary and the still-bounded SwiGLU admission.
   for (int profile : {0, 1}) {
     for (int rows : {1, 3}) {
       for (const auto &[ffn, expected] :
            {std::tuple{17664, true}, std::tuple{27648, true},
-            std::tuple{27904, false}}) {
+            std::tuple{27904, true}, std::tuple{32768, true},
+            std::tuple{33024, false}}) {
         Input v;
         v.name = "q6_input_capability_" + std::to_string(profile) + "_" +
                  std::to_string(rows) + "_" + std::to_string(ffn);
@@ -349,19 +350,20 @@ TEST_P(FfnCapabilityTest, ActualFactsReachNativeOperationCapabilities) {
         << "  template.apply<@loomify.ffn>(%hidden, %ffn, %rows, %phase, %profile, %epsilon, %gate_tag, %up_tag, %down_tag, %gate_size, %up_size, %down_size, %residual, %count, %gamma, %gate, %up, %down) : (index, index, index, index, index, f32, index, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%gate_size]xi8>, view<[%up_size]xi8>, view<[%down_size]xi8>)\n";
   }
   source << "  command.return\n}\n";
-  const auto product = CapabilityProduct(v, bytecode);
+  const auto wmma = Runfile("lib/platforms/amdgpu/gfx11/wmma_abi.loombc");
+  const std::vector<std::string> products{CapabilityProduct(v, bytecode), wmma};
   std::string error;
   loomc_module_t *raw_module = nullptr;
-  ASSERT_TRUE(linker->Prepare({product}, &setup_error)) << setup_error;
+  ASSERT_TRUE(linker->Prepare(products, &setup_error)) << setup_error;
   bool internal_error = false;
-  const bool ok = linker->Link(source.str(), {product}, {"capability.root"},
+  const bool ok = linker->Link(source.str(), products, {"capability.root"},
                                &raw_module, &error, &internal_error);
   ASSERT_FALSE(internal_error) << error;
   Owner<loomc_module_t, loomc_module_release> module(raw_module,
                                                      loomc_module_release);
   if (!bytecode && ok)
     hrx::loomify_gguf::testing::ExpectPreparedParity(
-        *linker, source.str(), {CapabilityProduct(v, true)},
+        *linker, source.str(), {CapabilityProduct(v, true), wmma},
         {"capability.root"}, module.get());
   EXPECT_EQ(ok, v.expected) << error;
   if (ok && v.matrix_ffn) {

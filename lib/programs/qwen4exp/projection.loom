@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 config.decl @loomify.model.token_capacity : %rows: index where [range(%rows, 1, 32768)]
 
-func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index) where [range(%width, 128, 32768), multiple_of(%width, 32)]
+func.decl pure @ggml.q8_1_x4.groups_per_row(%width: index) -> (index) where [range(%width, 128, 36864), multiple_of(%width, 32)]
 
 template.decl @llm.platform.projection.q8_integer_m256_eligible(%rows: index, %k: index, %n: index, %tag: index) -> (i1)
 

@@ -14,7 +14,7 @@ func.decl @ggml_q6k_block_lane_packets(%weight: buffer, %weight_row_byte_base: o
 func.decl @ggml_q6k_packet_dot(%codes: vector<4xi8>, %scale: f32, %d: f32, %q8: buffer, %row: offset, %block: index, %word: index) -> (f32)
 
 template.def<@llm.platform.projection.packed_q8.accumulate4> device @llm_q6q8_accumulate4(%tag: index, %width: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %live1: i1, %live2: i1, %live3: i1, %lane: index) -> (f32, f32, f32, f32) where [eq(%tag, 14)] {
-  %k = index.assume %width [range(%width, 256, 27648), multiple_of(%width, 256)] : index
+  %k = index.assume %width [range(%width, 256, 36864), multiple_of(%width, 256)] : index
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %two = index.constant 2 : index

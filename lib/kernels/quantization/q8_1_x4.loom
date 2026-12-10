@@ -3,7 +3,7 @@
 // Curated from loom-pipeline/llm/motifs/ggml/quantize_q8_1_x4.loom; independently maintained by Loomify.
 
 // Physical x4 rows are independently padded; logical weight widths stay exact.
-func.def public pure inline @ggml.q8_1_x4.groups_per_row(%width: index) -> (index) where [range(%width, 128, 32768), multiple_of(%width, 32)] {
+func.def public pure inline @ggml.q8_1_x4.groups_per_row(%width: index) -> (index) where [range(%width, 128, 36864), multiple_of(%width, 32)] {
   %last = index.constant 127 : index
   %packet = index.constant 128 : index
   %rounded = index.add %width, %last : index

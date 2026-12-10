@@ -196,7 +196,7 @@ std::vector<Input> Inputs() {
        false},
       {"unsupported_compatible_q8", 0, 8, 768, 1, 4, 39984, 524288, 262144,
        false},
-      {"bad_q6_width", 1, 14, 27904, 1, 4, 1121610, 524288, 262144, false},
+      {"bad_q6_width", 1, 14, 37120, 1, 4, 1492050, 524288, 262144, false},
       {"bad_q8_alignment", 1, 8, 64, 1, 4, 3332, 524288, 262144, false},
       {"bad_weight_bytes", 1, 12, 768, 1, 4, 1, 524288, 262144, false},
       {"bad_capacity", 1, 12, 768, 4, 1, 21168, 524288, 262144, false},
@@ -257,7 +257,7 @@ std::vector<Input> Inputs() {
     cases.push_back(bad);
   }
   for (int policy : {0, 1}) {
-    for (int width : {17408, 17664, 21504, 22016, 27648}) {
+    for (int width : {17408, 17664, 21504, 22016, 27648, 36864}) {
       Input input;
       input.name = "wide_q6_packed_provider";
       input.policy = policy;
@@ -267,12 +267,27 @@ std::vector<Input> Inputs() {
       input.columns = 9;
       input.bytes = width / 256 * 210 * input.columns;
       cases.push_back(input);
-      if (width == 27648) {
+      if (width == 36864) {
         input.name = "wide_q6_short_weight_range";
         --input.bytes;
         input.expected = false;
         cases.push_back(input);
       }
+    }
+  }
+  for (int tag : {12, 14}) {
+    for (int rows : {1, 8, 32}) {
+      Input input;
+      input.name = "wide_k_quant_canonical_rows";
+      input.fixed_count = -1;
+      input.policy = 1;
+      input.tag = tag;
+      input.width = 36864;
+      input.rows = input.capacity = rows;
+      input.columns = 64;
+      input.bytes = input.width / 256 * (tag == 12 ? 144 : 210) * input.columns;
+      input.prepared_dispatch = true;
+      cases.push_back(input);
     }
   }
   for (int tag : {20, 21, 11}) {
@@ -992,7 +1007,8 @@ std::vector<std::string> ProjectionProducts(const Input &input, bool bytecode) {
   const auto product =
       Runfile(std::string("lib/programs/projection/testing/provider_") +
               (bytecode ? "bc.loombc" : "text.loom"));
-  std::vector<std::string> products = {product};
+  std::vector<std::string> products = {
+      product, Runfile("lib/platforms/amdgpu/gfx11/wmma_abi.loombc")};
   if (input.matrix_route) {
     for (const char *name : {"matrix", "prepared_rows"})
       products.push_back(Runfile(std::string("lib/programs/projection/") +
@@ -1517,6 +1533,7 @@ TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
     const auto schedule =
         Runfile("lib/platforms/amdgpu/gfx11/projection/implementation.loombc");
     const auto targets = Runfile("lib/platforms/amdgpu/gfx11/targets.loom");
+    const auto wmma = Runfile("lib/platforms/amdgpu/gfx11/wmma_abi.loombc");
     std::set<std::vector<std::string>> compared_products;
     const std::string matrix_declaration =
         "template.decl @llm.projection.matrix(%T: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)\n";
@@ -1684,7 +1701,7 @@ TEST_P(ProjectionComponents, SeparateProductsAcceptLateConfiguration) {
             << "  template.apply<@llm.projection.project_packed>(%one, %tag, %one, %one, %K, %N, %B, %zero, %fixed, %origin, %count, %packed, %weight, %output) : (index, index, index, index, index, index, index, index, i32, offset, buffer, buffer, view<[%B]xi8>, buffer)\n";
       }
       source << "  command.return\n}\n";
-      std::vector<std::string> products{packed, targets};
+      std::vector<std::string> products{packed, targets, wmma};
       if (!probe.omit_dependency && probe.prepared)
         products.push_back(prepared);
       if (!probe.omit_dependency && probe.gate_up)

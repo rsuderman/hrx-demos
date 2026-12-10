@@ -153,8 +153,8 @@ kernel.def @llm.projection.pad_f32_rows(%rows0: index, %width0: index, %padded0:
   kernel.launch.config workgroups(%rows0, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%rows0: index, %width0: index, %padded0: index, %input: buffer, %output: buffer) {
   %rows = index.assume %rows0 [range(%rows0, 1, 2048)] : index
-  %width = index.assume %width0 [range(%width0, 128, 32768), multiple_of(%width0, 32)] : index
-  %padded = index.assume %padded0 [range(%padded0, 128, 32768), multiple_of(%padded0, 128), ge(%padded0, %width)] : index
+  %width = index.assume %width0 [range(%width0, 128, 36864), multiple_of(%width0, 32)] : index
+  %padded = index.assume %padded0 [range(%padded0, 128, 36864), multiple_of(%padded0, 128), ge(%padded0, %width)] : index
   %row0 = kernel.workgroup.id<x> : index
   %row = index.assume %row0 [lt(%row0, %rows)] : index
   %lane = kernel.workitem.id<x> : index

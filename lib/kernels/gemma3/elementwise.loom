@@ -32,13 +32,13 @@ kernel.def @gemma3_residual(%rows0: index) {
 
 kernel.def @gemma3_geglu(%rows0: index, %width0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %width = index.assume %width0 [range(%width0, 256, 32768), multiple_of(%width0, 256)] : index
+  %width = index.assume %width0 [range(%width0, 256, 36864), multiple_of(%width0, 256)] : index
   %one = index.constant 1 : index
   %threads = index.constant 256 : index
   %groups = index.div %width, %threads : index
   kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%width0: index, %count: buffer, %gate: buffer, %up: buffer, %output: buffer) {
-  %width = index.assume %width0 [range(%width0, 256, 32768), multiple_of(%width0, 256)] : index
+  %width = index.assume %width0 [range(%width0, 256, 36864), multiple_of(%width0, 256)] : index
   %rows = kernel.workgroup.count<y> : index
   %row = kernel.workgroup.id<y> : index
   %zero = index.constant 0 : index
@@ -54,7 +54,7 @@ kernel.def @gemma3_geglu(%rows0: index, %width0: index) {
     %tile = index.constant 256 : index
     %base = index.mul %group, %tile : index
     %element0 = index.add %base, %lane : index
-    %element = index.assume %element0 [range(%element0, 0, 32767), lt(%element0, %width)] : index
+    %element = index.assume %element0 [range(%element0, 0, 36863), lt(%element0, %width)] : index
     %out = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
     %zero = scalar.constant 0.0 : f32
     view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>

@@ -20,7 +20,7 @@ template.decl @llm.projection.contract(%bytes: index, %expected: index, %rows: i
 
 kernel.decl @ggml_quantize_q8_1_x4_qk_compat_f32(%rows: index, %width$42: index) launch(%capacity: index, %width$44: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %output: buffer)
 
-template.def<@llm.projection.pack_input> @llm_projection_pack_compatible(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer) where [eq(%policy, 0), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 128, 32768), multiple_of(%input_width, 128)] {
+template.def<@llm.projection.pack_input> @llm_projection_pack_compatible(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer) where [eq(%policy, 0), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 128, 36864), multiple_of(%input_width, 128)] {
   %group_width = index.constant 128 : index
   %elements = index.mul %row_capacity, %input_width : index
   %groups = index.div %elements, %group_width : index
@@ -32,7 +32,7 @@ template.def<@llm.projection.pack_input> @llm_projection_pack_compatible(%policy
 
 kernel.decl @ggml_quantize_q8_1_x4_f32(%rows: index, %width$66: index) launch(%capacity: index, %width$68: index, %input: buffer, %output: buffer)
 
-template.def<@llm.projection.pack_input> @llm_projection_pack_canonical(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer) where [eq(%policy, 1), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 128, 32768), multiple_of(%input_width, 32)] {
+template.def<@llm.projection.pack_input> @llm_projection_pack_canonical(%policy: index, %launch_rows: index, %row_capacity: index, %input_width: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer) where [eq(%policy, 1), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 128, 36864), multiple_of(%input_width, 32)] {
   %group_width = index.constant 128 : index
   %per_row = func.call pure @ggml.q8_1_x4.groups_per_row(%input_width) : (index) -> (index)
   %padded_width = index.mul %per_row, %group_width : index
@@ -93,7 +93,7 @@ kernel.decl @ggml_linear_q4k_q8_1_x4(%rows: index, %input_width$96: index, %outp
 
 kernel.decl @llm.projection.q4k_q8_quad(%rows: index, %width: index, %columns: index) launch(%rows0: index, %width0: index, %columns0: index, %packed: buffer, %weight: buffer, %output: buffer)
 
-template.def<@llm.projection.project_packed> @llm_projection_canonical_q4k(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [eq(%policy, 1), eq(%weight_tag, 12), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 256, 32768), multiple_of(%input_width, 256), range(%output_width, 1, 262144)] {
+template.def<@llm.projection.project_packed> @llm_projection_canonical_q4k(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [eq(%policy, 1), eq(%weight_tag, 12), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 256, 36864), multiple_of(%input_width, 256), range(%output_width, 1, 262144)] {
   %block_width = index.constant 256 : index
   %block_bytes = index.constant 144 : index
   %blocks = index.div %input_width, %block_width : index
@@ -140,7 +140,7 @@ kernel.decl @ggml_linear_q6k_q8_1_x4(%rows: index, %input_width$156: index, %out
 
 kernel.decl @llm.projection.q6k_q8_quad(%rows: index, %width: index, %columns: index) launch(%rows0: index, %width0: index, %columns0: index, %packed: buffer, %weight: buffer, %output: buffer)
 
-template.def<@llm.projection.project_packed> @llm_projection_canonical_q6k(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [eq(%policy, 1), eq(%weight_tag, 14), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 256, 27648), multiple_of(%input_width, 256), range(%output_width, 1, 262208)] {
+template.def<@llm.projection.project_packed> @llm_projection_canonical_q6k(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [eq(%policy, 1), eq(%weight_tag, 14), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 256, 36864), multiple_of(%input_width, 256), range(%output_width, 1, 262208)] {
   %block_width = index.constant 256 : index
   %block_bytes = index.constant 210 : index
   %blocks = index.div %input_width, %block_width : index
@@ -219,7 +219,7 @@ template.def<@llm.projection.project_packed> @llm_projection_canonical_q5_0(%pol
 
 kernel.decl @ggml_linear_q4k_q8_1_x4_compat(%rows: index, %input_width$246: index, %output_width$247: index) launch(%capacity: index, %input_width$249: index, %output_width$250: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer)
 
-template.def<@llm.projection.project_packed> @llm_projection_compatible_q4k(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [eq(%policy, 0), eq(%weight_tag, 12), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 256, 32768), multiple_of(%input_width, 256), range(%output_width, 1, 262144)] {
+template.def<@llm.projection.project_packed> @llm_projection_compatible_q4k(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [eq(%policy, 0), eq(%weight_tag, 12), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 256, 36864), multiple_of(%input_width, 256), range(%output_width, 1, 262144)] {
   %block_width = index.constant 256 : index
   %block_bytes = index.constant 144 : index
   %blocks = index.div %input_width, %block_width : index
@@ -234,7 +234,7 @@ template.def<@llm.projection.project_packed> @llm_projection_compatible_q4k(%pol
 
 kernel.decl @ggml_linear_q6k_q8_1_x4_compat(%rows: index, %input_width$280: index, %output_width$281: index) launch(%capacity: index, %input_width$283: index, %output_width$284: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: buffer, %output: buffer)
 
-template.def<@llm.projection.project_packed> @llm_projection_compatible_q6k(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [eq(%policy, 0), eq(%weight_tag, 14), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 256, 27648), multiple_of(%input_width, 256), range(%output_width, 1, 262144)] {
+template.def<@llm.projection.project_packed> @llm_projection_compatible_q6k(%policy: index, %weight_tag: index, %launch_rows: index, %row_capacity: index, %input_width: index, %output_width: index, %weight_bytes: index, %row_origin: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [eq(%policy, 0), eq(%weight_tag, 14), range(%launch_rows, 1, 2048), le(%launch_rows, %row_capacity), range(%row_capacity, 1, 2048), range(%input_width, 256, 36864), multiple_of(%input_width, 256), range(%output_width, 1, 262144)] {
   %block_width = index.constant 256 : index
   %block_bytes = index.constant 210 : index
   %blocks = index.div %input_width, %block_width : index

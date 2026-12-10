@@ -994,9 +994,12 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
     return Fail(error,
                 "centered parallel decoder requires model-width queries");
   const auto F = l.feed_forward_width;
+  const auto maximum_ffn_width = std::string_view(spec.backbone) == "gemma"
+                                     ? kWideKQuantProjectionWidth
+                                     : 32768;
   const auto alignment = layout.fused_ffn && layout.norm.sandwich ? 32 : 256;
   if (l.index != i || (!direct_softmax && l.recurrent_ordinal) ||
-      ((hybrid || !routed) && (!F || F > 32768 || F % alignment)) ||
+      ((hybrid || !routed) && (!F || F > maximum_ffn_width || F % alignment)) ||
       (IsCompactLlama(m) && F != 768))
     return Fail(error, "unsupported decoder layer identity or FFN geometry");
   for (const auto &binding : l.tensors) {
@@ -1077,7 +1080,7 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
         (l.attention_ordinal && *l.attention_ordinal != i))) ||
       (!direct_softmax && (l.recurrent_ordinal || l.convolution_ordinal)) ||
       (!partial && l.query_heads != QH) || l.kv_heads != KH ||
-      (!routed && (!F || F > 32768 || F % alignment)) ||
+      (!routed && (!F || F > maximum_ffn_width || F % alignment)) ||
       (!hybrid && !direct_softmax && !partial && l.rope_enabled != enabled) ||
       !PositiveF32(base) || base < 1 ||
       ((direct_softmax || partial) && base <= 1) ||

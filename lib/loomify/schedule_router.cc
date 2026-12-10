@@ -51,6 +51,9 @@ AttentionProducts SelectAttentionProducts(const model::ModelDescriptor &model) {
   }
   if (!selected.narrow && !selected.wide)
     return {true, true, true};
+  // The classic Gemma graph references the padded H256 provider during
+  // linking even when its head-width branch ultimately uses scalar attention.
+  selected.wide |= model.family == "gemma" || model.family == "gemma2";
   return selected;
 }
 

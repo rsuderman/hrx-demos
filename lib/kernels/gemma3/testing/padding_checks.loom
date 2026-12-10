@@ -52,15 +52,15 @@ func.def @expected.padding.geglu(%count: buffer, %input: buffer, %rhs: buffer, %
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %rows = index.constant 3 : index
-  %width = index.constant 6912 : index
-  %out = buffer.view %output[%origin] : buffer -> view<3x6912xf32>
+  %width = index.constant 36864 : index
+  %out = buffer.view %output[%origin] : buffer -> view<3x36864xf32>
   %active_value = scalar.constant 0.84119199060827676 : f32
   %inactive_value = scalar.constant 0.0 : f32
   scf.for %r = [%zero to %rows step %one] {
     %active = index.cmp eq, %r, %zero : index
     %value = scf.select %active, %active_value, %inactive_value : f32
     scf.for %c = [%zero to %width step %one] {
-      view.store %value, %out[%r, %c] : f32, view<3x6912xf32>
+      view.store %value, %out[%r, %c] : f32, view<3x36864xf32>
     }
   }
   func.return
@@ -69,19 +69,19 @@ func.def @expected.padding.geglu(%count: buffer, %input: buffer, %rhs: buffer, %
 check.scenario @gemma3.padding.geglu_active_one_of_three {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %count = check.generate.fill value(1) : tensor<3xi32>
-    %input = check.generate.fill value(1.0) : tensor<3x6912xf32>
-    %rhs = check.generate.fill value(1.0) : tensor<3x6912xf32>
-    %storage = check.generate.fill value(123.5) : tensor<20744xf32>
-    %output = check.tensor.view %storage offset(16) : tensor<20744xf32> -> tensor<3x6912xf32>
-    %prefix = check.tensor.view %storage offset(0) : tensor<20744xf32> -> tensor<4xf32>
-    %suffix = check.tensor.view %storage offset(82960) : tensor<20744xf32> -> tensor<4xf32>
-    %inactive = check.tensor.view %output offset(27648) : tensor<3x6912xf32> -> tensor<2x6912xf32>
-    check.compare<@gemma3.padding.geglu, @expected.padding.geglu>(%count, %input, %rhs, %output) : (tensor<3xi32>, tensor<3x6912xf32>, tensor<3x6912xf32>, tensor<3x6912xf32>) -> () {
+    %input = check.generate.fill value(1.0) : tensor<3x36864xf32>
+    %rhs = check.generate.fill value(1.0) : tensor<3x36864xf32>
+    %storage = check.generate.fill value(123.5) : tensor<110600xf32>
+    %output = check.tensor.view %storage offset(16) : tensor<110600xf32> -> tensor<3x36864xf32>
+    %prefix = check.tensor.view %storage offset(0) : tensor<110600xf32> -> tensor<4xf32>
+    %suffix = check.tensor.view %storage offset(442384) : tensor<110600xf32> -> tensor<4xf32>
+    %inactive = check.tensor.view %output offset(147456) : tensor<3x36864xf32> -> tensor<2x36864xf32>
+    check.compare<@gemma3.padding.geglu, @expected.padding.geglu>(%count, %input, %rhs, %output) : (tensor<3xi32>, tensor<3x36864xf32>, tensor<3x36864xf32>, tensor<3x36864xf32>) -> () {
       check.expect.bitwise actual(%count) expected(%count) : tensor<3xi32>
-      check.expect.bitwise actual(%input) expected(%input) : tensor<3x6912xf32>
-      check.expect.bitwise actual(%rhs) expected(%rhs) : tensor<3x6912xf32>
-      check.expect.approximate actual(%storage) expected(%storage) atol(1.0000000000000001e-05) rtol(1.0000000000000001e-05) nan(same) : tensor<20744xf32>, tensor<20744xf32>
-      check.expect.bitwise actual(%inactive) expected(%inactive) : tensor<2x6912xf32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<3x36864xf32>
+      check.expect.bitwise actual(%rhs) expected(%rhs) : tensor<3x36864xf32>
+      check.expect.approximate actual(%storage) expected(%storage) atol(1.0000000000000001e-05) rtol(1.0000000000000001e-05) nan(same) : tensor<110600xf32>, tensor<110600xf32>
+      check.expect.bitwise actual(%inactive) expected(%inactive) : tensor<2x36864xf32>
       check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<4xf32>
       check.expect.bitwise actual(%suffix) expected(%suffix) : tensor<4xf32>
     }

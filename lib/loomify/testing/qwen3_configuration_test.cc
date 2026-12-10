@@ -35,7 +35,8 @@ TEST(Qwen3Configuration, SelectedOutputPolicyRetainsItsOperandBounds) {
                                          {1024, 262208, 14, false},
                                          {1024, 262208, 8, true},
                                          {27648, 32768, 14, true},
-                                         {27904, 32768, 14, false}}) {
+                                         {27904, 32768, 14, true},
+                                         {33024, 32768, 14, false}}) {
     auto model = testing::Qwen3ModelFacts(c.hidden, 1);
     model.vocabulary_size = c.vocabulary;
     for (auto &binding : model.globals)

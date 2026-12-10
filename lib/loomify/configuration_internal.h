@@ -65,6 +65,8 @@ inline bool CheckEncodedExtent(const model::TensorRecord &tensor,
     return Fail(error, "invalid encoded tensor byte range: " + tensor.name);
   return true;
 }
+inline constexpr uint64_t kWideKQuantProjectionWidth = 36864;
+
 inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,
                                      uint64_t input, uint64_t output,
                                      CanonicalProjectionFacts *facts,
@@ -78,7 +80,6 @@ inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,
     maximum = 32768;
     break;
   case 11:
-  case 12:
   case 13:
   case 21:
   case 22:
@@ -86,9 +87,10 @@ inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,
     block = 256;
     maximum = 32768;
     break;
+  case 12:
   case 14:
     block = 256;
-    maximum = 27648;
+    maximum = kWideKQuantProjectionWidth;
     break;
   case 2:
   case 3:

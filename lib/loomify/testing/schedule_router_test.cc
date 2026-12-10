@@ -285,6 +285,13 @@ TEST(ScheduleRouter, DistinguishesLayerTuplesAndKeepsUnknownProducts) {
     model.family = family;
     EXPECT_EQ(PlanSchedules(model, facts, 4096, true).products, plan.products);
   }
+  model.family = "gemma2";
+  for (auto &attention : model.layers)
+    attention.key_head_width = attention.value_head_width = 128;
+  EXPECT_EQ(PlanSchedules(model, facts, 4096, true).products,
+            (std::vector<const char *>{resources::kGfx11AttentionDecode,
+                                       resources::kGfx11AttentionH512Schedule,
+                                       resources::kGfx11AttentionH128Gqa2}));
   model.family = "gemma4";
   model.layers[0].key_head_width = model.layers[0].value_head_width = 256;
   model.layers[1].key_head_width = model.layers[1].value_head_width = 512;

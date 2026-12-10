@@ -6,7 +6,7 @@ func.decl @ggml_q4k_q8_1_x4_row_lane_policy(%round_weight_scales: i1, %input_siz
 
 func.def public inline @llm.projection.canonical_row_offsets(%token_count: index, %input_size: index, %output_size: index, %token_capacity: index, %output_capacity: index, %weight_block_bytes: offset) -> (index, index, index, index, index, index, i1, offset, offset) {
   %bounded_token_count = index.assume %token_count [range(%token_count, 1, 2048), le(%token_count, %token_capacity)] : index
-  %bounded_input_size = index.assume %input_size [range(%input_size, 256, 32768), multiple_of(%input_size, 256)] : index
+  %bounded_input_size = index.assume %input_size [range(%input_size, 256, 36864), multiple_of(%input_size, 256)] : index
   %bounded_output_size = index.assume %output_size [range(%output_size, 1, 262144), le(%output_size, %output_capacity)] : index
   %subgroup_size = target.subgroup.size : index
   %workgroup_size = index.constant 256 : index

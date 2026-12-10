@@ -152,7 +152,7 @@ template.decl @ggml.qk.q8_1_x4.scalar_chunk(%tag: index, %round_weight_scales: i
 // In both unsigned K-quants, sixteen lanes contract one 256-value weight
 // block. Wave32 covers two blocks per iteration and wave64 covers four.
 template.def<@ggml.qk.q8_1_x4.row_lane> device @ggml_qk_q8_1_x4_row_lane(%tag: index, %round_weight_scales: i1, %input_size: index, %weight: buffer, %weight_row_byte_base: offset, %weight_block_stride: offset, %q8_input: buffer, %q8_row_byte_base: offset, %lane: index) -> (f32) {
-  %bounded_input_size = index.assume %input_size [range(%input_size, 256, 32768), multiple_of(%input_size, 256)] : index
+  %bounded_input_size = index.assume %input_size [range(%input_size, 256, 36864), multiple_of(%input_size, 256)] : index
   %subgroup_size = target.subgroup.size : index
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index

@@ -43,7 +43,7 @@ template.def<@llm.platform.projection.unsigned_qk.chunk> device @llm_q4q8_chunk(
 template.decl @llm.platform.projection.unsigned_qk.quad_lane_policy(%round_weight_scales: i1, %tag: index, %width0: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %second_live: i1, %third_live: i1, %fourth_live: i1, %lane: index) -> (f32, f32, f32, f32)
 
 template.def<@llm.platform.projection.unsigned_qk.quad_lane_policy> device @llm_unsigned_qk_quad_lane_policy(%round_weight_scales: i1, %tag: index, %width0: index, %weight: buffer, %weight_row: offset, %q8: buffer, %row0: offset, %row1: offset, %row2: offset, %row3: offset, %second_live: i1, %third_live: i1, %fourth_live: i1, %lane: index) -> (f32, f32, f32, f32) {
-  %width = index.assume %width0 [range(%width0, 256, 32768), multiple_of(%width0, 256)] : index
+  %width = index.assume %width0 [range(%width0, 256, 36864), multiple_of(%width0, 256)] : index
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
   %two = index.constant 2 : index

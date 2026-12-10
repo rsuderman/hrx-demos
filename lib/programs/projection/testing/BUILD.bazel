@@ -56,6 +56,7 @@ cc_test(
         ":provider_bc",
         ":provider_text",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:wmma_abi",
         "//lib/platforms/amdgpu/gfx11/projection:implementation",
         "//lib/programs/ffn:gate_up",
         "//lib/programs/ffn:gate_up_text",

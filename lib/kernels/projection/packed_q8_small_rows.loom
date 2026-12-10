@@ -15,7 +15,7 @@ template.decl @llm.platform.projection.packed_q8.blocked_rows(%compatible: i1, %
 
 template.def<@llm.platform.projection.packed_q8.blocked_rows> device @llm_platform_packed_q8_blocked_rows(%compatible: i1, %round_weight_scales: i1, %special: i1, %one_row: i1, %tag: index, %rows_per_group: index, %rows0: index, %width0: index, %columns0: index, %active_rows: index, %q8_input: buffer, %weight: buffer, %output: buffer) where [range(%rows_per_group, 2, 4), multiple_of(%rows_per_group, 2)] {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %width = index.assume %width0 [range(%width0, 256, 32768), multiple_of(%width0, 256)] : index
+  %width = index.assume %width0 [range(%width0, 256, 36864), multiple_of(%width0, 256)] : index
   %columns = index.assume %columns0 [range(%columns0, 1, 32768)] : index
   %zero = index.constant 0 : index
   %one = index.constant 1 : index

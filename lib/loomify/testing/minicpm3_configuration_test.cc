@@ -202,9 +202,9 @@ TEST(MiniCpm3, SelectedFfnBoundsAndUnsupportedEncodingRemainTransactional) {
     ASSERT_TRUE(model::LoadModelDescriptor(MiniCpm3Catalog(27904, 14), &wide_q6,
                                            &error))
         << error;
-    EXPECT_FALSE(
-        DeriveConfiguration(wide_q6, "fixture", {17, 32768}, &facts, &error));
-    EXPECT_NE(error.find("ffn_down.weight"), std::string::npos);
+    EXPECT_TRUE(
+        DeriveConfiguration(wide_q6, "fixture", {17, 32768}, &facts, &error))
+        << error;
   }
   model::ModelDescriptor m;
   std::string error;
