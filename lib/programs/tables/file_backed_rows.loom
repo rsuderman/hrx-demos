@@ -1,0 +1,86 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+type.decl import("hal", "buffer") @HalBuffer
+
+type.decl import("hal", "fence") @HalFence
+
+type.decl import("hal", "file") @HalFile
+
+func.decl import("parameters", "file") @file_backed_rows.file(%source: i32, %key: buffer) -> (ref<@HalFile>, i64, i64)
+
+func.decl import("runner", "join") @file_backed_rows.join_fence(%ready: ptr<@HalFence>)
+
+func.decl import("experimental.hal.file", "read_indirect") @file_backed_rows.read_indirect(%files: view<1xptr<@HalFile>> {access = read}, %file_windows: view<2xi64> {access = read}, %buffers: view<1xptr<@HalBuffer>> {access = read}, %buffer_windows: view<2xi64> {access = read}, %wait: ptr<@HalFence>, %records: ptr<@HalBuffer>, %records_offset: i64, %records_length: i64, %count: ptr<@HalBuffer>, %count_offset: i64) -> (ref<@HalFence>)
+
+func.decl import("input", "require") @file_backed_rows.require(%condition: i32, %error: buffer)
+
+// Call in cold preparation before allocating buffers or declaring the stages.
+// The maxima also keep all row offsets below the HAL record's 48-bit limit.
+func.def public @file_backed_rows.layout(%capacity: i64, %row_bytes: i64, %cache_slots: i64, %row_count: i64) -> (i64, i64) {
+  %zero = scalar.constant 0 : i64
+  %max_capacity = scalar.constant 65536 : i64
+  %max_row_bytes = scalar.constant 32768 : i64
+  %max_slots = scalar.constant 4194304 : i64
+  %max_rows = scalar.constant 4294967296 : i64
+  %capacity_nonzero = scalar.cmpi ne, %capacity, %zero : i64
+  %capacity_bounded = scalar.cmpi ule, %capacity, %max_capacity : i64
+  %capacity_valid = scalar.andi %capacity_nonzero, %capacity_bounded : i1
+  %bytes_nonzero = scalar.cmpi ne, %row_bytes, %zero : i64
+  %bytes_bounded = scalar.cmpi ule, %row_bytes, %max_row_bytes : i64
+  %bytes_valid = scalar.andi %bytes_nonzero, %bytes_bounded : i1
+  %slots_nonzero = scalar.cmpi ne, %cache_slots, %zero : i64
+  %slots_bounded = scalar.cmpi ule, %cache_slots, %max_slots : i64
+  %slots_valid = scalar.andi %slots_nonzero, %slots_bounded : i1
+  %rows_nonzero = scalar.cmpi ne, %row_count, %zero : i64
+  %rows_bounded = scalar.cmpi ule, %row_count, %max_rows : i64
+  %rows_valid = scalar.andi %rows_nonzero, %rows_bounded : i1
+  %batch_valid = scalar.andi %capacity_valid, %bytes_valid : i1
+  %tensor_valid = scalar.andi %slots_valid, %rows_valid : i1
+  %valid = scalar.andi %batch_valid, %tensor_valid : i1
+  %ok = scalar.extui %valid : i1 to i32
+  %error = buffer.constant utf8("invalid packed-row table geometry") : buffer
+  func.call @file_backed_rows.require(%ok, %error) : (i32, buffer)
+  %slots = scalar.addi %cache_slots, %capacity : i64
+  %payload_bytes = scalar.muli %slots, %row_bytes : i64
+  %file_bytes = scalar.muli %row_count, %row_bytes : i64
+  func.return %payload_bytes, %file_bytes : i64, i64
+}
+
+// Resolve the tensor, not the model filename. The parameter source can index
+// all GGUF shards, while each tensor has exactly one backing file and window.
+// The descriptor producer owns the wait fence. Callers can enqueue independent
+// work before joining this read into the runner's execution frontier.
+func.def public @file_backed_rows.enqueue(%source: i32, %key: buffer, %wait: ptr<@HalFence>, %descriptors: ptr<@HalBuffer>, %capacity: i64, %row_bytes: i64, %cache_slots: i64, %row_count: i64, %payload: ptr<@HalBuffer>) -> (ref<@HalFence>) {
+  %payload_bytes, %expected_file_bytes = func.call @file_backed_rows.layout(%capacity, %row_bytes, %cache_slots, %row_count) : (i64, i64, i64, i64) -> (i64, i64)
+  %file, %origin, %length = func.call @file_backed_rows.file(%source, %key) : (i32, buffer) -> (ref<@HalFile>, i64, i64)
+  %window_valid = scalar.cmpi eq, %length, %expected_file_bytes : i64
+  %ok = scalar.extui %window_valid : i1 to i32
+  %error = buffer.constant utf8("packed-row tensor byte length disagrees with geometry") : buffer
+  func.call @file_backed_rows.require(%ok, %error) : (i32, buffer)
+  %files = view.alloca<private> : view<1xptr<@HalFile>>
+  %file_windows = view.alloca<private> : view<2xi64>
+  %file_pointer = ref.borrow %file : ref<@HalFile> -> ptr<@HalFile>
+  view.store %file_pointer, %files[0] : ptr<@HalFile>, view<1xptr<@HalFile>>
+  view.store %origin, %file_windows[0] : i64, view<2xi64>
+  view.store %length, %file_windows[1] : i64, view<2xi64>
+  %buffers = view.alloca<private> : view<1xptr<@HalBuffer>>
+  %buffer_windows = view.alloca<private> : view<2xi64>
+  %zero = scalar.constant 0 : i64
+  %record_bytes = scalar.constant 64 : i64
+  %records_length = scalar.muli %capacity, %record_bytes : i64
+  view.store %payload, %buffers[0] : ptr<@HalBuffer>, view<1xptr<@HalBuffer>>
+  view.store %zero, %buffer_windows[0] : i64, view<2xi64>
+  view.store %payload_bytes, %buffer_windows[1] : i64, view<2xi64>
+  %ready = func.call @file_backed_rows.read_indirect(%files, %file_windows, %buffers, %buffer_windows, %wait, %descriptors, %record_bytes, %records_length, %descriptors, %zero) : (view<1xptr<@HalFile>>, view<2xi64>, view<1xptr<@HalBuffer>>, view<2xi64>, ptr<@HalFence>, ptr<@HalBuffer>, i64, i64, ptr<@HalBuffer>, i64) -> (ref<@HalFence>)
+  ref.release %file : ref<@HalFile>
+  func.return %ready : ref<@HalFence>
+}
+
+// Consumes the caller's reference after the runner has retained the fence.
+func.def public @file_backed_rows.join(%ready: ref<@HalFence>) {
+  %fence = ref.borrow %ready : ref<@HalFence> -> ptr<@HalFence>
+  func.call @file_backed_rows.join_fence(%fence) : (ptr<@HalFence>)
+  ref.release %ready : ref<@HalFence>
+  func.return
+}

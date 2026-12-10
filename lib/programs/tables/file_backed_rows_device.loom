@@ -1,0 +1,170 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+// One cache per immutable tensor. Tags are row IDs plus one, with zero meaning
+// empty. Each epoch has private descriptors, row map and miss metadata. The
+// payload starts with persistent cache slots, followed by private miss slots.
+// A failed read must skip both the consumer and publication.
+//
+// For capacity C in [1, 65536], packed row bytes B in [1, 32768], and
+// cache slots S in [1, 4194304], provision:
+//   ids: 8*C, tags: 8*S (initialize to zero), descriptors: 64 + 64*C,
+//   table_storage: 64*C, miss_storage: 16*C, row_map: 8*C,
+//   payload: B*(S+C).
+// Geometry and tensor identity stay fixed for the cache lifetime. Admit
+// at most 2^32 rows per tensor and use the same C, B and S at both launches.
+// Cache users must serialize plan, read, consume, and publish per tensor.
+func.def inline @file_backed_rows.probe(%size: index, %table: view<[%size]x2xi64>, %key: i64) -> (index, i64) where [range(%size, 4, 262145)] {
+  %one = index.constant 1 : index
+  %zero = scalar.constant 0 : i64
+  %shift = scalar.constant 32 : i64
+  %upper = scalar.shrui %key, %shift : i64
+  %hash = scalar.xori %key, %upper : i64
+  %size64 = index.cast %size : index to i64
+  %remainder = scalar.remui %hash, %size64 : i64
+  %first = index.cast %remainder : i64 to index
+  %slot, %tag = scf.while(%candidate = %first : index) -> (index, i64) {
+    %stored = view.load %table[%candidate, 0] : view<[%size]x2xi64> -> i64
+    %different = scalar.cmpi ne, %key, %stored : i64
+    %occupied = scalar.cmpi ne, %stored, %zero : i64
+    %next = scalar.andi %different, %occupied : i1
+    scf.condition %next, %candidate, %stored : i1, index, i64
+  } do(%candidate: index, %ignored: i64) {
+    %advance = index.add %candidate, %one : index
+    %wrapped = index.rem %advance, %size : index
+    scf.yield %wrapped : index
+  }
+  func.return %slot, %tag : index, i64
+}
+
+kernel.def @file_backed_rows.plan() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%capacity: index, %row_bytes: index, %cache_slots: index, %active: index, %row_count: i64, %ids: buffer, %tags: buffer, %descriptors: buffer, %table_storage: buffer, %miss_storage: buffer, %row_map: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %origin = index.constant 0 : offset
+  %record_origin = index.constant 64 : offset
+  %zero64 = scalar.constant 0 : i64
+  %one64 = scalar.constant 1 : i64
+  %limit = scalar.constant 4294967296 : i64
+  %invalid_key = scalar.constant 4294967297 : i64
+  %invalid_offset = scalar.constant 281474976710655 : i64
+  %size = index.mul %capacity, %four : index
+  %input = buffer.view %ids[%origin] : buffer -> view<[%capacity]xi64>
+  %cache = buffer.view %tags[%origin] : buffer -> view<[%cache_slots]xi64>
+  %table = buffer.view %table_storage[%origin] : buffer -> view<[%size]x2xi64>
+  %misses = buffer.view %miss_storage[%origin] : buffer -> view<[%capacity]x2xi64>
+  %mapping = buffer.view %row_map[%origin] : buffer -> view<[%capacity]xi64>
+  %records = buffer.view %descriptors[%record_origin] : buffer -> view<[%capacity]x8xi64>
+  %count = buffer.view %descriptors[%origin] : buffer -> view<1xi64>
+  %row_bytes64 = index.cast %row_bytes : index to i64
+  %slots64 = index.cast %cache_slots : index to i64
+  scf.for %i = [%zero to %size step %one] {
+    view.store %zero64, %table[%i, 0] : i64, view<[%size]x2xi64>
+  }
+  // Each input inserts at most one row and one eviction claim. At least half
+  // of the hash table remains empty, even if all active rows are distinct.
+  %active_valid = index.cmp ule, %active, %capacity : index
+  %bounded_active = index.min %active, %capacity : index
+  %used = scf.for %i = [%zero to %bounded_active step %one](%n = %zero : index) -> (index) {
+    %id = view.load %input[%i] : view<[%capacity]xi64> -> i64
+    %exists = scalar.cmpi ult, %id, %row_count : i64
+    %fits = scalar.cmpi ult, %id, %limit : i64
+    %valid_id = scalar.andi %exists, %fits : i1
+    %valid = scalar.andi %valid_id, %active_valid : i1
+    %row = scf.select %valid, %id, %zero64 : i64
+    %tag = scalar.addi %row, %one64 : i64
+    %cached = scalar.remui %row, %slots64 : i64
+    %cached_index = index.cast %cached : i64 to index
+    %old = view.load %cache[%cached_index] : view<[%cache_slots]xi64> -> i64
+    %tag_matches = scalar.cmpi eq, %old, %tag : i64
+    %hit = scalar.andi %valid, %tag_matches : i1
+    %next = scf.if %hit -> (index) {
+      view.store %cached, %mapping[%i] : i64, view<[%capacity]xi64>
+      scf.yield %n : index
+    } else {
+      %key = scf.select %valid, %tag, %invalid_key : i64
+      %entry, %tag_found = func.call @file_backed_rows.probe(%size, %table, %key) : (index, view<[%size]x2xi64>, i64) -> (index, i64)
+      %present = scalar.cmpi eq, %tag_found, %key : i64
+      %after, %selected = scf.if %present -> (index, i64) {
+        %previous = view.load %table[%entry, 1] : view<[%size]x2xi64> -> i64
+        scf.yield %n, %previous : index, i64
+      } else {
+        %ordinal = index.cast %n : index to i64
+        %slot = scalar.addi %slots64, %ordinal : i64
+        view.store %key, %table[%entry, 0] : i64, view<[%size]x2xi64>
+        view.store %slot, %table[%entry, 1] : i64, view<[%size]x2xi64>
+        %file_byte = scalar.muli %row, %row_bytes64 : i64
+        // Read failure follows the normal fence path for any invalid row.
+        %file_offset = scf.select %valid, %file_byte, %invalid_offset : i64
+        %buffer_offset = scalar.muli %slot, %row_bytes64 : i64
+        view.store %file_offset, %records[%n, 0] : i64, view<[%capacity]x8xi64>
+        view.store %buffer_offset, %records[%n, 1] : i64, view<[%capacity]x8xi64>
+        view.store %row_bytes64, %records[%n, 2] : i64, view<[%capacity]x8xi64>
+        %slot_plus_one = scalar.addi %cached, %one64 : i64
+        %claim_key = scalar.subi %zero64, %slot_plus_one : i64
+        %claim, %prior = func.call @file_backed_rows.probe(%size, %table, %claim_key) : (index, view<[%size]x2xi64>, i64) -> (index, i64)
+        %unclaimed = scalar.cmpi eq, %prior, %zero64 : i64
+        view.store %claim_key, %table[%claim, 0] : i64, view<[%size]x2xi64>
+        %destination = scf.select %unclaimed, %cached, %slots64 : i64
+        view.store %tag, %misses[%n, 0] : i64, view<[%capacity]x2xi64>
+        view.store %destination, %misses[%n, 1] : i64, view<[%capacity]x2xi64>
+        %increment = index.add %n, %one : index
+        scf.yield %increment, %slot : index, i64
+      }
+      view.store %selected, %mapping[%i] : i64, view<[%capacity]xi64>
+      scf.yield %after : index
+    }
+    scf.yield %next : index
+  }
+  %used64 = index.cast %used : index to i64
+  view.store %used64, %count[0] : i64, view<1xi64>
+  kernel.return
+}
+
+// Use C workgroups. Launch only after this epoch's joined read AND every
+// consumer of this epoch's row map. A miss can evict a slot that a hit in
+// the same map still references. Only one miss per cache slot wins. The
+// next epoch may read the updated tags only after this launch retires.
+kernel.def @file_backed_rows.publish(%capacity: index) {
+  %one = index.constant 1 : index
+  %lanes = index.constant 64 : index
+  kernel.launch.config workgroups(%capacity, %one, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%capacity: index, %row_bytes: index, %cache_slots: index, %tags: buffer, %descriptors: buffer, %miss_storage: buffer, %payload: buffer) {
+  %origin = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %lanes = index.constant 64 : index
+  %group = kernel.workgroup.id<x> : index
+  %last = index.sub %capacity, %one : index
+  %miss = index.assume %group [range(%group, 0, %last)] : index
+  %lane = kernel.workitem.id<x> : index
+  %miss64 = index.cast %miss : index to i64
+  %slots64 = index.cast %cache_slots : index to i64
+  %count = buffer.view %descriptors[%origin] : buffer -> view<1xi64>
+  %used = view.load %count[0] : view<1xi64> -> i64
+  %live = scalar.cmpi ult, %miss64, %used : i64
+  scf.if %live {
+    %misses = buffer.view %miss_storage[%origin] : buffer -> view<[%capacity]x2xi64>
+    %destination = view.load %misses[%miss, 1] : view<[%capacity]x2xi64> -> i64
+    %winner = scalar.cmpi ult, %destination, %slots64 : i64
+    scf.if %winner {
+      %cache = buffer.view %tags[%origin] : buffer -> view<[%cache_slots]xi64>
+      %total = index.add %cache_slots, %capacity : index
+      %bytes = buffer.view %payload[%origin] : buffer -> view<[%total]x[%row_bytes]xi8>
+      %cache_slot = index.cast %destination : i64 to index
+      %staging_slot = index.add %cache_slots, %miss : index
+      scf.for %i = [%lane to %row_bytes step %lanes] {
+        %value = view.load %bytes[%staging_slot, %i] : view<[%total]x[%row_bytes]xi8> -> i8
+        view.store %value, %bytes[%cache_slot, %i] : i8, view<[%total]x[%row_bytes]xi8>
+      }
+      %first = index.cmp ult, %lane, %one : index
+      scf.if %first {
+        %tag = view.load %misses[%miss, 0] : view<[%capacity]x2xi64> -> i64
+        view.store %tag, %cache[%cache_slot] : i64, view<[%cache_slots]xi64>
+      }
+    }
+  }
+  kernel.return
+}
