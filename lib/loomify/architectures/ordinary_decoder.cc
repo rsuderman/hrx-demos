@@ -227,6 +227,8 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
       spec.routing.dispatch == model::RoutingDispatch::kCorrectedTop8;
   const bool corrected4 =
       spec.routing.dispatch == model::RoutingDispatch::kCorrectedTop4;
+  const bool preweighted =
+      spec.routing.dispatch == model::RoutingDispatch::kPreweightedTop1;
   const bool selected_profile =
       E >= 2048 && E <= (fixed_partial ? 4096 : 3072) && E % 256 == 0 &&
       F >= 512 && F <= 1536 && F % 128 == 0 && X >= 64 && X <= 256 &&
@@ -252,6 +254,12 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
   case model::RoutingDispatch::kMxfp4:
     supported = E == 2880 && F == 2880 && X == 32 && T == 4;
     break;
+  case model::RoutingDispatch::kPreweightedTop1:
+    supported =
+        E >= 512 && E <= 5120 && E % 256 == 0 && F >= 256 && F <= 8192 &&
+        F % 256 == 0 && X == 16 && T == 1 && e.shared_expert_count == 1 &&
+        e.shared_feed_forward_width == F && !e.leading_dense_layers && !yarn;
+    break;
   default:
     break;
   }
@@ -263,7 +271,7 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
               !e.shared_feed_forward_width ||
               e.shared_feed_forward_width > 32768 ||
               e.shared_feed_forward_width % (fixed_partial ? 128 : 256) ||
-              (!corrected && !e.leading_dense_layers))
+              (!corrected && !preweighted && !e.leading_dense_layers))
            : ((!corrected4 && e.shared_expert_count) ||
               e.shared_feed_forward_width ||
               (spec.routing.dispatch !=
@@ -571,10 +579,14 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
   const std::string_view backbone = spec.backbone;
   const bool fixed_partial =
       spec.rope_schedule.layers == model::LayerRope::kFixedPartial;
-  if (backbone == "qwen2" || backbone == "qwen3" || backbone == "mistral3" ||
-      fixed_partial || backbone == "smollm3" || backbone == "qwen3moe") {
+  const bool scout =
+      spec.routing.dispatch == model::RoutingDispatch::kPreweightedTop1;
+  if (scout || backbone == "qwen2" || backbone == "qwen3" ||
+      backbone == "mistral3" || fixed_partial || backbone == "smollm3" ||
+      backbone == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
-    const uint64_t mode = fixed_partial              ? 4
+    const uint64_t mode = scout                      ? 5
+                          : fixed_partial            ? 4
                           : temperature              ? 3
                           : spec.attention.head_norm ? 2
                           : spec.attention.qkv_bias  ? 1
@@ -804,6 +816,8 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
     }
   AttentionSizes sizes;
   if (!QH || QH > geometry.query_heads_limit || !KH || KH > QH || QH % KH ||
+      (spec.routing.dispatch == model::RoutingDispatch::kPreweightedTop1 &&
+       (H != 128 || QH != 5 * KH)) ||
       (low_rank && QH != KH) ||
       !ComputeAttentionSizes(QH, KH, low_rank ? 128 : H, low_rank ? 128 : H,
                              &sizes, nullptr) ||

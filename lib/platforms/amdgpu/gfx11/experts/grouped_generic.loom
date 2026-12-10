@@ -107,10 +107,10 @@ template.def<@llm.platform.experts.grouped_generic.body> device @llm_grouped_gen
   %alignment = index.max %block, %up_block : index
   %minimum_alignment = index.constant 64 : index
   %k_alignment = index.max %alignment, %minimum_alignment : index
-  %K = index.assume %K_arg [range(%K_arg, 512, 4096), multiple_of(%K_arg, %k_alignment)] : index
-  %N = index.assume %N_arg [range(%N_arg, 512, 4096), multiple_of(%N_arg, 64)] : index
-  %X = index.assume %X_arg [range(%X_arg, 32, 256), multiple_of(%X_arg, 32)] : index
-  %T = index.assume %T_arg [range(%T_arg, 4, 8), multiple_of(%T_arg, 2)] : index
+  %K = index.assume %K_arg [range(%K_arg, 256, 8192), multiple_of(%K_arg, %k_alignment)] : index
+  %N = index.assume %N_arg [range(%N_arg, 256, 8192), multiple_of(%N_arg, 64)] : index
+  %X = index.assume %X_arg [range(%X_arg, 16, 256), multiple_of(%X_arg, 16)] : index
+  %T = index.assume %T_arg [range(%T_arg, 1, 8)] : index
   %blocks = index.div %K, %block : index
   %up_blocks = index.div %K, %up_block : index
   %row = index.scale %blocks, %size : index, offset -> offset
@@ -164,6 +164,11 @@ template.def<@llm.ffn.grouped_generic.launch> @llm_grouped_generic_swiglu(%G: in
 }
 
 template.decl @llm.ffn.grouped_generic.compact_tiles(%D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index) -> (i1)
+
+template.def<@llm.ffn.grouped_generic.compact_tiles> priority(10) @llm_ffn_gfx11_grouped_compact_top1(%D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index) -> (i1) where [eq(%X, 16), eq(%T, 1)] {
+  %clip = scalar.constant true : i1
+  template.return %clip : i1
+}
 
 template.def<@llm.ffn.grouped_generic.compact_tiles> priority(10) @llm_ffn_gfx11_grouped_compact_k(%D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index) -> (i1) where [eq(%D, 2048), eq(%F, 512), eq(%X, 256), eq(%T, 8), eq(%gt, 12), eq(%ut, 12), range(%dt, 12, 14), multiple_of(%dt, 2)] {
   %clip = scalar.constant true : i1

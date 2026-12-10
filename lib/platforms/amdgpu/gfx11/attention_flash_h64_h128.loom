@@ -110,9 +110,11 @@ func.def inline @llm.attention.flash_finite_fragment(%k: vector<16xf16>, %q: vec
   func.return %finite : i1
 }
 
-template.decl @llm.platform.attention.flash_grouped_pass(%threads0: index, %precise: i1, %normalized: i1, %cancel_safe: i1, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %map: buffer, %cache: buffer, %ks: view<32x136xf16>, %vs: view<128x40xf16>, %low_pitch: index, %qlow: view<128x[%low_pitch]xf16>, %qbank: vector<8x16xf16>, %kv: index, %wi: index, %col: index, %half: index, %hi: i1, %valid: i1, %position: index, %last_position: index, %prefix_limit: index, %fixed_m: f32, %fixed_l: f32, %h0: index, %window: index, %first_position: index, %seeded: i1) -> (f32, f32, vector<8x8xf32>)
+func.decl pure @llm.attention.retained_key_begin(%position: index, %window: index, %chunk_width: index) -> (index)
 
-template.def<@llm.platform.attention.flash_grouped_pass> device @llm_flash_grouped_pass(%threads0: index, %precise: i1, %normalized: i1, %cancel_safe: i1, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %map: buffer, %cache: buffer, %ks: view<32x136xf16>, %vs: view<128x40xf16>, %low_pitch: index, %qlow: view<128x[%low_pitch]xf16>, %qbank: vector<8x16xf16>, %kv: index, %wi: index, %col: index, %half: index, %hi: i1, %valid: i1, %position: index, %last_position: index, %prefix_limit: index, %fixed_m: f32, %fixed_l: f32, %h0: index, %window: index, %first_position: index, %seeded: i1) -> (f32, f32, vector<8x8xf32>) {
+template.decl @llm.platform.attention.flash_grouped_pass(%threads0: index, %precise: i1, %normalized: i1, %cancel_safe: i1, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %map: buffer, %cache: buffer, %ks: view<32x136xf16>, %vs: view<128x40xf16>, %low_pitch: index, %qlow: view<128x[%low_pitch]xf16>, %qbank: vector<8x16xf16>, %kv: index, %wi: index, %col: index, %half: index, %hi: i1, %valid: i1, %position: index, %last_position: index, %prefix_limit: index, %fixed_m: f32, %fixed_l: f32, %h0: index, %window: index, %first_position: index, %seeded: i1, %chunk_width: index) -> (f32, f32, vector<8x8xf32>)
+
+template.def<@llm.platform.attention.flash_grouped_pass> device @llm_flash_grouped_pass(%threads0: index, %precise: i1, %normalized: i1, %cancel_safe: i1, %KH: index, %capacity: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %map: buffer, %cache: buffer, %ks: view<32x136xf16>, %vs: view<128x40xf16>, %low_pitch: index, %qlow: view<128x[%low_pitch]xf16>, %qbank: vector<8x16xf16>, %kv: index, %wi: index, %col: index, %half: index, %hi: i1, %valid: i1, %position: index, %last_position: index, %prefix_limit: index, %fixed_m: f32, %fixed_l: f32, %h0: index, %window: index, %first_position: index, %seeded: i1, %chunk_width: index) -> (f32, f32, vector<8x8xf32>) {
   // Literal leaves supply the physical cooperative width, including one wave.
   %threads = index.assume %threads0 [range(%threads0, 32, 256), multiple_of(%threads0, 32)] : index
   %z = index.constant 0 : index
@@ -153,21 +155,10 @@ template.def<@llm.platform.attention.flash_grouped_pass> device @llm_flash_group
   %normal_end = index.add %last_position, %one : index
   %short_end = index.min %normal_end, %prefix_limit : index
   %key_end = scf.select %normalized, %short_end, %normal_end : index
-  // Donor window traversal: start exactly at the first query's retained key.
-  // Match native clamp-before-subtract, including window0 and large windows.
-  %windowed = index.cmp ne, %window, %z : index
   %global_window = index.cmp eq, %window, %z : index
   %globalv = vector.splat %global_window : vector<8xi1>
-  %first_end = index.add %first_position, %one : index
-  %first_requested = scf.select %windowed, %window, %first_end : index
-  %first_shorter = index.cmp ult, %first_requested, %first_end : index
-  %first_keep = scf.select %first_shorter, %first_requested, %first_end : index
-  %key_low = index.sub %first_end, %first_keep : index
-  %row_end = index.add %position, %one : index
-  %row_requested = scf.select %windowed, %window, %row_end : index
-  %row_shorter = index.cmp ult, %row_requested, %row_end : index
-  %row_keep = scf.select %row_shorter, %row_requested, %row_end : index
-  %row_begin = index.sub %row_end, %row_keep : index
+  %key_low = func.call pure @llm.attention.retained_key_begin(%first_position, %window, %chunk_width) : (index, index, index) -> (index)
+  %row_begin = func.call pure @llm.attention.retained_key_begin(%position, %window, %chunk_width) : (index, index, index) -> (index)
   %row_begin32 = index.cast %row_begin : index to i32
   %row_beginv = vector.splat %row_begin32 : vector<8xi32>
   %key_count_value = index.sub %key_end, %key_low : index
@@ -413,8 +404,16 @@ template.def<@llm.platform.attention.flash_grouped_pass> device @llm_flash_group
 
 template.decl @llm.platform.attention.flash_grouped_body(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index, %group0: index, %h0: index, %gate_policy0: index, %go: offset, %gate: buffer, %window: index, %has_sink: i1, %sink_origin: offset, %sinks: buffer)
 
+template.decl @llm.platform.attention.flash_grouped_body_window_policy(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index, %group0: index, %h0: index, %gate_policy0: index, %go: offset, %gate: buffer, %window: index, %has_sink: i1, %sink_origin: offset, %sinks: buffer, %chunk_width: index)
+
 template.def<@llm.platform.attention.flash_grouped_body> device @llm_flash_grouped_body(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index, %group0: index, %h0: index, %gate_policy0: index, %go: offset, %gate: buffer, %window: index, %has_sink: i1, %sink_origin: offset, %sinks: buffer) {
-  %C = index.assume %C0 [range(%C0, 17, 512)] : index
+  %chunk_width = index.constant 0 : index
+  template.apply<@llm.platform.attention.flash_grouped_body_window_policy>(%C0, %KH0, %capacity0, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group0, %h0, %gate_policy0, %go, %gate, %window, %has_sink, %sink_origin, %sinks, %chunk_width) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, index, offset, buffer, index, i1, offset, buffer, index)
+  template.return
+}
+
+template.def<@llm.platform.attention.flash_grouped_body_window_policy> device @llm_flash_grouped_window_policy(%C0: index, %KH0: index, %capacity0: index, %pool: index, %scale: f32, %stride: offset, %ko: offset, %vo: offset, %mo: offset, %co: offset, %qo: offset, %oo: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer, %precise: i1, %prefix_limit: index, %group0: index, %h0: index, %gate_policy0: index, %go: offset, %gate: buffer, %window: index, %has_sink: i1, %sink_origin: offset, %sinks: buffer, %chunk_width: index) {
+  %C = index.assume %C0 [range(%C0, 1, 512)] : index
   %KH = index.assume %KH0 [range(%KH0, 1, 64)] : index
   %capacity = index.assume %capacity0 [range(%capacity0, 1, 262144)] : index
   %z = index.constant 0 : index
@@ -565,13 +564,13 @@ template.def<@llm.platform.attention.flash_grouped_body> device @llm_flash_group
     } else {
       scf.yield %zero : f32
     }
-    %m, %l, %a = template.apply<@llm.platform.attention.flash_grouped_pass>(%threads, %precise, %false, %cancel_safe, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %map, %cache, %ks, %vs, %low_pitch, %qlow, %qbank, %kv, %wi, %col, %half, %hi, %valid, %position, %last_position, %prefix_limit, %initial_sink, %unit, %h, %window, %first_position, %has_sink) : (index, i1, i1, i1, index, index, index, f32, offset, offset, offset, offset, buffer, buffer, view<32x136xf16>, view<128x40xf16>, index, view<128x[%low_pitch]xf16>, vector<8x16xf16>, index, index, index, index, i1, i1, index, index, index, f32, f32, index, index, index, i1) -> (f32, f32, vector<8x8xf32>)
+    %m, %l, %a = template.apply<@llm.platform.attention.flash_grouped_pass>(%threads, %precise, %false, %cancel_safe, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %map, %cache, %ks, %vs, %low_pitch, %qlow, %qbank, %kv, %wi, %col, %half, %hi, %valid, %position, %last_position, %prefix_limit, %initial_sink, %unit, %h, %window, %first_position, %has_sink, %chunk_width) : (index, i1, i1, i1, index, index, index, f32, offset, offset, offset, offset, buffer, buffer, view<32x136xf16>, view<128x40xf16>, index, view<128x[%low_pitch]xf16>, vector<8x16xf16>, index, index, index, index, i1, i1, index, index, index, f32, f32, index, index, index, i1, index) -> (f32, f32, vector<8x8xf32>)
     %has_prefix = index.cmp ne, %prefix_limit, %z : index
     %starts_short = index.cmp ult, %first_position, %prefix_limit : index
     %may_short = scalar.andi %has_prefix, %starts_short : i1
     %second_pass = scalar.andi %precise, %may_short : i1
     %short_a = scf.if %second_pass -> (vector<8x8xf32>) {
-      %unused_m, %unused_l, %result = template.apply<@llm.platform.attention.flash_grouped_pass>(%threads, %precise, %true, %cancel_safe, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %map, %cache, %ks, %vs, %low_pitch, %qlow, %qbank, %kv, %wi, %col, %half, %hi, %valid, %position, %last_position, %prefix_limit, %m, %l, %h, %window, %first_position, %has_sink) : (index, i1, i1, i1, index, index, index, f32, offset, offset, offset, offset, buffer, buffer, view<32x136xf16>, view<128x40xf16>, index, view<128x[%low_pitch]xf16>, vector<8x16xf16>, index, index, index, index, i1, i1, index, index, index, f32, f32, index, index, index, i1) -> (f32, f32, vector<8x8xf32>)
+      %unused_m, %unused_l, %result = template.apply<@llm.platform.attention.flash_grouped_pass>(%threads, %precise, %true, %cancel_safe, %KH, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %map, %cache, %ks, %vs, %low_pitch, %qlow, %qbank, %kv, %wi, %col, %half, %hi, %valid, %position, %last_position, %prefix_limit, %m, %l, %h, %window, %first_position, %has_sink, %chunk_width) : (index, i1, i1, i1, index, index, index, f32, offset, offset, offset, offset, buffer, buffer, view<32x136xf16>, view<128x40xf16>, index, view<128x[%low_pitch]xf16>, vector<8x16xf16>, index, index, index, index, i1, i1, index, index, index, f32, f32, index, index, index, i1, index) -> (f32, f32, vector<8x8xf32>)
       scf.yield %result : vector<8x8xf32>
     } else {
       scf.yield %empty_a : vector<8x8xf32>
@@ -779,6 +778,28 @@ kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_pre
   %no_sink = scalar.constant false : i1
   %no_sink_origin = index.constant 0 : offset
   template.apply<@llm.platform.attention.flash_grouped_body>(%C, %bounded_kh, %capacity, %pool, %scale, %stride, %ko, %vo, %mo, %co, %qo, %oo, %control, %map, %query, %cache, %output, %precise, %prefix_limit, %group, %h, %gate_disabled, %gate_origin, %query, %window_disabled, %no_sink, %no_sink_origin, %query) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, index, offset, buffer, index, i1, offset, buffer)
+  kernel.return
+}
+
+// Five waves share K/V, with an optional aligned chunk boundary.
+kernel.def target(@llm.platform.target.wave32) @llm.platform.attention.flash_h128_gqa5(%rows: index, %heads: index) {
+  %one = index.constant 1 : index
+  %fifteen = index.constant 15 : index
+  %sixteen = index.constant 16 : index
+  %threads = index.constant 160 : index
+  %rounded = index.add %rows, %fifteen : index
+  %tiles = index.div %rounded, %sixteen : index
+  kernel.launch.config workgroups(%tiles, %heads, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %heads: index, %capacity: index, %pool: index, %window: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %kh = index.assume %heads [range(%heads, 1, 25)] : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %chunk_width = index.constant 8192 : index
+  %group = index.constant 5 : index
+  %width = index.constant 128 : index
+  %yes = scalar.constant true : i1
+  %no = scalar.constant false : i1
+  template.apply<@llm.platform.attention.flash_grouped_body_window_policy>(%rows, %kh, %capacity, %pool, %scale, %stride, %key_origin, %value_origin, %map_origin, %control_origin, %origin, %origin, %control, %map, %query, %cache, %output, %yes, %zero, %group, %width, %zero, %origin, %query, %window, %no, %origin, %query, %chunk_width) : (index, index, index, index, f32, offset, offset, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, i1, index, index, index, index, offset, buffer, index, i1, offset, buffer, index)
   kernel.return
 }
 

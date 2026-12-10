@@ -127,3 +127,26 @@ func.def public pure inline @llm.attention.kv_plane_origins(%layer: index, %plan
 func.def public pure inline @llm.attention.descriptor_no_gate(%value: f32) -> (f32) {
   func.return %value : f32
 }
+
+// A zero window admits all causal keys. A nonzero window can slide with each
+// query or start on a boundary shared by queries in the same chunk.
+func.def public pure inline @llm.attention.retained_key_begin(%position: index, %window: index, %chunk_width: index) -> (index) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %chunked = index.cmp ne, %chunk_width, %zero : index
+  %start = scf.if %chunked -> (index) {
+    %chunk = index.div %position, %chunk_width : index
+    %aligned = index.mul %chunk, %chunk_width : index
+    %limited = index.cmp ne, %window, %zero : index
+    %begin = scf.select %limited, %aligned, %zero : index
+    scf.yield %begin : index
+  } else {
+    %end = index.add %position, %one : index
+    %global = index.cmp eq, %window, %zero : index
+    %requested = scf.select %global, %end, %window : index
+    %keep = index.min %requested, %end : index
+    %sliding = index.sub %end, %keep : index
+    scf.yield %sliding : index
+  }
+  func.return %start : index
+}

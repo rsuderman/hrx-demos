@@ -183,3 +183,65 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.sigmoid_topk_from_lo
   }
   kernel.return
 }
+
+// Select by raw score before applying sigmoid. Preweight the routed input so
+// the gate and up projections, including the nonlinear SwiGLU, see the gain.
+kernel.def target(@llm.platform.target.wave32) @llm.routing.sigmoid_top1_preweight(%rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %experts: index, %scale: f32, %count: buffer, %logits: buffer, %input: buffer, %ids: buffer, %weighted: buffer) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %threads = index.constant 256 : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 255)] : index
+  %leader = index.cmp eq, %lane, %zero : index
+  %active = func.call @llm.experts.active(%rows, %one, %row, %count) : (index, index, index, buffer) -> (i1)
+  %zero_f = scalar.constant 0.0 : f32
+  %winner, %gain = scf.if %active -> (i32, f32) {
+    %scores = buffer.view %logits[%origin] : buffer -> view<[%rows]x[%experts]xf32>
+    %valid = index.cmp ult, %lane, %experts : index
+    %score = scf.if %valid -> (f32) {
+      %expert = index.assume %lane [lt(%lane, %experts)] : index
+      %raw = view.load %scores[%row, %expert] : view<[%rows]x[%experts]xf32> -> f32
+      scf.yield %raw : f32
+    } else {
+      %minimum = scalar.constant -3.4028234663852886e+38 : f32
+      scf.yield %minimum : f32
+    }
+    %max_score = kernel.workgroup.reduce<maxnumf> %score : f32
+    %same_score = scalar.cmpf oeq, %score, %max_score : f32
+    %matched = scalar.andi %valid, %same_score : i1
+    %id = index.cast %lane : index to i32
+    %sentinel = scalar.constant 256 : i32
+    %candidate = scf.select %matched, %id, %sentinel : i32
+    %best = kernel.workgroup.reduce<minsi> %candidate : i32
+    %probability = scalar.logisticf<afn> %max_score : f32
+    %scaled = scalar.mulf %probability, %scale : f32
+    scf.yield %best, %scaled : i32, f32
+  } else {
+    %zero_id = scalar.constant 0 : i32
+    scf.yield %zero_id, %zero_f : i32, f32
+  }
+  scf.if %leader {
+    %selected = buffer.view %ids[%origin] : buffer -> view<[%rows]xi32>
+    view.store %winner, %selected[%row] : i32, view<[%rows]xi32>
+  }
+  %x = buffer.view %input[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %out = buffer.view %weighted[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  scf.for %d = [%lane to %width step %threads] {
+    %value = scf.if %active -> (f32) {
+      %raw = view.load %x[%row, %d] : view<[%rows]x[%width]xf32> -> f32
+      %scaled = scalar.mulf %raw, %gain : f32
+      scf.yield %scaled : f32
+    } else {
+      scf.yield %zero_f : f32
+    }
+    view.store %value, %out[%row, %d] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}

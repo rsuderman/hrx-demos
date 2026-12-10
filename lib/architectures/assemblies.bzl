@@ -198,6 +198,16 @@ ASSEMBLIES = [
         implementation_srcs = _ORDINARY_DECODER_BASE_DEPS + _ORDINARY_COMMON_TAIL,
     ),
     ordinary_assembly(
+        family = "llama4",
+        resource_stem = "Llama4",
+        unsupported = "Llama 4 requires the Scout text profile with chunked H128 attention and preweighted top-1 experts",
+        architecture_srcs = [
+            "//lib/programs/decoder:model.loom",
+            "//lib/programs/llama4:implementation_sources",
+        ],
+        implementation_srcs = _ORDINARY_DECODER_BASE_DEPS + _ORDINARY_COMMON_TAIL,
+    ),
+    ordinary_assembly(
         family = "phi3",
         publisher_symbol = "phi3_publish_epoch_id",
         resource_stem = "Phi3",

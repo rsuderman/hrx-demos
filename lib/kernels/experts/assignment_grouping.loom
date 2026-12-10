@@ -382,8 +382,8 @@ template.decl @llm.experts.group64_scatter.body(%M_arg: index, %G_arg: index, %N
 template.def<@llm.experts.group64_scatter.body> device @llm_group64_scatter_body(%M_arg: index, %G_arg: index, %N_arg: index, %T_arg: index, %count: buffer, %forward: buffer, %grouped: buffer, %output: buffer) {
   %M = index.assume %M_arg [range(%M_arg, 1, 512)] : index
   %G = index.assume %G_arg [range(%G_arg, 64, 20224), multiple_of(%G_arg, 64)] : index
-  %N = index.assume %N_arg [range(%N_arg, 512, 4096), multiple_of(%N_arg, 64)] : index
-  %T = index.assume %T_arg [range(%T_arg, 4, 8), multiple_of(%T_arg, 2)] : index
+  %N = index.assume %N_arg [range(%N_arg, 256, 8192), multiple_of(%N_arg, 64)] : index
+  %T = index.assume %T_arg [range(%T_arg, 1, 8)] : index
   %threads = index.constant 256 : index
   %column = kernel.workgroup.id<x> : index
   %plane = kernel.workgroup.id<y> : index

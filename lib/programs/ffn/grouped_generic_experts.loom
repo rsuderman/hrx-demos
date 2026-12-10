@@ -13,6 +13,10 @@ template.decl @llm.ffn.grouped_half.equal(%actual: index, %expected: index)
 
 template.decl @llm.ffn.grouped_generic.experts_domain(%X: index)
 
+template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x16(%X: index) where [eq(%X, 16)] {
+  template.return
+}
+
 template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x32(%X: index) where [eq(%X, 32)] {
   template.return
 }
@@ -31,6 +35,10 @@ template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x256(
 
 template.decl @llm.ffn.grouped_generic.fanout_domain(%T: index)
 
+template.def<@llm.ffn.grouped_generic.fanout_domain> @llm_grouped_generic_t1(%T: index) where [eq(%T, 1)] {
+  template.return
+}
+
 template.def<@llm.ffn.grouped_generic.fanout_domain> @llm_grouped_generic_t4(%T: index) where [eq(%T, 4)] {
   template.return
 }
@@ -47,11 +55,11 @@ func.decl public pure @llm.experts.grouped_generic.wire_geometry(%tag: index) ->
 
 template.decl @llm.ffn.grouped_generic.row_domain(%block: index, %width: index)
 
-template.def<@llm.ffn.grouped_generic.row_domain> @llm_grouped_generic_block32(%block: index, %width: index) where [eq(%block, 32), range(%width, 512, 4096), multiple_of(%width, 32)] {
+template.def<@llm.ffn.grouped_generic.row_domain> @llm_grouped_generic_block32(%block: index, %width: index) where [eq(%block, 32), range(%width, 256, 8192), multiple_of(%width, 32)] {
   template.return
 }
 
-template.def<@llm.ffn.grouped_generic.row_domain> @llm_grouped_generic_block256(%block: index, %width: index) where [eq(%block, 256), range(%width, 512, 4096), multiple_of(%width, 256)] {
+template.def<@llm.ffn.grouped_generic.row_domain> @llm_grouped_generic_block256(%block: index, %width: index) where [eq(%block, 256), range(%width, 256, 8192), multiple_of(%width, 256)] {
   template.return
 }
 
@@ -106,13 +114,13 @@ template.def<@llm.ffn.grouped_generic.compact_tiles> @llm_ffn_grouped_generic_co
 
 template.decl @llm.ffn.grouped_generic.swiglu_body(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %GB: index, %UB: index, %DB: index, %minimum: index, %count: view<3xi32>, %ids: view<[%C]x[%T]xi32>, %input: view<[%C]x[%D]xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: view<[%C]x[%T]x[%D]xf32>)
 
-template.def<@llm.ffn.grouped_generic.swiglu> @llm_grouped_generic_swiglu(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %GB: index, %UB: index, %DB: index, %count: view<3xi32>, %ids: view<[%C]x[%T]xi32>, %input: view<[%C]x[%D]xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: view<[%C]x[%T]x[%D]xf32>) where [range(%C, 1, 512), range(%D, 512, 4096), multiple_of(%D, 64), range(%F, 512, 4096), multiple_of(%F, 64)] {
+template.def<@llm.ffn.grouped_generic.swiglu> @llm_grouped_generic_swiglu(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %GB: index, %UB: index, %DB: index, %count: view<3xi32>, %ids: view<[%C]x[%T]xi32>, %input: view<[%C]x[%D]xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: view<[%C]x[%T]x[%D]xf32>) where [range(%C, 1, 512), range(%D, 256, 8192), multiple_of(%D, 64), range(%F, 256, 8192), multiple_of(%F, 64)] {
   %minimum = index.constant 0 : index
   template.apply<@llm.ffn.grouped_generic.swiglu_body>(%C, %D, %F, %X, %T, %gate_tag, %up_tag, %down_tag, %GB, %UB, %DB, %minimum, %count, %ids, %input, %gate, %up, %down, %output) : (index, index, index, index, index, index, index, index, index, index, index, index, view<3xi32>, view<[%C]x[%T]xi32>, view<[%C]x[%D]xf32>, view<[%GB]xi8>, view<[%UB]xi8>, view<[%DB]xi8>, view<[%C]x[%T]x[%D]xf32>)
   template.return
 }
 
-template.def<@llm.ffn.grouped_generic.swiglu_body> @llm_grouped_generic_swiglu_body(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %GB: index, %UB: index, %DB: index, %minimum: index, %count: view<3xi32>, %ids: view<[%C]x[%T]xi32>, %input: view<[%C]x[%D]xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: view<[%C]x[%T]x[%D]xf32>) where [range(%C, 1, 512), range(%D, 512, 4096), multiple_of(%D, 64), range(%F, 512, 4096), multiple_of(%F, 64)] {
+template.def<@llm.ffn.grouped_generic.swiglu_body> @llm_grouped_generic_swiglu_body(%C: index, %D: index, %F: index, %X: index, %T: index, %gate_tag: index, %up_tag: index, %down_tag: index, %GB: index, %UB: index, %DB: index, %minimum: index, %count: view<3xi32>, %ids: view<[%C]x[%T]xi32>, %input: view<[%C]x[%D]xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %down: view<[%DB]xi8>, %output: view<[%C]x[%T]x[%D]xf32>) where [range(%C, 1, 512), range(%D, 256, 8192), multiple_of(%D, 64), range(%F, 256, 8192), multiple_of(%F, 64)] {
   template.apply<@llm.ffn.grouped_generic.experts_domain>(%X) : (index)
   template.apply<@llm.ffn.grouped_generic.fanout_domain>(%T) : (index)
   %gate_row = template.apply<@llm.ffn.grouped_generic.row_bytes>(%gate_tag, %D) : (index, index) -> (offset)

@@ -93,6 +93,19 @@ constexpr ArchitectureSpec Glm4MoeDecoder() {
   s.expert_correction_role = "expert_correction_bias";
   return s;
 }
+constexpr ArchitectureSpec Llama4ScoutDecoder() {
+  ArchitectureSpec s{"llama4",          "llama4", {}, DecoderRotary::kAdjacent,
+                     TextVision::kNone, 500000};
+  s.publication = SourcePublication::kEos;
+  s.ffn = FeedForward::kRouted;
+  s.window = {WindowPattern::kRopeEnabled, 4};
+  s.rope_schedule.disabled_every = 4;
+  s.routing = {RoutingScore::kSigmoid, RoutingDispatch::kPreweightedTop1, 1.0,
+               false, true};
+  s.shared_experts = true;
+  s.mixer.required_frequencies = true;
+  return s;
+}
 constexpr ArchitectureSpec PaddedDecoder() {
   ArchitectureSpec s{"gemma4",
                      "gemma4",
@@ -153,6 +166,7 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
       LoopDecoder(),
       Glm4Decoder(),
       Glm4MoeDecoder(),
+      Llama4ScoutDecoder(),
       {"smollm3",
        "smollm3",
        {},
@@ -614,8 +628,10 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
       spec.routing.dispatch == RoutingDispatch::kCorrectedTop8;
   const bool corrected4 =
       spec.routing.dispatch == RoutingDispatch::kCorrectedTop4;
+  const bool preweighted =
+      spec.routing.dispatch == RoutingDispatch::kPreweightedTop1;
   e.shared_expert_count =
-      l.Int("expert_shared_count", corrected ? 1 : 0, false);
+      l.Int("expert_shared_count", corrected || preweighted ? 1 : 0, false);
   if (spec.routing.shared_width_from_count) {
     const auto shared_width =
         Product(e.feed_forward_width, e.shared_expert_count);
@@ -654,10 +670,14 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
     l.Fail("unsupported decoder routing policy");
   const auto *field = l.Field("expert_weights_norm");
   const auto *normalized = field ? std::get_if<bool>(&field->scalar) : nullptr;
-  if (((sigmoid && !corrected4) && !field) ||
-      (field &&
-       (field->source_type != 7 || !normalized || *normalized == selected)))
+  if (((sigmoid && !corrected4 && !preweighted) && !field) ||
+      (field && (field->source_type != 7 || !normalized ||
+                 *normalized == (selected || preweighted))))
     l.Fail("unsupported selected expert normalization policy");
+  if (preweighted && (e.expert_count != 16 || e.experts_per_token != 1 ||
+                      e.shared_expert_count != 1 || e.leading_dense_layers ||
+                      l.Int("interleave_moe_layer_step", 1, false) != 1))
+    l.Fail("unsupported Llama 4 Scout expert schedule");
   for (const char *key : {"expert_group_count", "expert_group_used_count"})
     if (l.Int(key, 0, false) > (spec.routing.allow_trivial_groups ? 1 : 0))
       l.Fail(std::string("unsupported expert grouping: ") + key);
@@ -798,13 +818,19 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
        l.Real("final_logit_softcapping") != spec.output.cap ||
        m.rope.scaling_factor != 1))
     l.Fail("unsupported decoder output scalar policy");
+  const bool scout = spec.routing.dispatch == RoutingDispatch::kPreweightedTop1;
   const auto window =
       spec.window.pattern == WindowPattern::kNone
           ? 0
           : l.Int("attention.sliding_window",
-                  spec.required_window ? std::nullopt
-                                       : std::optional<uint64_t>(0),
+                  spec.required_window
+                      ? std::nullopt
+                      : std::optional<uint64_t>(scout ? 8192 : 0),
                   spec.required_window);
+  if (scout && window != 8192)
+    l.Fail("unsupported Llama 4 Scout chunk width");
+  if (scout && l.Real("rope.freq_base_swa", m.rope.base, false) != m.rope.base)
+    l.Fail("unsupported Llama 4 Scout local frequency base");
   const bool boolean_map = spec.rope_schedule.layers == LayerRope::kLocalWidth;
   const bool boolean_window =
       (spec.window.pattern == WindowPattern::kLayerMap &&
@@ -830,12 +856,13 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
                             : nullptr;
   const bool array = pattern && pattern->source_type == 9;
   if ((window_map || periodic || independent) &&
-      (!pattern || ((window_map || independent) && !array) ||
+      ((!pattern && !scout) || ((window_map || independent) && !array) ||
        (array && (pattern->element_type != 7 || pattern->elements_omitted ||
                   pattern->element_count != m.layers.size() ||
                   pattern->elements.size() != m.layers.size())) ||
-       (!array && l.Int("attention.sliding_window_pattern") !=
-                      spec.rope_schedule.disabled_every)))
+       (pattern && !array &&
+        l.Int("attention.sliding_window_pattern") !=
+            spec.rope_schedule.disabled_every)))
     l.Fail("invalid decoder per-layer window schedule");
   const auto *rope_pattern =
       independent ? l.Field("attention.rope_pattern") : nullptr;
@@ -870,7 +897,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   if (spec.rotary == DecoderRotary::kLongRope || low_rank)
     for (const char *role : {"rope_factors_short", "rope_factors_long"})
       l.Bind(m, m.globals, role, {m.rope.width / 2});
-  if (spec.rotary == DecoderRotary::kAdjacent)
+  if (spec.rotary == DecoderRotary::kAdjacent &&
+      !spec.mixer.required_frequencies)
     l.Bind(m, m.globals, "rope_frequencies", {m.rope.width / 2}, std::nullopt,
            true);
   BindDecoderAttentionLayers(l, m, spec.attention, &spec);

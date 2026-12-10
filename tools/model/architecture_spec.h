@@ -78,6 +78,7 @@ enum class RoutingDispatch {
   kDirect,
   kCorrectedTop8,
   kCorrectedTop4,
+  kPreweightedTop1,
   kEncoded,
   kMxfp4,
   kGatedShared

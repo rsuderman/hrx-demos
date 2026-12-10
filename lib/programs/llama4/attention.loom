@@ -1,0 +1,38 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+template.decl @llm.decoder.prepare_attention(%variant: index, %layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+kernel.decl @llm.attention.qk_rope_store_h128(%C: index, %QH: index, %KH: index, %policy: index) launch(%mode: index, %qh: index, %kh: index, %capacity: index, %pool: index, %pairs: index, %step: f32, %epsilon: f32, %factor: f32, %low: f32, %high: f32, %amplitude: f32, %original: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %control_origin: offset, %map_origin: offset, %count: buffer, %epoch: buffer, %map: buffer, %q: buffer, %k: buffer, %v: buffer, %q_parameter: buffer, %k_parameter: buffer, %v_bias: buffer, %query: buffer, %cache: buffer)
+
+func.decl @llm.decoder.qk_store_cache_layout(%layer: index, %pool: index, %capacity: index, %kv: index, %cache_base: offset) -> (offset, offset, offset)
+
+func.decl pure @loomify.config.layer_window(%layer: index) -> (index, index)
+
+template.decl @llm.decoder.attend_prepared_h128(%variant: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+kernel.decl @llm.platform.attention.flash_h128_gqa5(%rows: index, %heads: index) launch(%rows_arg: index, %heads_arg: index, %capacity: index, %pool: index, %window: index, %scale: f32, %stride: offset, %key_origin: offset, %value_origin: offset, %map_origin: offset, %control_origin: offset, %control: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
+
+template.def<@llm.decoder.prepare_attention> @llm_decoder_prepare_chunked_rotary(%variant: index, %layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [eq(%variant, 5)] {
+  %stride, %key_origin, %value_origin = func.call @llm.decoder.qk_store_cache_layout(%layer, %pool, %capacity, %kv, %cache_base) : (index, index, index, index, offset) -> (offset, offset, offset)
+  %none = index.constant 0 : index
+  %unused = scalar.constant 0.0 : f32
+  %window, %local = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index, index)
+  %rotary = index.cmp ne, %window, %none : index
+  %local_mode = index.constant 7 : index
+  %global_mode = index.constant 8 : index
+  %temperature_period = index.constant 8192 : index
+  %temperature_gain = scalar.constant 0.10000000000000001 : f32
+  %mode = scf.select %rotary, %local_mode, %global_mode : index
+  %frequencies = command.parameter %parameters, "rope_freqs.weight" : view<64xf32>
+  kernel.launch @llm.attention.qk_rope_store_h128[%rows, %qh, %kh, %mode](%mode, %qh, %kh, %capacity, %pool, %none, %rope_step, %epsilon, %unused, %unused, %unused, %unused, %temperature_period, %temperature_gain, %stride, %key_origin, %value_origin, %control_origin, %map_origin, %count, %epoch, %map, %q, %k, %v, %frequencies, %frequencies, %v, %query, %cache) : [index, index, index, index](index, index, index, index, index, index, f32, f32, f32, f32, f32, f32, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, view<64xf32>, view<64xf32>, buffer, buffer, buffer)
+  template.return
+}
+
+template.def<@llm.decoder.attend_prepared_h128> priority(10) @llm_decoder_attend_chunked_h128(%variant: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) where [eq(%variant, 5)] {
+  %window, %local = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index, index)
+  %head_width = index.constant 128 : index
+  %kv = index.mul %kh, %head_width : index
+  %stride, %key_origin, %value_origin = func.call @llm.decoder.qk_store_cache_layout(%layer, %pool, %capacity, %kv, %cache_base) : (index, index, index, index, offset) -> (offset, offset, offset)
+  kernel.launch @llm.platform.attention.flash_h128_gqa5[%rows, %kh](%rows, %kh, %capacity, %pool, %window, %scale, %stride, %key_origin, %value_origin, %map_origin, %control_origin, %epoch, %map, %query, %cache, %output) : [index, index](index, index, index, index, index, f32, offset, offset, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}

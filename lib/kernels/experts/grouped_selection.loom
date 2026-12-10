@@ -18,7 +18,7 @@ template.decl @llm.experts.prepare_half.body(%M_arg: index, %R_arg: index, %K: i
 kernel.def target(@llm.platform.target.wave32) @llm.experts.group64_counts_large(%M: index, %X: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
-  %experts = index.assume %X [range(%X, 32, 256), multiple_of(%X, 32)] : index
+  %experts = index.assume %X [range(%X, 16, 256), multiple_of(%X, 16)] : index
   %selection_large = scalar.constant true : i1
   %selection_active = view.load %selection_count[0] : view<3xi32> -> i32
   %selected_x = func.call pure @llm.experts.selected_launch_count(%experts, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
@@ -50,7 +50,7 @@ kernel.def @llm.experts.group64_offsets_large(%M: index, %G: index, %minimum: in
 kernel.def target(@llm.platform.target.wave32) @llm.experts.group64_pack_large(%M: index, %G: index, %X: index, %minimum: index, %selection_count: view<3xi32>) {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
-  %experts = index.assume %X [range(%X, 32, 256), multiple_of(%X, 32)] : index
+  %experts = index.assume %X [range(%X, 16, 256), multiple_of(%X, 16)] : index
   %selection_large = scalar.constant true : i1
   %selection_active = view.load %selection_count[0] : view<3xi32> -> i32
   %selected_x = func.call pure @llm.experts.selected_launch_count(%experts, %M, %minimum, %selection_large, %selection_active) : (index, index, index, i1, i32) -> (index)
