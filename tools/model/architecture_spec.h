@@ -22,12 +22,14 @@ enum class WindowPattern {
   kLayerMap,
   kPeriodic,
   kAlternating,
-  kRopeEnabled
+  kRopeEnabled,
+  kRopeMap
 };
 struct WindowSchedule {
   WindowPattern pattern = WindowPattern::kNone;
   uint32_t period = 0;
   bool use_default = false;
+  uint32_t default_width = 0;
 };
 enum class LayerRope {
   kGlobal,
@@ -178,5 +180,7 @@ struct ArchitectureSpec {
   bool checkpoint_scales = false;
 };
 const ArchitectureSpec *FindArchitectureSpec(std::string_view family);
+ArchitectureSpec DecoderSpecForLayers(const ArchitectureSpec &,
+                                      uint64_t layers);
 } // namespace hrx::model
 #endif

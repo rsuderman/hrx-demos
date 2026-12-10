@@ -125,7 +125,7 @@ ASSEMBLIES = [
         resource_stem = "Cohere2",
         unsupported = "Cohere2 requires the centered parallel H128 text decoder with periodic sliding windows",
         architecture_srcs = _CENTERED_PARALLEL_DECODER + [
-            "//lib/architectures/cohere2:sliding_window.loom",
+            "//lib/programs/decoder:windowed_h128.loom",
             "//lib/programs/attention:decode_window_scalar.loom",
             "//lib/programs/attention:decode_gated_scalar.loom",
             "//lib/kernels/attention:factored_rows.loom",
@@ -221,7 +221,7 @@ ASSEMBLIES = [
     ordinary_assembly(
         family = "exaone",
         resource_stem = "Exaone",
-        unsupported = "EXAONE requires the H128 factored NeoX text decoder",
+        unsupported = "EXAONE requires the H80 or H128 factored NeoX text decoder",
         architecture_srcs = _FACTORED_NEOX_DECODER + [
             "//lib/programs/decoder:layer.loom",
             "//lib/programs/decoder:ffn.loom",
@@ -232,8 +232,12 @@ ASSEMBLIES = [
     ordinary_assembly(
         family = "exaone4",
         resource_stem = "Exaone4",
-        unsupported = "EXAONE 4 requires the global H64 post-norm base trunk",
+        unsupported = "EXAONE 4 requires a global H64 or hybrid H128 post-norm base trunk",
         architecture_srcs = _FACTORED_NEOX_DECODER + [
+            "//lib/programs/decoder:windowed_h128.loom",
+            "//lib/programs/attention:decode_window_scalar.loom",
+            "//lib/programs/attention:decode_gated_scalar.loom",
+            "//lib/kernels/attention:factored_rows.loom",
             "//lib/programs/decoder:postnorm_layer.loom",
             "//lib/programs/decoder:plain_swiglu.loom",
         ],

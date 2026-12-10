@@ -18,6 +18,7 @@ exports_files([
     "shared_routed_ffn.loom",
     "dense_ffn.loom",
     "attention_workspace.loom",
+    "windowed_h128.loom",
     "attention.loom",
     "prepare_qkv.loom",
     "prepare_qkv_rotary.loom",

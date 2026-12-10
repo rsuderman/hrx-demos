@@ -113,6 +113,59 @@ void Reject(const GgufCatalog &c, const std::string &message) {
   EXPECT_EQ(m.name, "unchanged");
   EXPECT_NE(error.find(message), std::string::npos) << error;
 }
+TEST(ModelDescriptor, Exaone4CouplesSlidingWindowAndRopeInTrunk) {
+  auto c = Model();
+  c.architecture = "exaone4";
+  for (auto &field : c.metadata)
+    field.key.replace(0, 5, "exaone4");
+  Field(c, "block_count").scalar = uint64_t(65);
+  Field(c, "attention.key_length").scalar = uint64_t(128);
+  Field(c, "attention.value_length").scalar = uint64_t(128);
+  Scalar(c, "exaone4.nextn_predict_layers", uint64_t(1));
+  Scalar(c, "exaone4.rope.dimension_count", uint64_t(128));
+  Scalar(c, "exaone4.rope.freq_base", 500000.0, 6);
+  Scalar(c, "exaone4.rope.freq_base_swa", 10000.0, 6);
+  c.tensors.erase(std::remove_if(c.tensors.begin(), c.tensors.end(),
+                                 [](const auto &t) {
+                                   return t.name.compare(0, 4, "blk.") == 0;
+                                 }),
+                  c.tensors.end());
+  for (int i = 0; i < 64; ++i) {
+    const auto b = "blk." + std::to_string(i) + ".";
+    for (const char *norm :
+         {"attn_norm.weight", "ffn_norm.weight", "post_attention_norm.weight",
+          "post_ffw_norm.weight"})
+      Tensor(c, b + norm, {8});
+    Tensor(c, b + "attn_q.weight", {8, 256});
+    Tensor(c, b + "attn_k.weight", {8, 128});
+    Tensor(c, b + "attn_v.weight", {8, 128});
+    Tensor(c, b + "attn_output.weight", {256, 8});
+    Tensor(c, b + "attn_q_norm.weight", {128});
+    Tensor(c, b + "attn_k_norm.weight", {128});
+    Tensor(c, b + "ffn_gate.weight", {8, 16});
+    Tensor(c, b + "ffn_up.weight", {8, 16});
+    Tensor(c, b + "ffn_down.weight", {16, 8});
+  }
+  ModelDescriptor m;
+  std::string error;
+  ASSERT_TRUE(LoadModelDescriptor(c, &m, &error)) << error;
+  ASSERT_EQ(m.layers.size(), 64u);
+  for (const auto &layer : m.layers) {
+    const bool local = layer.index % 4 != 3;
+    EXPECT_EQ(layer.attention_window, local ? 4096u : 0u);
+    EXPECT_EQ(layer.rope_enabled, local);
+    EXPECT_EQ(layer.rope_base, 500000.0);
+  }
+  std::vector<MetadataScalar> schedule(65, false);
+  schedule[1] = true;
+  schedule[64] = true;
+  Array(c, "exaone4.attention.sliding_window_pattern", schedule, 7);
+  ASSERT_TRUE(LoadModelDescriptor(c, &m, &error)) << error;
+  EXPECT_FALSE(m.layers.front().rope_enabled);
+  EXPECT_TRUE(m.layers[1].rope_enabled);
+  EXPECT_EQ(m.layers[1].attention_window, 4096u);
+  EXPECT_FALSE(m.layers.back().rope_enabled);
+}
 TEST(ModelDescriptor, Glm4BindsBiasedTrunkAndOmitsPredictor) {
   auto c = Model();
   c.architecture = "glm4";

@@ -1007,6 +1007,7 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   const bool local_bases = periodic_rope || boolean_window || partial;
   const bool direct_softmax =
       spec.routing.dispatch == model::RoutingDispatch::kDirect;
+  const bool coupled = spec.window.pattern == model::WindowPattern::kRopeMap;
   const bool periodic =
       spec.window.pattern == model::WindowPattern::kRopeEnabled;
   const auto &[QH, KH, sizes] = attention_geometry;
@@ -1018,7 +1019,15 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   };
   auto &na = layers.attention_count;
   auto &nc = layers.convolution_count;
-  const auto local_window = m.layers.front().attention_window;
+  auto local_window = m.layers.front().attention_window;
+  if (coupled) {
+    const auto first_local =
+        std::find_if(m.layers.begin(), m.layers.end(), [](const auto &layer) {
+          return layer.attention_window != 0;
+        });
+    local_window =
+        first_local == m.layers.end() ? 0 : first_local->attention_window;
+  }
   const auto &l = m.layers[i];
   const bool factored_partial =
       spec.rope_schedule.layers == model::LayerRope::kFactoredPartial;
@@ -1131,7 +1140,7 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   // Adjacent rotary uses the model base, not per-layer NeoX overrides.
   const auto base = adjacent ? m.rope.base : l.rope_base;
   const bool enabled =
-      independent ? l.rope_enabled : spec.rope_schedule.Enabled(i);
+      (independent || coupled) ? l.rope_enabled : spec.rope_schedule.Enabled(i);
   const auto rw = (variable_rope || partial)
                       ? (l.rope_width ? l.rope_width : m.rope.width)
                       : m.rope.width;
@@ -1158,6 +1167,9 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
        l.attention_window && l.attention_window < s.context_capacity) ||
       (periodic &&
        (!local_window || l.attention_window != (enabled ? local_window : 0))) ||
+      (coupled && ((enabled && !local_window) ||
+                   l.attention_window != (enabled ? local_window : 0) ||
+                   l.rope_width != (enabled ? H : 0))) ||
       (alternating &&
        (!local_window ||
         l.attention_window != (i % spec.window.period ? 0 : local_window))))
@@ -1274,12 +1286,13 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
                                          : 0u});
   if (alternating)
     layers.windows.push_back({l.attention_window});
-  if (independent)
+  if (independent || coupled)
     layers.windows.push_back({l.attention_window, enabled ? H / 2 : 0});
   if (spec.rope_schedule.disabled_every || variable_rope || factored_partial ||
       spec.checkpoint_scales || layout.norm.centered_shared_input ||
       (layout.norm.affine_layer_norm && fixed_partial) ||
-      UsesSharedDecoderFfn(spec) || spec.mixer.layer_adjacent_rope)
+      UsesSharedDecoderFfn(spec) || spec.mixer.layer_adjacent_rope ||
+      spec.mixer.optional_neox_frequencies || coupled)
     layers.rotary.push_back(
         {l.attention_window, enabled ? rw : 0,
          enabled ? float(-2 * std::log(l.rope_base) / rw) : 0});
@@ -1364,6 +1377,10 @@ bool EmitArchitecture(const model::ModelDescriptor &m, const std::string &asset,
                       const ConfigurationSettings &s, ConfigurationFacts *out,
                       std::string *error) {
   const auto *spec = model::FindArchitectureSpec(m.family);
+  if (!spec)
+    return Fail(error, "configuration requires a decoder spec");
+  const auto layer_spec = model::DecoderSpecForLayers(*spec, m.layers.size());
+  spec = &layer_spec;
   const bool decision =
       spec && spec->mixer.decision_policy &&
       spec->publication == model::SourcePublication::kHostManaged;

@@ -197,8 +197,9 @@ constexpr ArchitectureSpec ExaoneDecoder(const char *family, bool postnorm) {
   s.auxiliary_tail = postnorm;
   if (postnorm) {
     s.geometry.head_width = 64;
-    // The 64-layer EXAONE 4 trunk switches to hybrid SWA/NoPE.
     s.geometry.layer_limit = 63;
+  } else {
+    s.geometry.alternate_head_width = 80;
   }
   return s;
 }
@@ -685,6 +686,16 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
       return &entry;
   return nullptr;
 }
+ArchitectureSpec DecoderSpecForLayers(const ArchitectureSpec &architecture,
+                                      uint64_t layers) {
+  auto spec = architecture;
+  if (std::string_view(spec.family) == "exaone4" && layers == 64) {
+    spec.geometry.head_width = 128;
+    spec.geometry.layer_limit = 64;
+    spec.window = {WindowPattern::kRopeMap, 4, true, 4096};
+  }
+  return spec;
+}
 } // namespace hrx::model
 namespace hrx::model::internal {
 const char *DecoderTensorSuffix(std::string_view role, bool layer,
@@ -1086,39 +1097,42 @@ void BindDecoderExperts(const Loader &l, const ModelDescriptor &m,
 }
 } // namespace
 void ReadArchitecture(const Loader &l, ModelDescriptor &m,
-                      const ArchitectureSpec &spec,
+                      const ArchitectureSpec &architecture,
                       DecoderCausality causality) {
-  if (spec.mixer.repeated_loop) {
+  if (architecture.mixer.repeated_loop) {
     ReadDecoderShape(l, m);
     ReadLoopFacts(l, m);
     return;
   }
-  if (spec.mixer.decision_policy && causality == DecoderCausality::kCausal &&
-      (spec.publication == SourcePublication::kHostManaged ||
+  if (architecture.mixer.decision_policy &&
+      causality == DecoderCausality::kCausal &&
+      (architecture.publication == SourcePublication::kHostManaged ||
        l.Field("decision.type"))) {
     ReadDecisionFacts(l, m);
     ReadArchitecture(l, m, *FindArchitectureSpec("lfm3-d1"),
                      DecoderCausality::kNoncausal);
     return;
   }
-  const auto taps = spec.mixer.shortconv_taps;
+  const auto taps = architecture.mixer.shortconv_taps;
+  const bool gated = architecture.mixer.gated_delta;
+  if (architecture.ffn == FeedForward::kRouted ||
+      architecture.checkpoint_scales)
+    ReadDecoderGeometry(l, m, taps != 0, gated || architecture.auxiliary_tail,
+                        architecture.feed_forward_key, false, causality,
+                        architecture.checkpoint_scales);
+  else
+    ReadDecoderDimensions(
+        l, m, taps != 0, gated || architecture.auxiliary_tail, causality,
+        architecture.attention.geometry == AttentionGeometry::kLowRank);
+  const auto spec = DecoderSpecForLayers(architecture, m.layers.size());
   const bool factored_partial =
       spec.rope_schedule.layers == LayerRope::kFactoredPartial;
   const bool mixed = spec.attention.geometry == AttentionGeometry::kMixedWidth;
-  const bool gated = spec.mixer.gated_delta;
   if (spec.window.pattern == WindowPattern::kNone && !mixed)
     l.Unsupported("attention.sliding_window");
   if (spec.rope_schedule.layers == LayerRope::kFixedPartial ||
       spec.mixer.layer_adjacent_rope)
     l.Unsupported("rope.dimension_sections");
-  if (spec.ffn == FeedForward::kRouted || spec.checkpoint_scales)
-    ReadDecoderGeometry(l, m, taps != 0, gated || spec.auxiliary_tail,
-                        spec.feed_forward_key, false, causality,
-                        spec.checkpoint_scales);
-  else
-    ReadDecoderDimensions(
-        l, m, taps != 0, gated || spec.auxiliary_tail, causality,
-        spec.attention.geometry == AttentionGeometry::kLowRank);
   const bool low_rank = spec.attention.geometry == AttentionGeometry::kLowRank;
   if (low_rank)
     m.low_rank_attention = LowRankAttentionDescriptor{
@@ -1241,10 +1255,12 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
       spec.window.pattern == WindowPattern::kNone
           ? 0
           : l.Int("attention.sliding_window",
-                  spec.required_window ? std::nullopt
-                                       : std::optional<uint64_t>(scout    ? 8192
-                                                                 : gemma2 ? 4096
-                                                                          : 0),
+                  spec.required_window
+                      ? std::nullopt
+                      : std::optional<uint64_t>(
+                            scout    ? 8192
+                            : gemma2 ? 4096
+                                     : spec.window.default_width),
                   spec.required_window);
   if (scout && window != 8192)
     l.Fail("unsupported Llama 4 Scout chunk width");
@@ -1256,6 +1272,7 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
        spec.rope_schedule.layers == LayerRope::kLocalBase);
   const bool window_map = boolean_map || boolean_window || factored_partial;
   const bool periodic = spec.window.pattern == WindowPattern::kRopeEnabled;
+  const bool coupled = spec.window.pattern == WindowPattern::kRopeMap;
   const bool independent = spec.rope_schedule.layers == LayerRope::kIndependent;
   const bool periodic_rope =
       (spec.window.pattern == WindowPattern::kPeriodic &&
@@ -1275,19 +1292,24 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
           : 0;
   if ((alternating || partial) && period != spec.window.period)
     l.Fail("unsupported decoder alternating attention pattern");
-  const auto *pattern = (window_map || periodic || independent)
+  const auto *pattern = (window_map || periodic || independent || coupled)
                             ? l.Field("attention.sliding_window_pattern")
                             : nullptr;
   const bool array = pattern && pattern->source_type == 9;
-  if ((window_map || periodic || independent) &&
+  const auto coupled_period =
+      coupled && !array
+          ? l.Int("attention.sliding_window_pattern", spec.window.period, false)
+          : 0;
+  if ((window_map || periodic || independent || coupled) &&
       ((!pattern && !scout && !spec.window.use_default) ||
        ((window_map || independent) && !array && !gemma2) ||
        (array &&
         (pattern->element_type != 7 || pattern->elements_omitted ||
-         pattern->element_count !=
-             (factored_partial ? m.stored_layer_count : m.layers.size()) ||
+         (pattern->element_count !=
+              (factored_partial ? m.stored_layer_count : m.layers.size()) &&
+          (!coupled || pattern->element_count != m.stored_layer_count)) ||
          pattern->elements.size() != pattern->element_count)) ||
-       (pattern && !array && !gemma2 &&
+       (pattern && !array && !gemma2 && !coupled &&
         l.Int("attention.sliding_window_pattern") !=
             spec.rope_schedule.disabled_every)))
     l.Fail("invalid decoder per-layer window schedule");
@@ -1362,6 +1384,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
       local = d.index % period != 0;
     if (periodic_rope)
       local = window && (!period || d.index % period < period - 1);
+    if (coupled)
+      local = !coupled_period || d.index % coupled_period < coupled_period - 1;
     if (alternating)
       local = d.index % period == 0;
     if (array) {
@@ -1370,6 +1394,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
         l.Fail("invalid decoder window flag");
       local = *flag;
     }
+    if (coupled)
+      scheduled = local;
     if (d.kind == LayerKind::kShortConvolution && local)
       l.Fail("short convolution cannot have an attention window");
     if (local && !window)
@@ -1379,7 +1405,7 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
     d.rope_base = local ? localbase : m.rope.base;
     d.rope_enabled = scheduled;
     if (spec.rope_schedule.disabled_every || partial || alternating ||
-        boolean_map || factored_partial || independent || low_rank)
+        boolean_map || factored_partial || independent || coupled || low_rank)
       d.rope_width = scheduled ? (local ? localwidth : m.rope.width) : 0;
     if (spec.ffn == FeedForward::kRouted) {
       BindDecoderExperts(l, m, spec, d);

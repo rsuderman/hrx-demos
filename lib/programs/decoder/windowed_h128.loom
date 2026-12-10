@@ -8,7 +8,7 @@ template.decl @llm.decoder.attend_h128(%rows: index, %qh: index, %kh: index, %la
 
 template.decl @llm.attention.decode_window_rows(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %window: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %out: buffer)
 
-template.def<@llm.decoder.attend_prepared_h128> priority(10) @cohere2_sliding_window(%variant: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+template.def<@llm.decoder.attend_prepared_h128> priority(10) @llm_decoder_sliding_window_h128(%variant: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
   %window, %local = func.call pure @loomify.config.layer_window(%layer) : (index) -> (index, index)
   %zero = index.constant 0 : index
   %sliding = index.cmp ne, %window, %zero : index
