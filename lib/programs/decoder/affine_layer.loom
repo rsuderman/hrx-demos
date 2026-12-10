@@ -1,0 +1,119 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+config.decl @loomify.model.hidden_size : index
+
+config.decl @loomify.model.rms_epsilon : f32
+
+config.decl @loomify.model.parallel_affine_ffn : index
+
+config.decl @loomify.model.plain_ffn_gelu : index
+
+config.decl @loomify.model.plain_ffn_bias : index
+
+config.decl @loomify.model.classic_attention_bias : index
+
+func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
+
+func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
+
+kernel.decl @llm.normalization.affine_layernorm_f32(%grid_rows: index) launch(%capacity: index, %width: index, %begin: index, %origin: offset, %epsilon: f32, %last_only: i1, %control: buffer, %input: buffer, %gamma: buffer, %bias: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %source: buffer, %residual: buffer)
+
+kernel.decl @llm.decoder.add_bias_active(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %bias: buffer, %projection: buffer)
+
+kernel.decl @llm.decoder.activate_ffn(%rows: index, %width: index) launch(%width_arg: index, %gelu: i1, %biased: i1, %count: buffer, %bias: buffer, %projection: buffer)
+
+command.decl @loomify.decoder.attention_body(%layer: index, %phase: index, %rows: index, %origin: offset, %projection_only: i1) launch(%parameters: buffer, %input: buffer, %output: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+template.decl @llm.projection.matrix(%rows: index, %input_width: index, %output_width: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.decl @llm.decoder.plain_ffn(%layer: index, %rows: index, %hidden: index, %physical: index, %parameters: buffer, %count: buffer, %normalized: buffer, %branch: buffer)
+
+template.def<@llm.decoder.plain_ffn> @llm_decoder_plain_ffn(%layer: index, %rows: index, %hidden: index, %physical: index, %parameters: buffer, %count: buffer, %normalized: buffer, %branch: buffer) {
+  %ffn, %unused_tag, %up_tag, %down_tag, %unused_bytes, %up_bytes, %down_bytes = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
+  %up = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%up_bytes]xi8>
+  %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%down_bytes]xi8>
+  %word = index.constant 4 : offset
+  %elements = index.mul %physical, %ffn : index
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %expanded = buffer.alloca<global> align(256) %bytes : buffer
+  template.apply<@llm.projection.matrix>(%rows, %hidden, %ffn, %up_tag, %up_bytes, %count, %normalized, %up, %expanded) : (index, index, index, index, index, buffer, buffer, view<[%up_bytes]xi8>, buffer)
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %activation = config.get @loomify.model.plain_ffn_gelu : index
+  %gelu = index.cmp ne, %activation, %zero : index
+  %bias_flag = config.get @loomify.model.plain_ffn_bias : index
+  %biased = index.cmp ne, %bias_flag, %zero : index
+  %up_bias = scf.if %biased -> (view<[%ffn]xf32>) {
+    %bias = command.parameter %parameters, "blk.{}.ffn_up.bias"[%layer] : view<[%ffn]xf32>
+    scf.yield %bias : view<[%ffn]xf32>
+  } else {
+    %unused = buffer.view %expanded[%origin] : buffer -> view<[%ffn]xf32>
+    scf.yield %unused : view<[%ffn]xf32>
+  }
+  kernel.launch @llm.decoder.activate_ffn[%rows, %ffn](%ffn, %gelu, %biased, %count, %up_bias, %expanded) : [index, index](index, i1, i1, buffer, view<[%ffn]xf32>, buffer)
+  template.apply<@llm.projection.matrix>(%rows, %ffn, %hidden, %down_tag, %down_bytes, %count, %expanded, %down, %branch) : (index, index, index, index, index, buffer, buffer, view<[%down_bytes]xi8>, buffer)
+  scf.if %biased {
+    %bias = command.parameter %parameters, "blk.{}.ffn_down.bias"[%layer] : view<[%hidden]xf32>
+    kernel.launch @llm.decoder.add_bias_active[%rows, %hidden](%hidden, %count, %bias, %branch) : [index, index](index, buffer, view<[%hidden]xf32>, buffer)
+  }
+  template.return
+}
+
+command.def @loomify.decoder.layer(%layer: index, %phase: index, %rows: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
+  %beta = command.parameter %parameters, "blk.{}.attn_norm.bias"[%layer] : view<[%hidden]xf32>
+  %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %word = index.constant 4 : offset
+  %elements = index.mul %physical, %hidden : index
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %normalized = buffer.alloca<global> align(256) %bytes : buffer
+  %branch = buffer.alloca<global> align(256) %bytes : buffer
+  %zero = index.constant 0 : index
+  %origin0 = index.constant 0 : offset
+  %no = scalar.constant false : i1
+  %yes = scalar.constant true : i1
+  kernel.launch @llm.normalization.affine_layernorm_f32[%rows](%rows, %hidden, %zero, %origin0, %epsilon, %no, %count, %residual, %gamma, %beta, %normalized) : [index](index, index, index, offset, f32, i1, buffer, buffer, view<[%hidden]xf32>, view<[%hidden]xf32>, buffer)
+  command.launch @loomify.decoder.attention_body[%layer, %phase, %rows, %origin, %yes](%parameters, %normalized, %branch, %count, %epoch, %map, %cache) : [index, index, index, offset, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %attention_bias = config.get @loomify.model.classic_attention_bias : index
+  %biased = index.cmp ne, %attention_bias, %zero : index
+  scf.if %biased {
+    %bias = command.parameter %parameters, "blk.{}.attn_output.bias"[%layer] : view<[%hidden]xf32>
+    kernel.launch @llm.decoder.add_bias_active[%rows, %hidden](%hidden, %count, %bias, %branch) : [index, index](index, buffer, view<[%hidden]xf32>, buffer)
+  }
+  %parallel_flag = config.get @loomify.model.parallel_affine_ffn : index
+  %parallel = index.cmp ne, %parallel_flag, %zero : index
+  scf.if %parallel {
+    %ffn = buffer.alloca<global> align(256) %bytes : buffer
+    template.apply<@llm.decoder.plain_ffn>(%layer, %rows, %hidden, %physical, %parameters, %count, %normalized, %ffn) : (index, index, index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %ffn, %branch) : [index, index](index, buffer, buffer, buffer)
+  } else {
+    kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %branch, %residual) : [index, index](index, buffer, buffer, buffer)
+    %ffn_gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+    %ffn_beta = command.parameter %parameters, "blk.{}.ffn_norm.bias"[%layer] : view<[%hidden]xf32>
+    kernel.launch @llm.normalization.affine_layernorm_f32[%rows](%rows, %hidden, %zero, %origin0, %epsilon, %no, %count, %residual, %ffn_gamma, %ffn_beta, %normalized) : [index](index, index, index, offset, f32, i1, buffer, buffer, view<[%hidden]xf32>, view<[%hidden]xf32>, buffer)
+    template.apply<@llm.decoder.plain_ffn>(%layer, %rows, %hidden, %physical, %parameters, %count, %normalized, %branch) : (index, index, index, index, buffer, buffer, buffer, buffer)
+  }
+  kernel.launch @llm.decoder.residual[%rows, %hidden](%hidden, %count, %branch, %residual) : [index, index](index, buffer, buffer, buffer)
+  command.return
+}
+
+template.decl @llm.output.greedy_f32(%hidden: index, %vocab: index, %weight_bytes: index, %policy: index, %weight_tag: index, %control: buffer, %normalized: buffer, %weight: view<[%weight_bytes]xi8>, %token: buffer)
+
+template.decl @llm.decoder.last_greedy(%capacity: index, %begin: index, %origin: offset, %hidden: index, %vocab: index, %weight_bytes: index, %policy: index, %weight_tag: index, %input: buffer, %control: buffer, %gamma: view<[%hidden]xf32>, %weight: view<[%weight_bytes]xi8>, %token: buffer, %parameters: buffer)
+
+template.def<@llm.decoder.last_greedy> priority(10) @llm_decoder_affine_last_greedy(%capacity: index, %begin: index, %origin: offset, %hidden: index, %vocab: index, %weight_bytes: index, %policy: index, %weight_tag: index, %input: buffer, %control: buffer, %gamma: view<[%hidden]xf32>, %weight: view<[%weight_bytes]xi8>, %token: buffer, %parameters: buffer) {
+  %bias = command.parameter %parameters, "output_norm.bias" : view<[%hidden]xf32>
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %one = index.constant 1 : index
+  %yes = scalar.constant true : i1
+  %word = index.constant 4 : offset
+  %bytes = index.scale %hidden, %word : index, offset -> offset
+  %normalized = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @llm.normalization.affine_layernorm_f32[%one](%capacity, %hidden, %begin, %origin, %epsilon, %yes, %control, %input, %gamma, %bias, %normalized) : [index](index, index, index, offset, f32, i1, buffer, buffer, view<[%hidden]xf32>, view<[%hidden]xf32>, buffer)
+  template.apply<@llm.output.greedy_f32>(%hidden, %vocab, %weight_bytes, %policy, %weight_tag, %control, %normalized, %weight, %token) : (index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  template.return
+}

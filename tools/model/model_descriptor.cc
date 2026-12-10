@@ -59,7 +59,8 @@ void ReadModelDimensions(const Loader &l, ModelDescriptor &m) {
   m.embedding_width = l.Int("embedding_length");
   m.training_context = l.Int("context_length");
   const auto *spec = FindArchitectureSpec(m.family);
-  m.rms_epsilon = l.Real(spec && spec->layout.norm.centered_shared_input
+  m.rms_epsilon = l.Real(spec && (spec->layout.norm.centered_shared_input ||
+                                  spec->layout.norm.affine_layer_norm)
                              ? "attention.layer_norm_epsilon"
                              : "attention.layer_norm_rms_epsilon");
 }

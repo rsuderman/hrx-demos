@@ -1,8 +1,8 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-template.decl @llm.normalization.centered_row(%width: index, %capacity: index, %row: index, %epsilon: f32, %input: buffer, %gamma: buffer, %output_origin: offset, %output: buffer)
+template.decl @llm.normalization.centered_row(%width: index, %capacity: index, %row: index, %epsilon: f32, %input: buffer, %gamma: buffer, %bias: buffer, %affine: i1, %output_origin: offset, %output: buffer)
 
-template.def<@llm.normalization.centered_row> device @llm_normalization_centered_row(%width: index, %capacity: index, %row: index, %epsilon: f32, %input: buffer, %gamma: buffer, %output_origin: offset, %output: buffer) {
+template.def<@llm.normalization.centered_row> device @llm_normalization_centered_row(%width: index, %capacity: index, %row: index, %epsilon: f32, %input: buffer, %gamma: buffer, %bias: buffer, %affine: i1, %output_origin: offset, %output: buffer) {
   %lane = kernel.workitem.id<x> : index
   %step = index.constant 256 : index
   %zero = scalar.constant 0.0 : f32
@@ -36,17 +36,22 @@ template.def<@llm.normalization.centered_row> device @llm_normalization_centered
     %centered = scalar.subf %v, %mean : f32
     %normalized = scalar.mulf %centered, %inverse : f32
     %weighted = scalar.mulf %normalized, %g : f32
-    view.store %weighted, %output_view[%col] : f32, view<[%width]xf32>
+    %scaled = scf.if %affine -> (f32) {
+      %bias_view = buffer.view %bias[%origin] : buffer -> view<[%width]xf32>
+      %b = view.load %bias_view[%col] : view<[%width]xf32> -> f32
+      %shifted = scalar.addf %weighted, %b : f32
+      scf.yield %shifted : f32
+    } else {
+      scf.yield %weighted : f32
+    }
+    view.store %scaled, %output_view[%col] : f32, view<[%width]xf32>
   }
   template.return
 }
 
-// Each workgroup writes either one active input row or the compact final row.
-kernel.def @llm.normalization.layernorm_f32(%grid_rows: index) {
-  %one = index.constant 1 : index
-  %threads = index.constant 256 : index
-  kernel.launch.config workgroups(%grid_rows, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%capacity_arg: index, %width_arg: index, %begin: index, %control_origin: offset, %epsilon: f32, %last_only: i1, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer) {
+template.decl @llm.normalization.centered_active(%capacity_arg: index, %width_arg: index, %begin: index, %control_origin: offset, %epsilon: f32, %last_only: i1, %control: buffer, %input: buffer, %gamma: buffer, %bias: buffer, %affine: i1, %output: buffer)
+
+template.def<@llm.normalization.centered_active> device @llm_normalization_centered_active(%capacity_arg: index, %width_arg: index, %begin: index, %control_origin: offset, %epsilon: f32, %last_only: i1, %control: buffer, %input: buffer, %gamma: buffer, %bias: buffer, %affine: i1, %output: buffer) {
   %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
   %width = index.assume %width_arg [range(%width_arg, 1, 32768)] : index
   %row = kernel.workgroup.id<x> : index
@@ -69,7 +74,7 @@ kernel.def @llm.normalization.layernorm_f32(%grid_rows: index) {
     %last = index.sub %end, %one : index
     %input_row = scf.select %last_only, %last, %row : index
     %bounded_row = index.assume %input_row [range(%input_row, 0, 511), lt(%input_row, %capacity)] : index
-    template.apply<@llm.normalization.centered_row>(%width, %capacity, %bounded_row, %epsilon, %input, %gamma, %output_origin, %output) : (index, index, index, f32, buffer, buffer, offset, buffer)
+    template.apply<@llm.normalization.centered_row>(%width, %capacity, %bounded_row, %epsilon, %input, %gamma, %bias, %affine, %output_origin, %output) : (index, index, index, f32, buffer, buffer, buffer, i1, offset, buffer)
   } else {
     %out = buffer.view %output[%output_origin] : buffer -> view<[%width]xf32>
     %lane = kernel.workitem.id<x> : index
@@ -79,5 +84,26 @@ kernel.def @llm.normalization.layernorm_f32(%grid_rows: index) {
       view.store %zero, %out[%col] : f32, view<[%width]xf32>
     }
   }
+  template.return
+}
+
+// Each workgroup writes either one active input row or the compact final row.
+kernel.def @llm.normalization.layernorm_f32(%grid_rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%grid_rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity_arg: index, %width_arg: index, %begin: index, %control_origin: offset, %epsilon: f32, %last_only: i1, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer) {
+  %affine = scalar.constant false : i1
+  template.apply<@llm.normalization.centered_active>(%capacity_arg, %width_arg, %begin, %control_origin, %epsilon, %last_only, %control, %input, %gamma, %gamma, %affine, %output) : (index, index, index, offset, f32, i1, buffer, buffer, buffer, buffer, i1, buffer)
+  kernel.return
+}
+
+kernel.def @llm.normalization.affine_layernorm_f32(%grid_rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%grid_rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity_arg: index, %width_arg: index, %begin: index, %control_origin: offset, %epsilon: f32, %last_only: i1, %control: buffer, %input: buffer, %gamma: buffer, %bias: buffer, %output: buffer) {
+  %affine = scalar.constant true : i1
+  template.apply<@llm.normalization.centered_active>(%capacity_arg, %width_arg, %begin, %control_origin, %epsilon, %last_only, %control, %input, %gamma, %bias, %affine, %output) : (index, index, index, offset, f32, i1, buffer, buffer, buffer, buffer, i1, buffer)
   kernel.return
 }

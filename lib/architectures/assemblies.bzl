@@ -50,6 +50,18 @@ _CENTERED_PARALLEL_DECODER = [
     "//lib/kernels/publication:epoch_two_stops.loom",
 ]
 
+_AFFINE_DENSE_DECODER = [
+    "//lib/kernels/decoder:plain_ffn.loom",
+    "//lib/kernels/embedding:ordinary_f32_sources",
+    "//lib/kernels/normalization:layernorm_row.loom",
+    "//lib/kernels/publication:epoch_two_stops.loom",
+    "//lib/programs/decoder:affine_layer.loom",
+    "//lib/programs/decoder:model.loom",
+    "//lib/programs/decoder:implementation_sources",
+    "//lib/programs/output:configured_norm.loom",
+    "//lib/programs/output:last_greedy.loom",
+]
+
 _FACTORED_NEOX_DECODER = [
     "//lib/kernels/attention:factored_qk.loom",
     "//lib/kernels/decoder:factored_neox.loom",
@@ -154,6 +166,35 @@ ASSEMBLIES = [
             "//lib/programs/decoder:routed_ffn.loom",
         ],
         implementation_srcs = _ORDINARY_ROUTED_DEPS,
+    ),
+    ordinary_assembly(
+        family = "nemotron",
+        resource_stem = "Nemotron",
+        unsupported = "Nemotron requires an affine LayerNorm dense text decoder",
+        architecture_srcs = _AFFINE_DENSE_DECODER + ["//lib/programs/decoder:prepare_qkv_rotary.loom"],
+        implementation_srcs = _ORDINARY_DENSE_DEPS,
+    ),
+    ordinary_assembly(
+        family = "falcon",
+        resource_stem = "Falcon",
+        unsupported = "Falcon requires a single-LayerNorm H64 fused-QKV decoder",
+        architecture_srcs = _AFFINE_DENSE_DECODER + [
+            "//lib/kernels/attention:factored_qk.loom",
+            "//lib/kernels/decoder:factored_neox.loom",
+            "//lib/programs/decoder:project_fused_qkv.loom",
+            "//lib/programs/decoder:prepare_qkv_factored.loom",
+        ],
+        implementation_srcs = _ORDINARY_DENSE_DEPS,
+    ),
+    ordinary_assembly(
+        family = "starcoder2",
+        resource_stem = "Starcoder2",
+        unsupported = "Starcoder2 requires an affine LayerNorm dense text decoder",
+        architecture_srcs = _AFFINE_DENSE_DECODER + [
+            "//lib/programs/decoder:prepare_qkv.loom",
+            "//lib/programs/decoder:qk_rope_store_sources",
+        ],
+        implementation_srcs = _ORDINARY_DENSE_DEPS,
     ),
     ordinary_assembly(
         family = "seed_oss",

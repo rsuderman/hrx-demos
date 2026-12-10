@@ -459,6 +459,8 @@ bool ValidateAndBindGlobals(Producer &p, const model::ModelDescriptor &m,
                                      "output"};
   const bool optional_frequencies =
       adjacent || spec.mixer.optional_neox_frequencies;
+  if (spec.layout.norm.affine_layer_norm)
+    global_roles.insert("output_norm_bias");
   if (optional_frequencies || spec.mixer.required_frequencies)
     global_roles.insert("rope_frequencies");
   if (longrope || low_rank)
@@ -471,6 +473,9 @@ bool ValidateAndBindGlobals(Producer &p, const model::ModelDescriptor &m,
         binding.tensor.storage_type != 8)
       return Fail(p.error, "compact Llama requires Q8_0 weights");
   }
+  if (spec.layout.norm.affine_layer_norm &&
+      !p.Tensor(m.globals, "output_norm_bias", m.embedding_width, 1, {0}))
+    return false;
   if (!BindDecoderGlobals(p, m, decision, &globals.embedding, &output))
     return false;
   if (low_rank &&
@@ -528,8 +533,17 @@ std::set<std::string> DecoderLayerRoles(const model::ArchitectureSpec &spec) {
     roles.insert({"query", "key", "value"});
   if (layout.fused_ffn)
     roles.insert("gate_up");
-  else
+  else if (layout.ffn_activation == model::FfnActivation::kSwiGlu)
     roles.insert({"ffn_gate", "ffn_up"});
+  else
+    roles.insert("ffn_up");
+  if (layout.norm.affine_layer_norm) {
+    roles.insert("input_norm_bias");
+    if (!layout.norm.centered_shared_input)
+      roles.insert("post_norm_bias");
+  }
+  if (layout.ffn_bias)
+    roles.insert({"ffn_up_bias", "ffn_down_bias"});
   if (layout.norm.HasPostBranchNorms())
     roles.insert({"attention_post_norm", "ffn_post_norm"});
   if (head_norm || spec.attention.projection_norm)
@@ -648,13 +662,15 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
       backbone == "qwen3" || backbone == "mistral3" || fixed_partial ||
       backbone == "smollm3" || backbone == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
-    const uint64_t mode = spec.mixer.optional_neox_frequencies               ? 0
-                          : scout                                            ? 5
-                          : fixed_partial && !spec.attention.projection_norm ? 4
-                          : temperature                                      ? 3
-                          : spec.attention.head_norm                         ? 2
-                          : spec.attention.qkv_bias                          ? 1
-                                                    : 0;
+    const uint64_t mode = spec.mixer.optional_neox_frequencies ? 0
+                          : scout                              ? 5
+                          : fixed_partial && !spec.attention.projection_norm &&
+                                  !layout.norm.affine_layer_norm
+                              ? 4
+                          : temperature              ? 3
+                          : spec.attention.head_norm ? 2
+                          : spec.attention.qkv_bias  ? 1
+                                                     : 0;
     p.Index("loomify.model.qk_prep_mode", mode);
     p.Index("loomify.model.rope_adjacent", adjacent);
     if (spec.mixer.optional_neox_frequencies)
@@ -671,6 +687,14 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
     p.Index("loomify.model.value_head_size", m.value_head_width);
     p.Real("llm.decoder.layer_residual_scale",
            1.4f / std::sqrt(float(m.layers.size())));
+  }
+  if (layout.norm.affine_layer_norm) {
+    p.Index("loomify.model.plain_ffn_gelu",
+            layout.ffn_activation == model::FfnActivation::kGelu);
+    p.Index("loomify.model.plain_ffn_bias", layout.ffn_bias);
+    p.Index("loomify.model.classic_attention_bias", layout.output_bias);
+    p.Index("loomify.model.parallel_affine_ffn",
+            layout.norm.centered_shared_input);
   }
   if (!layers.info.empty())
     p.Lookup("loomify.config.layer_info", layers.info);
@@ -921,8 +945,9 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
       !ComputeAttentionSizes(QH, KH, low_rank ? 128 : H, low_rank ? 128 : H,
                              &sizes, nullptr) ||
       sizes.query_width > 32768 ||
-      (layout.qkv_role && (sizes.query_width < 256 || sizes.query_width % 256 ||
-                           sizes.key_width < 256 || sizes.key_width % 256)))
+      (layout.qkv_role && !layout.norm.affine_layer_norm &&
+       (sizes.query_width < 256 || sizes.query_width % 256 ||
+        sizes.key_width < 256 || sizes.key_width % 256)))
     return Fail(error, "unsupported decoder attention head geometry");
   attention = {QH, KH, sizes};
   return true;
@@ -1020,6 +1045,11 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
     for (const char *role : {"attention_post_norm", "ffn_post_norm"})
       if (!p.Tensor(l.tensors, role, E, 1, {0}, i))
         return false;
+  if (layout.norm.affine_layer_norm &&
+      (!p.Tensor(l.tensors, "input_norm_bias", E, 1, {0}, i) ||
+       (!layout.norm.centered_shared_input &&
+        !p.Tensor(l.tensors, "post_norm_bias", E, 1, {0}, i))))
+    return false;
   const auto bind_ffn = [&]() {
     if (routed) {
       if (!BindDecoderExpertLayer(p, l, m, spec, layers.ffn, layers.experts,
@@ -1036,6 +1066,16 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
         return false;
       if (!matrix_output_fits(gu.storage_tag, 2 * F))
         return Fail(error, "unsupported fused FFN matrix output geometry");
+    } else if (layout.ffn_activation != model::FfnActivation::kSwiGlu) {
+      CanonicalProjectionFacts up, down;
+      if (!p.CanonicalProjection(l.tensors, "ffn_up", E, F, i, &up) ||
+          !p.CanonicalProjection(l.tensors, "ffn_down", F, E, i, &down) ||
+          (layout.ffn_bias &&
+           (!p.Tensor(l.tensors, "ffn_up_bias", F, 1, {0}, i) ||
+            !p.Tensor(l.tensors, "ffn_down_bias", E, 1, {0}, i))))
+        return false;
+      layers.ffn.push_back({F, 0, up.storage_tag, down.storage_tag, 0,
+                            up.weight_bytes, down.weight_bytes});
     } else if (!BindCanonicalFfnProjections(p, l, E, layers.ffn))
       return false;
     return true;
@@ -1166,6 +1206,10 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
     if (!BindFusedQkvMatrices(p, l, E, sizes, layout.qkv_role,
                               layers.attention))
       return false;
+    if (layout.norm.affine_layer_norm) {
+      auto &facts = layers.attention.back();
+      facts = {facts[0], 0, 0, facts[1], facts[2], 0, 0, facts[3]};
+    }
   } else if (!BindCanonicalAttentionMatrices(p, l, E, layer_sizes,
                                              layers.attention))
     return false;
@@ -1209,6 +1253,7 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
     layers.windows.push_back({l.attention_window, enabled ? H / 2 : 0});
   if (spec.rope_schedule.disabled_every || variable_rope || factored_partial ||
       spec.checkpoint_scales || layout.norm.centered_shared_input ||
+      (layout.norm.affine_layer_norm && fixed_partial) ||
       UsesFullSoftmaxSharedFfn(spec))
     layers.rotary.push_back(
         {l.attention_window, enabled ? rw : 0,

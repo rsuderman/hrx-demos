@@ -94,13 +94,13 @@ inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,
     break;
   case 2:
   case 3:
-  case 7:
   case 20:
   case 41:
     block = 128;
     maximum = 32768;
     break;
   case 6:
+  case 7:
   case 8:
     block = 32;
     maximum = 32768;
@@ -115,7 +115,9 @@ inline bool CheckCanonicalProjection(const model::TensorRecord &tensor,
           ? 262208
           : 262144;
   if (!facts || (tensor.storage_type == 0 && output > 32768) || input < block ||
-      ((tensor.storage_type == 6 || tensor.storage_type == 8) && input < 128) ||
+      ((tensor.storage_type == 6 || tensor.storage_type == 7 ||
+        tensor.storage_type == 8) &&
+       input < 128) ||
       input > maximum || input % block || !output || output > output_limit)
     return Fail(error,
                 "unsupported canonical projection geometry: " + tensor.name);

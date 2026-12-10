@@ -49,6 +49,15 @@ template.def<@llm.decoder.prepare_attention> @llm_decoder_prepare_attention_lega
   template.return
 }
 
+template.decl @llm.decoder.qkv_projection(%packed: i1, %layer: index, %rows: index, %hidden: index, %qwidth: index, %kv: index, %qt: index, %kt: index, %vt: index, %qb: index, %kb: index, %vb: index, %ob: index, %parameters: buffer, %count: buffer, %normalized: buffer) -> (view<[%ob]xi8>, buffer, buffer, buffer)
+
+template.def<@llm.decoder.qkv_projection> @llm_decoder_qkv_projection(%packed: i1, %layer: index, %rows: index, %hidden: index, %qwidth: index, %kv: index, %qt: index, %kt: index, %vt: index, %qb: index, %kb: index, %vb: index, %ob: index, %parameters: buffer, %count: buffer, %normalized: buffer) -> (view<[%ob]xi8>, buffer, buffer, buffer) {
+  %word = index.constant 4 : offset
+  %physical_rows, %q_bytes, %qw, %kw, %vw, %ow, %q, %k, %v = template.apply<@llm.projection.matrix_attention_inputs>(%parameters, %layer, %rows, %qwidth, %kv, %word, %qb, %kb, %vb, %ob) : (buffer, index, index, index, index, offset, index, index, index, index) -> (index, offset, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, buffer, buffer, buffer)
+  template.apply<@llm.projection.matrix_qkv_input>(%packed, %rows, %hidden, %qwidth, %kv, %qt, %kt, %vt, %qb, %kb, %vb, %count, %normalized, %qw, %kw, %vw, %q, %k, %v) : (i1, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, buffer, buffer, buffer)
+  template.return %ow, %q, %k, %v : view<[%ob]xi8>, buffer, buffer, buffer
+}
+
 template.decl @llm.decoder.matrix_attention(%layer: index, %rows: index, %control_origin: offset, %hidden: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %scale: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
 
 template.decl @llm.decoder.matrix_attention_prepared(%variant: index, %layer: index, %rows: index, %control_origin: offset, %hidden: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %scale: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
@@ -64,14 +73,13 @@ template.def<@llm.decoder.matrix_attention_prepared> @llm_decoder_matrix_attenti
 template.def<@llm.decoder.matrix_attention_output> @llm_decoder_matrix_attention_output(%projection_only: i1, %packed: i1, %variant: index, %layer: index, %rows: index, %control_origin: offset, %hidden: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %map_origin: offset, %rope_step: f32, %epsilon: f32, %scale: f32, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512)] {
   %word = index.constant 4 : offset
   %qt, %kt, %vt, %ot, %qb, %kb, %vb, %ob = func.call pure @loomify.config.layer_attention(%layer) : (index) -> (index, index, index, index, index, index, index, index)
-  %physical_rows, %q_bytes, %qw, %kw, %vw, %ow, %q, %k, %v = template.apply<@llm.projection.matrix_attention_inputs>(%parameters, %layer, %rows, %qwidth, %kv, %word, %qb, %kb, %vb, %ob) : (buffer, index, index, index, index, offset, index, index, index, index) -> (index, offset, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, view<[%ob]xi8>, buffer, buffer, buffer)
+  %ow, %q, %k, %v = template.apply<@llm.decoder.qkv_projection>(%packed, %layer, %rows, %hidden, %qwidth, %kv, %qt, %kt, %vt, %qb, %kb, %vb, %ob, %parameters, %count, %normalized) : (i1, index, index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer) -> (view<[%ob]xi8>, buffer, buffer, buffer)
   %query_elements = index.mul %rows, %qwidth : index
   %query_bytes = index.scale %query_elements, %word : index, offset -> offset
   %query = buffer.alloca<global> align(256) %query_bytes : buffer
   %attended_elements = index.mul %rows, %qwidth : index
   %attended_bytes = index.scale %attended_elements, %word : index, offset -> offset
   %attended = buffer.alloca<global> align(256) %attended_bytes : buffer
-  template.apply<@llm.projection.matrix_qkv_input>(%packed, %rows, %hidden, %qwidth, %kv, %qt, %kt, %vt, %qb, %kb, %vb, %count, %normalized, %qw, %kw, %vw, %q, %k, %v) : (i1, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, view<[%kb]xi8>, view<[%vb]xi8>, buffer, buffer, buffer)
   template.apply<@llm.decoder.prepare_attention>(%variant, %layer, %rows, %control_origin, %capacity, %qwidth, %kv, %qh, %kh, %layers, %pool, %cache_base, %map_origin, %rope_step, %epsilon, %parameters, %q, %k, %v, %query, %count, %epoch, %map, %cache) : (index, index, index, offset, index, index, index, index, index, index, index, offset, offset, f32, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   %head_size = index.div %qwidth, %qh : index
   %h64 = index.constant 64 : index

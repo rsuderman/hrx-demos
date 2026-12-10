@@ -11,6 +11,13 @@ template.decl @llm.embedding.ordinary_f32(%rows: index, %hidden: index, %vocabul
 
 template.decl @llm.output.last_greedy(%capacity: index, %begin: index, %origin: offset, %hidden: index, %vocab: index, %weight_bytes: index, %policy: index, %weight_tag: index, %input: buffer, %control: buffer, %gamma: view<[%hidden]xf32>, %weight: view<[%weight_bytes]xi8>, %token: buffer)
 
+template.decl @llm.decoder.last_greedy(%capacity: index, %begin: index, %origin: offset, %hidden: index, %vocab: index, %weight_bytes: index, %policy: index, %weight_tag: index, %input: buffer, %control: buffer, %gamma: view<[%hidden]xf32>, %weight: view<[%weight_bytes]xi8>, %token: buffer, %parameters: buffer)
+
+template.def<@llm.decoder.last_greedy> @llm_decoder_last_greedy(%capacity: index, %begin: index, %origin: offset, %hidden: index, %vocab: index, %weight_bytes: index, %policy: index, %weight_tag: index, %input: buffer, %control: buffer, %gamma: view<[%hidden]xf32>, %weight: view<[%weight_bytes]xi8>, %token: buffer, %parameters: buffer) {
+  template.apply<@llm.output.last_greedy>(%capacity, %begin, %origin, %hidden, %vocab, %weight_bytes, %policy, %weight_tag, %input, %control, %gamma, %weight, %token) : (index, index, offset, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%weight_bytes]xi8>, buffer)
+  template.return
+}
+
 template.decl @llm.decoder.post_embedding(%rows: index, %width: index, %count: buffer, %residual: buffer)
 
 template.def<@llm.decoder.post_embedding> @llm_decoder_post_embedding_identity(%rows: index, %width: index, %count: buffer, %residual: buffer) {
@@ -61,7 +68,7 @@ command.def @loomify.model.execute(%rows: index) launch(%parameters: buffer, %re
   }
   %head_tag = config.get @loomify.model.output_tag : index
   %head_policy = func.call pure @loomify.model.output_policy() : () -> (index)
-  template.apply<@llm.output.last_greedy>(%rows, %zero, %zero_offset, %hidden, %vocab, %output_bytes, %head_policy, %head_tag, %residual, %count, %gamma, %weight, %selected_ids) : (index, index, offset, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%output_bytes]xi8>, buffer)
+  template.apply<@llm.decoder.last_greedy>(%rows, %zero, %zero_offset, %hidden, %vocab, %output_bytes, %head_policy, %head_tag, %residual, %count, %gamma, %weight, %selected_ids, %parameters) : (index, index, offset, index, index, index, index, index, buffer, buffer, view<[%hidden]xf32>, view<[%output_bytes]xi8>, buffer, buffer)
   command.return
 }
 

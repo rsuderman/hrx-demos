@@ -167,6 +167,23 @@ constexpr ArchitectureSpec Gemma3nDecoder() {
   s.ffn = FeedForward::kDense;
   return s;
 }
+constexpr ArchitectureSpec ClassicLayerNormDecoder(const char *family,
+                                                   FfnActivation activation,
+                                                   bool bias) {
+  ArchitectureSpec s{family,
+                     family,
+                     bias ? kBiasedAttention : AttentionSpec{},
+                     DecoderRotary::kPlain,
+                     TextVision::kNone,
+                     10000};
+  s.publication = SourcePublication::kEos;
+  s.layout.norm.affine_layer_norm = true;
+  s.layout.ffn_activation = activation;
+  s.layout.ffn_bias = bias;
+  s.layout.output_bias = bias;
+  s.mixer.require_all_tensors = true;
+  return s;
+}
 constexpr ArchitectureSpec ExaoneDecoder(const char *family, bool postnorm) {
   ArchitectureSpec s{family,
                      family,
@@ -541,6 +558,21 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        false,
        false,
        true},
+      [] {
+        auto s = ClassicLayerNormDecoder("falcon", FfnActivation::kGelu, false);
+        s.geometry.head_width = 64;
+        s.layout.norm.centered_shared_input = true;
+        s.layout.qkv_role = "query_key_value";
+        s.mixer.optional_neox_frequencies = true;
+        return s;
+      }(),
+      ClassicLayerNormDecoder("starcoder2", FfnActivation::kGelu, true),
+      [] {
+        auto s = ClassicLayerNormDecoder("nemotron",
+                                         FfnActivation::kReluSquared, false);
+        s.rope_schedule.layers = LayerRope::kFixedPartial;
+        return s;
+      }(),
       SeedOssDecoder(),
       ExaoneDecoder("exaone", false),
       ExaoneDecoder("exaone4", true),
@@ -606,6 +638,9 @@ const char *DecoderTensorSuffix(std::string_view role, bool layer,
     if (const auto *suffix = GatedDeltaTensorSuffix(role, layer))
       return suffix;
   if (!layer) {
+    if (spec && spec->layout.norm.affine_layer_norm &&
+        role == "output_norm_bias")
+      return "output_norm.bias";
     if (spec && role == "output_norm" && spec->layout.norm.output_suffix)
       return spec->layout.norm.output_suffix;
     if (spec &&
@@ -650,6 +685,18 @@ const char *DecoderTensorSuffix(std::string_view role, bool layer,
   }
   if (role == (spec ? spec->layout.norm.post_role : "post_norm"))
     return spec ? spec->layout.norm.post_suffix : "ffn_norm.weight";
+  if (spec && spec->layout.norm.affine_layer_norm) {
+    if (role == "input_norm_bias")
+      return "attn_norm.bias";
+    if (role == "post_norm_bias")
+      return "ffn_norm.bias";
+  }
+  if (spec && spec->layout.ffn_bias) {
+    if (role == "ffn_up_bias")
+      return "ffn_up.bias";
+    if (role == "ffn_down_bias")
+      return "ffn_down.bias";
+  }
   if (spec && spec->layout.attention_sink && role == "attention_sink")
     return "attn_sinks.weight";
   if (spec && spec->layout.output_bias && role == "attention_output_bias")
@@ -711,6 +758,11 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
   for (auto &d : m.layers) {
     if (!layout.norm.post_only) {
       l.Bind(m, d.tensors, "input_norm", {m.embedding_width}, d.index);
+      if (layout.norm.affine_layer_norm) {
+        l.Bind(m, d.tensors, "input_norm_bias", {m.embedding_width}, d.index);
+        if (!layout.norm.centered_shared_input)
+          l.Bind(m, d.tensors, "post_norm_bias", {m.embedding_width}, d.index);
+      }
       if (attention.geometry != AttentionGeometry::kLowRank &&
           !layout.norm.centered_shared_input)
         l.Bind(m, d.tensors, layout.norm.post_role, {m.embedding_width},
@@ -1182,6 +1234,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   if (localwidth > m.key_head_width || localwidth % 2)
     l.Fail("invalid local RoPE width");
   BindGlobals(l, m);
+  if (spec.layout.norm.affine_layer_norm)
+    l.Bind(m, m.globals, "output_norm_bias", {m.embedding_width});
   if (mixed)
     BindPaddedDecoderGlobals(l, m);
   if (taps) {
@@ -1259,6 +1313,15 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
              {m.embedding_width, Product(2, d.feed_forward_width)}, d.index);
       l.Bind(m, d.tensors, "ffn_down",
              {d.feed_forward_width, m.embedding_width}, d.index);
+    } else if (spec.layout.ffn_activation != FfnActivation::kSwiGlu) {
+      l.Bind(m, d.tensors, "ffn_up", {m.embedding_width, d.feed_forward_width},
+             d.index);
+      l.Bind(m, d.tensors, "ffn_down",
+             {d.feed_forward_width, m.embedding_width}, d.index);
+      if (spec.layout.ffn_bias) {
+        l.Bind(m, d.tensors, "ffn_up_bias", {d.feed_forward_width}, d.index);
+        l.Bind(m, d.tensors, "ffn_down_bias", {m.embedding_width}, d.index);
+      }
     } else {
       BindFeedForward(l, m, d);
     }
@@ -1277,10 +1340,11 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
         for (const auto &b : layer.tensors)
           bound |= b.tensor.name == t.name;
       if (!bound)
-        l.Fail("unsupported hybrid decoder tensor: " + t.name);
+        l.Fail("unsupported decoder tensor: " + t.name);
     }
     if ((spec.layout.norm.sandwich || spec.attention.projection_norm ||
-         spec.layout.norm.centered_shared_input) &&
+         (spec.layout.norm.centered_shared_input &&
+          !spec.layout.norm.affine_layer_norm)) &&
         !spec.attention.qkv_bias && t.name.find(".bias") != std::string::npos) {
       const bool correction =
           spec.expert_correction_role &&

@@ -5,6 +5,8 @@ load("//build_tools:loom_merge.bzl", "loom_merge")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "affine_layer.loom",
+    "project_fused_qkv.loom",
     "model.loom",
     "layer.loom",
     "ffn.loom",

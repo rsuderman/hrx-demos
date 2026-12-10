@@ -1,6 +1,6 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-// Periodic NoPE callers supply the layer rotary schedule.
+// The layer rotary schedule supplies the active prefix width and enables NoPE.
 func.decl pure @loomify.config.layer_rotary(%layer: index) -> (index, index, f32)
 
 template.decl @llm.decoder.prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer)
@@ -13,8 +13,7 @@ template.def<@llm.decoder.prepare_qkv> @llm_decoder_prepare_periodic_qkv(%layer:
   %enabled = index.cmp ne, %width, %zero : index
   %adjacent = config.get @loomify.model.rope_adjacent : index
   %adjacent_layout = index.cmp ne, %adjacent, %zero : index
-  %rotary = index.constant 128 : index
-  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %qh](%capacity, %step, %rotary, %enabled, %adjacent_layout, %control_origin, %epoch, %q, %query) : [index, index](index, f32, index, i1, i1, offset, buffer, buffer, buffer)
-  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %kh](%capacity, %step, %rotary, %enabled, %adjacent_layout, %control_origin, %epoch, %k, %key) : [index, index](index, f32, index, i1, i1, offset, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %qh](%capacity, %step, %width, %enabled, %adjacent_layout, %control_origin, %epoch, %q, %query) : [index, index](index, f32, index, i1, i1, offset, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %kh](%capacity, %step, %width, %enabled, %adjacent_layout, %control_origin, %epoch, %k, %key) : [index, index](index, f32, index, i1, i1, offset, buffer, buffer, buffer)
   template.return
 }

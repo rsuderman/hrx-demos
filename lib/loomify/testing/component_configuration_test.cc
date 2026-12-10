@@ -95,21 +95,21 @@ TEST(ComponentConfigurationTest, F32ProjectionRetainsRawMatrixBounds) {
 }
 
 TEST(ComponentConfigurationTest, Q5AndQ8AdmitCanonicalPacketTailsOnly) {
-  for (auto tag : {6u, 8u})
-    for (auto width : {160u, 224u, 2880u}) {
+  for (auto tag : {6u, 7u, 8u})
+    for (auto width : {160u, 224u, 2880u, 4544u}) {
       CanonicalProjectionFacts facts{};
       auto t = Encoded(tag, width, 7);
       EXPECT_TRUE(CheckCanonicalProjection(t, width, 7, &facts, nullptr));
       t.byte_size--;
       EXPECT_FALSE(CheckCanonicalProjection(t, width, 7, &facts, nullptr));
     }
-  for (auto tag : {6u, 8u}) {
+  for (auto tag : {6u, 7u, 8u}) {
     CanonicalProjectionFacts facts{};
     EXPECT_FALSE(
         CheckCanonicalProjection(Encoded(tag, 64, 7), 64, 7, &facts, nullptr));
   }
-  for (auto tag : {2u, 3u, 7u, 20u}) {
-    for (auto width : {160u, 224u, 2880u}) {
+  for (auto tag : {2u, 3u, 20u}) {
+    for (auto width : {160u, 224u, 2880u, 4544u}) {
       CanonicalProjectionFacts facts{};
       const auto t = Encoded(tag, width, 7);
       std::string error;

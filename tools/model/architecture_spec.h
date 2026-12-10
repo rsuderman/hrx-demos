@@ -60,9 +60,11 @@ struct NormSpec {
   std::optional<double> epsilon;
   bool post_only = false;
   bool centered_shared_input = false;
+  bool affine_layer_norm = false;
 
   bool HasPostBranchNorms() const { return sandwich || post_only; }
 };
+enum class FfnActivation { kSwiGlu, kGelu, kReluSquared };
 struct DecoderLayout {
   const char *qkv_role = nullptr;
   bool fused_ffn = false;
@@ -70,6 +72,8 @@ struct DecoderLayout {
   NormSpec norm;
   bool canonical_qkv = false;
   bool attention_sink = false, output_bias = false;
+  FfnActivation ffn_activation = FfnActivation::kSwiGlu;
+  bool ffn_bias = false;
 };
 enum class ArithmeticMode {
   kCompatibleQ8,

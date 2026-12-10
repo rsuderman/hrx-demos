@@ -1,0 +1,54 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+kernel.def @llm.decoder.activate_ffn(%rows0: index, %width0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %width = index.assume %width0 [range(%width0, 1, 32768)] : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  %bias = index.constant 255 : index
+  %rounded = index.add %width, %bias : index
+  %groups = index.div %rounded, %threads : index
+  kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%width0: index, %gelu: i1, %biased: i1, %count: buffer, %bias: buffer, %projection: buffer) {
+  %width = index.assume %width0 [range(%width0, 1, 32768)] : index
+  %rows = kernel.workgroup.count<y> : index
+  %row0 = kernel.workgroup.id<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  scf.if %active {
+    %group = kernel.workgroup.id<x> : index
+    %lane = kernel.workitem.id<x> : index
+    %threads = index.constant 256 : index
+    %base = index.mul %group, %threads : index
+    %column0 = index.add %base, %lane : index
+    %inside = index.cmp ult, %column0, %width : index
+    scf.if %inside {
+      %column = index.assume %column0 [range(%column0, 0, 32767), lt(%column0, %width)] : index
+      %origin = index.constant 0 : offset
+      %b = buffer.view %bias[%origin] : buffer -> view<[%width]xf32>
+      %p = buffer.view %projection[%origin] : buffer -> view<[%rows]x[%width]xf32>
+      %raw = view.load %p[%row, %column] : view<[%rows]x[%width]xf32> -> f32
+      %input = scf.if %biased -> (f32) {
+        %bias_value = view.load %b[%column] : view<[%width]xf32> -> f32
+        %shifted = scalar.addf %raw, %bias_value : f32
+        scf.yield %shifted : f32
+      } else {
+        scf.yield %raw : f32
+      }
+      %value = scf.if %gelu -> (f32) {
+        %activated = scalar.geluf<tanh, afn> %input : f32
+        scf.yield %activated : f32
+      } else {
+        %zero = scalar.constant 0.0 : f32
+        %positive = scalar.cmpf ogt, %input, %zero : f32
+        %relu = scf.select %positive, %input, %zero : f32
+        %square = scalar.mulf %relu, %relu : f32
+        scf.yield %square : f32
+      }
+      view.store %value, %p[%row, %column] : f32, view<[%rows]x[%width]xf32>
+    }
+  }
+  kernel.return
+}

@@ -1,0 +1,32 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+func.decl pure @llm.projection.matrix_output_rows(%rows: index) -> (index)
+
+kernel.decl @llm.decoder.split_qkv(%rows: index, %qwidth: index, %kv: index) launch(%qwidth_arg: index, %kv_arg: index, %count: buffer, %fused: buffer, %q: buffer, %k: buffer, %v: buffer)
+
+template.decl @llm.projection.matrix(%rows: index, %input_width: index, %output_width: index, %tag: index, %bytes: index, %count: buffer, %input: buffer, %weight: view<[%bytes]xi8>, %output: buffer)
+
+template.decl @llm.decoder.qkv_projection(%packed: i1, %layer: index, %rows: index, %hidden: index, %qwidth: index, %kv: index, %qt: index, %kt: index, %vt: index, %qb: index, %kb: index, %vb: index, %ob: index, %parameters: buffer, %count: buffer, %normalized: buffer) -> (view<[%ob]xi8>, buffer, buffer, buffer)
+
+template.def<@llm.decoder.qkv_projection> priority(10) @llm_decoder_project_fused_qkv(%packed: i1, %layer: index, %rows: index, %hidden: index, %qwidth: index, %kv: index, %qt: index, %kt: index, %vt: index, %qb: index, %kb: index, %vb: index, %ob: index, %parameters: buffer, %count: buffer, %normalized: buffer) -> (view<[%ob]xi8>, buffer, buffer, buffer) {
+  %qkv = command.parameter %parameters, "blk.{}.attn_qkv.weight"[%layer] : view<[%qb]xi8>
+  %ow = command.parameter %parameters, "blk.{}.attn_output.weight"[%layer] : view<[%ob]xi8>
+  %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %word = index.constant 4 : offset
+  %two = index.constant 2 : index
+  %twokv = index.mul %kv, %two : index
+  %width = index.add %qwidth, %twokv : index
+  %elements = index.mul %physical, %width : index
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %fused = buffer.alloca<global> align(256) %bytes : buffer
+  %query_elements = index.mul %rows, %qwidth : index
+  %query_bytes = index.scale %query_elements, %word : index, offset -> offset
+  %q = buffer.alloca<global> align(256) %query_bytes : buffer
+  %kv_elements = index.mul %rows, %kv : index
+  %kv_bytes = index.scale %kv_elements, %word : index, offset -> offset
+  %k = buffer.alloca<global> align(256) %kv_bytes : buffer
+  %v = buffer.alloca<global> align(256) %kv_bytes : buffer
+  template.apply<@llm.projection.matrix>(%rows, %hidden, %width, %qt, %qb, %count, %normalized, %qkv, %fused) : (index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, buffer)
+  kernel.launch @llm.decoder.split_qkv[%rows, %qwidth, %kv](%qwidth, %kv, %count, %fused, %q, %k, %v) : [index, index, index](index, index, buffer, buffer, buffer, buffer, buffer)
+  template.return %ow, %q, %k, %v : view<[%ob]xi8>, buffer, buffer, buffer
+}
