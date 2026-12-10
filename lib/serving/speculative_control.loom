@@ -200,37 +200,3 @@ func.def public @loomify.speculation.epoch(%control_state: buffer, %workload: i3
   }
   func.return %completion : i64
 }
-
-// Fixed Loom Serve ABI adapters. The model-family plan owns packet layout;
-// this file owns the public control roots so their signatures cannot drift
-// from the service contract independently of dispatch behavior.
-func.decl @loomify.speculation.encode_state(%bindings: buffer, %count: i32, %origins: buffer)
-
-func.decl @loomify.speculation.encode_epoch(%control_state: buffer, %plan: buffer, %inputs: buffer, %media_plan: buffer, %first_count: i32, %next_count: i32, %input_count: i32, %first_media_count: i32, %next_media_count: i32, %first_packet_capacity: i32, %next_packet_capacity: i32, %eos: i32, %metadata: buffer, %tokens: buffer) -> (i32, buffer, i64, i64)
-
-func.decl @loomify.speculation.publish_epoch(%control_state: buffer, %plan: buffer, %media_plan: buffer, %count: i32, %first_media_count: i32, %next_media_count: i32, %verified: i32, %continues: i32, %next_speculative: buffer, %ordinary: buffer, %first_results: buffer, %next_results: buffer, %progress: buffer, %proposal_counts: buffer)
-
-func.def public @encode_state(%bindings: buffer, %count: i32, %origins: buffer) {
-  func.call @loomify.speculation.encode_state(%bindings, %count, %origins) : (buffer, i32, buffer)
-  func.return
-}
-
-func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: buffer, %media_plan: buffer, %first_count: i32, %next_count: i32, %input_count: i32, %first_media_count: i32, %next_media_count: i32, %first_packet_capacity: i32, %next_packet_capacity: i32, %eos: i32, %metadata: buffer, %tokens: buffer) -> (i32, buffer, i64, i64) {
-  %outputs, %transfers, %offset, %length = func.call @loomify.speculation.encode_epoch(%control_state, %plan, %inputs, %media_plan, %first_count, %next_count, %input_count, %first_media_count, %next_media_count, %first_packet_capacity, %next_packet_capacity, %eos, %metadata, %tokens) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer) -> (i32, buffer, i64, i64)
-  func.return %outputs, %transfers, %offset, %length : i32, buffer, i64, i64
-}
-
-func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_plan: buffer, %count: i32, %first_media_count: i32, %next_media_count: i32, %verified: i32, %continues: i32, %next_speculative: buffer, %ordinary: buffer, %first_results: buffer, %next_results: buffer, %progress: buffer, %proposal_counts: buffer) {
-  func.call @loomify.speculation.publish_epoch(%control_state, %plan, %media_plan, %count, %first_media_count, %next_media_count, %verified, %continues, %next_speculative, %ordinary, %first_results, %next_results, %progress, %proposal_counts) : (buffer, buffer, buffer, i32, i32, i32, i32, i32, buffer, buffer, buffer, buffer, buffer, buffer)
-  func.return
-}
-
-func.def public @step(%state: buffer, %initialize: i32, %source_position: i32, %input_count: i32, %residual: ptr<@HalBuffer>, %control: ptr<@HalBuffer>, %native_slot: ptr<@HalBuffer>, %attention: ptr<@HalBuffer>, %tokens: ptr<@HalBuffer>, %progress: ptr<@HalBuffer>) -> (i64, i32) {
-  %completion, %next = func.call @loomify.speculation.step(%state, %initialize, %source_position, %input_count, %residual, %control, %native_slot, %attention, %tokens, %progress) : (buffer, i32, i32, i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64, i32)
-  func.return %completion, %next : i64, i32
-}
-
-func.def public @epoch(%control_state: buffer, %workload: i32, %proposes: i32, %verifies: i32, %span_count: i32, %output_count: i32, %next_span_count: i32, %next_workload: i32, %next_proposes: i32, %first_media_count: i32, %next_media_count: i32, %residual: ptr<@HalBuffer>, %metadata: ptr<@HalBuffer>, %origins: ptr<@HalBuffer>, %state: ptr<@HalBuffer>, %tokens: ptr<@HalBuffer>, %outputs: ptr<@HalBuffer>, %carry: ptr<@HalBuffer>, %committed: ptr<@HalBuffer>, %results: ptr<@HalBuffer>, %draft_cache: ptr<@HalBuffer>, %draft_origins: ptr<@HalBuffer>, %next_results: ptr<@HalBuffer>) -> (i64) {
-  %completion = func.call @loomify.speculation.epoch(%control_state, %workload, %proposes, %verifies, %span_count, %output_count, %next_span_count, %next_workload, %next_proposes, %first_media_count, %next_media_count, %residual, %metadata, %origins, %state, %tokens, %outputs, %carry, %committed, %results, %draft_cache, %draft_origins, %next_results) : (buffer, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
-  func.return %completion : i64
-}

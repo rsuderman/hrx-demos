@@ -1,0 +1,152 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// QSA index rollback primitive used by Qwen4 speculative verification.
+
+config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]
+
+config.decl @loomify.model.context_capacity : %v: index where [range(%v, 64, 262144), multiple_of(%v, 64)]
+
+config.decl @qwen4exp.model.verification_width : %v: index where [range(%v, 0, 8)]
+
+config.decl @qwen4exp.model.packet_capacity : %v: index where [range(%v, 2, 32768)]
+
+func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
+
+func.decl @qwen4exp_span_count(%epoch: buffer) -> (index)
+
+func.decl @qwen4exp_qsa_token_binding(%mapping: buffer, %token: index) -> (index, index, index, index)
+
+func.decl @qwen4exp_qsa_physical_token(%rows: buffer, %row: index, %position: index) -> (index)
+
+func.decl @qwen4exp_qsa_cache_origin(%rows: buffer, %row: index, %plane_origin: offset) -> (offset)
+
+func.decl @qwen4exp_qsa_span_publishes(%verification: index, %epoch: buffer, %span: index) -> (i1)
+
+// One snapshot row holds a completed four-token index block. One extra
+// workgroup saves the partial block for the admitted single resident row.
+// K/V rows beyond the accepted frontier remain invisible.
+kernel.def @qwen4exp_qsa_index_block_transaction() {
+  %T = config.get @loomify.model.token_capacity : index
+  %threads = index.constant 64 : index
+  %one = index.constant 1 : index
+  %groups = index.add %T, %one : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%restore: i1, %layer_origin: offset, %snapshot_origin: offset, %epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer) {
+  %bounded_layer_origin = index.assume %layer_origin [range(%layer_origin, 0, 1099511627776)] : offset
+  %bounded_snapshot_origin = index.assume %snapshot_origin [range(%snapshot_origin, 0, 1099511627776)] : offset
+  %token_value = kernel.workgroup.id<x> : index
+  %T = config.get @loomify.model.token_capacity : index
+  %end = func.call @qwen4exp_token_count(%epoch, %T) : (buffer, index) -> (index)
+  %active = index.cmp ult, %token_value, %end : index
+  scf.if %active {
+    %token = index.assume %token_value [range(%token_value, 0, 32767), lt(%token_value, %T)] : index
+    %position, %row, %begin, %first = func.call @qwen4exp_qsa_token_binding(%mapping, %token) : (buffer, index) -> (index, index, index, index)
+    %origin = index.constant 16 : offset
+    %map = buffer.view %mapping[%origin] : buffer -> view<[%T]x4xi32>
+    %span_word = view.load %map[%token, 3] : view<[%T]x4xi32> -> i32
+    %span_value = index.cast %span_word : i32 to index
+    %span = index.assume %span_value [range(%span_value, 0, 32767), lt(%span_value, %T)] : index
+    %width = config.get @qwen4exp.model.verification_width : index
+    %known = func.call @qwen4exp_qsa_span_publishes(%width, %epoch, %span) : (index, buffer, index) -> (i1)
+    %four = index.constant 4 : index
+    %three = index.constant 3 : index
+    %member = index.rem %position, %four : index
+    %complete = index.cmp eq, %member, %three : index
+    %yes = scalar.constant true : i1
+    %speculative = scalar.xori %known, %yes : i1
+    // Save every speculative completed block. Restore only spans that did not
+    // accept the entire verification width; a fully accepted QSA block is
+    // already the committed state.
+    %transactional = func.call @qwen4exp_qsa_keep_snapshot(%restore, %width, %span, %accepted) : (i1, index, index, buffer) -> (i1)
+    %candidate = scalar.andi %speculative, %complete : i1
+    %copy = scalar.andi %candidate, %transactional : i1
+    scf.if %copy {
+      %logical = index.sub %position, %three : index
+      %physical_value = func.call @qwen4exp_qsa_physical_token(%rows, %row, %logical) : (buffer, index, index) -> (index)
+      %C = config.get @loomify.model.context_capacity : index
+      %physical = index.assume %physical_value [range(%physical_value, 0, 262143), lt(%physical_value, %C)] : index
+      %block = index.div %physical, %four : index
+      %index_stride = index.constant 2048 : offset
+      %index_relative = index.scale %C, %index_stride : index, offset -> offset
+      %index_origin = index.add %bounded_layer_origin, %index_relative : offset
+      %base = func.call @qwen4exp_qsa_cache_origin(%rows, %row, %index_origin) : (buffer, index, offset) -> (offset)
+      %block_bytes = index.constant 256 : offset
+      %block_relative = index.scale %block, %block_bytes : index, offset -> offset
+      %state_origin = index.add %base, %block_relative : offset
+      %token_relative = index.scale %token, %block_bytes : index, offset -> offset
+      %saved_origin = index.add %bounded_snapshot_origin, %token_relative : offset
+      %word = kernel.workitem.id<x> : index
+      %source = scf.select %restore, %snapshot, %state : buffer
+      %target = scf.select %restore, %state, %snapshot : buffer
+      %source_origin_value = scf.select %restore, %saved_origin, %state_origin : offset
+      %target_origin_value = scf.select %restore, %state_origin, %saved_origin : offset
+      %source_origin = index.assume %source_origin_value [range(%source_origin_value, 0, 1099511627776)] : offset
+      %target_origin = index.assume %target_origin_value [range(%target_origin_value, 0, 1099511627776)] : offset
+      %input = buffer.view %source[%source_origin] : buffer -> view<64xi32>
+      %output = buffer.view %target[%target_origin] : buffer -> view<64xi32>
+      %value = view.load %input[%word] : view<64xi32> -> i32
+      view.store %value, %output[%word] : i32, view<64xi32>
+    }
+  }
+  %tail_group = index.cmp eq, %token_value, %T : index
+  %spans = func.call @qwen4exp_span_count(%epoch) : (buffer) -> (index)
+  %zero = index.constant 0 : index
+  %has_span = index.cmp ugt, %spans, %zero : index
+  %tail_active = scalar.andi %tail_group, %has_span : i1
+  scf.if %tail_active {
+    %width = config.get @qwen4exp.model.verification_width : index
+    %known = func.call @qwen4exp_qsa_span_publishes(%width, %epoch, %zero) : (index, buffer, index) -> (i1)
+    %yes = scalar.constant true : i1
+    %speculative = scalar.xori %known, %yes : i1
+    %transactional = func.call @qwen4exp_qsa_keep_snapshot(%restore, %width, %zero, %accepted) : (i1, index, index, buffer) -> (i1)
+    %copy = scalar.andi %speculative, %transactional : i1
+    scf.if %copy {
+      %descriptor_origin = index.constant 12 : offset
+      %record = buffer.view %epoch[%descriptor_origin] : buffer -> view<6xi32>
+      %row_word = view.load %record[3] : view<6xi32> -> i32
+      %row_value = index.cast %row_word : i32 to index
+      %row = index.assume %row_value [range(%row_value, 0, 0)] : index
+      %C = config.get @loomify.model.context_capacity : index
+      %cache_stride = index.constant 2112 : offset
+      %tail_relative = index.scale %C, %cache_stride : index, offset -> offset
+      %layer_tail = index.add %bounded_layer_origin, %tail_relative : offset
+      %tail = func.call @qwen4exp_qsa_cache_origin(%rows, %row, %layer_tail) : (buffer, index, offset) -> (offset)
+      %block_bytes = index.constant 256 : offset
+      %saved_relative = index.scale %T, %block_bytes : index, offset -> offset
+      %saved = index.add %bounded_snapshot_origin, %saved_relative : offset
+      %source = scf.select %restore, %snapshot, %state : buffer
+      %target = scf.select %restore, %state, %snapshot : buffer
+      %source_value = scf.select %restore, %saved, %tail : offset
+      %target_value = scf.select %restore, %tail, %saved : offset
+      %source_origin = index.assume %source_value [range(%source_value, 0, 1099511627776)] : offset
+      %target_origin = index.assume %target_value [range(%target_value, 0, 1099511627776)] : offset
+      %input = buffer.view %source[%source_origin] : buffer -> view<3x64xi32>
+      %output = buffer.view %target[%target_origin] : buffer -> view<3x64xi32>
+      %word = kernel.workitem.id<x> : index
+      %one = index.constant 1 : index
+      %three = index.constant 3 : index
+      scf.for %slot = [%zero to %three step %one] unroll {
+        %value = view.load %input[%slot, %word] : view<3x64xi32> -> i32
+        view.store %value, %output[%slot, %word] : i32, view<3x64xi32>
+      }
+    }
+  }
+  kernel.return
+}
+
+func.def readonly inline @qwen4exp_qsa_keep_snapshot(%restore: i1, %width: index, %span: index, %accepted: buffer) -> (i1) {
+  %transactional = scf.if %restore -> (i1) {
+    %P = config.get @qwen4exp.model.packet_capacity : index
+    %bounded_span = index.assume %span [range(%span, 0, 32767), lt(%span, %P)] : index
+    %descriptor_origin = index.constant 12 : offset
+    %records = buffer.view %accepted[%descriptor_origin] : buffer -> view<[%P]x6xi32>
+    %consumed = view.load %records[%bounded_span, 0] : view<[%P]x6xi32> -> i32
+    %width32 = index.cast %width : index to i32
+    %partial = scalar.cmpi ne, %consumed, %width32 : i32
+    scf.yield %partial : i1
+  } else {
+    %yes = scalar.constant true : i1
+    scf.yield %yes : i1
+  }
+  func.return %transactional : i1
+}

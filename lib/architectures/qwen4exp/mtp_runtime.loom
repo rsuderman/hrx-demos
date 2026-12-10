@@ -1,0 +1,365 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// Recursive Qwen4 MTP proposal and accepted-target catch-up.
+
+config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]
+
+config.decl @loomify.model.hidden_size : index
+
+config.decl @qwen4exp.model.embedding_weight_bytes : index
+
+config.decl @qwen4exp.model.output_weight_bytes : index
+
+config.decl @qwen4exp.model.predictor_layer : index
+
+config.decl @qwen4exp.model.packet_capacity : %v: index where [range(%v, 2, 32768)]
+
+config.decl @qwen4exp.model.predictor_enabled : %enabled: index where [range(%enabled, 0, 1)]
+
+config.decl @qwen4exp.model.draft_depth : %v: index where [range(%v, 0, 7)]
+
+config.decl @qwen4exp.model.qsa_layer_state_bytes : i64
+
+func.decl @qwen4exp_span_count(%epoch: buffer) -> (index)
+
+func.decl pure @qwen4exp.config.nextn_embedding_norm(%layer: index) -> (index, index)
+
+kernel.decl @qwen4exp_map_tokens() launch(%epoch: buffer, %mapping: buffer)
+
+kernel.decl @qwen38_mtp_proposal_prepare() launch(%mixed_inputs: index, %target_capacity: index, %draft_capacity: index, %epoch: buffer, %target_tokens: buffer, %draft: buffer, %origins: buffer, %draft_tokens: buffer)
+
+kernel.decl @qwen38_mtp_proposal_advance(%round: index) launch(%mixed_inputs: index, %round_value: index, %target_capacity: index, %draft_capacity: index, %draft: buffer, %origins: buffer, %predictions: buffer, %draft_tokens: buffer, %target_tokens: buffer)
+
+command.decl @qwen4exp_mtp_input() launch(%embedding_parameters: buffer, %predictor_parameters: buffer, %epoch: buffer, %ids: buffer, %hidden: buffer, %residual: buffer)
+
+command.decl @qwen4exp_mtp_layer() launch(%parameters: buffer, %epoch: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %residual: buffer, %output: buffer)
+
+command.decl @qwen4exp_mtp_head() launch(%predictor_parameters: buffer, %output_parameters: buffer, %epoch: buffer, %residual: buffer, %ids: buffer)
+
+kernel.def @qwen4exp_copy_predictor_cache() {
+  %bytes64_value = config.get @qwen4exp.model.qsa_layer_state_bytes : i64
+  %bytes64 = scalar.assume %bytes64_value [range(%bytes64_value, 0, 9223372036854775807)] : i64
+  %bytes = index.cast %bytes64 : i64 to index
+  %packet_bytes = index.constant 16 : index
+  %tail = index.constant 15 : index
+  %padded = index.add %bytes, %tail : index
+  %packets = index.div %padded, %packet_bytes : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  %rounding = index.constant 255 : index
+  %rounded = index.add %packets, %rounding : index
+  %groups = index.div %rounded, %threads : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%source: buffer, %target: buffer) {
+  %bytes64_value = config.get @qwen4exp.model.qsa_layer_state_bytes : i64
+  %bytes64 = scalar.assume %bytes64_value [range(%bytes64_value, 0, 9223372036854775807)] : i64
+  %bytes = index.cast %bytes64 : i64 to index
+  %packet_bytes = index.constant 16 : index
+  %tail = index.constant 15 : index
+  %padded = index.add %bytes, %tail : index
+  %packets = index.div %padded, %packet_bytes : index
+  %group = kernel.workgroup.id<x> : index
+  %thread = kernel.workitem.id<x> : index
+  %threads = index.constant 256 : index
+  %packet = index.madd %group, %threads, %thread : index
+  %active = index.cmp ult, %packet, %packets : index
+  scf.if %active {
+    %origin = index.constant 0 : offset
+    %input = buffer.view %source[%origin] : buffer -> view<[%packets]x4xi32>
+    %output = buffer.view %target[%origin] : buffer -> view<[%packets]x4xi32>
+    %zero = index.constant 0 : index
+    %value = vector.load %input[%packet, %zero] : view<[%packets]x4xi32> -> vector<4xi32>
+    vector.store %value, %output[%packet, %zero] : vector<4xi32>, view<[%packets]x4xi32>
+  }
+  kernel.return
+}
+
+kernel.def @qwen4exp_copy_hidden() {
+  %T = config.get @loomify.model.token_capacity : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%T, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch: buffer, %source: buffer, %target: buffer) {
+  %T = config.get @loomify.model.token_capacity : index
+  %row_value = kernel.workgroup.id<x> : index
+  %row = index.assume %row_value [range(%row_value, 0, 32767), lt(%row_value, %T)] : index
+  %count = func.call @qwen4exp_span_count(%epoch) : (buffer) -> (index)
+  %active = index.cmp ult, %row, %count : index
+  %thread = kernel.workitem.id<x> : index
+  scf.if %active {
+    %E = config.get @loomify.model.hidden_size : index
+    %four = index.constant 4 : index
+    %R = index.mul %E, %four : index
+    %pack = index.constant 8 : index
+    %packets = index.div %R, %pack : index
+    %origin = index.constant 0 : offset
+    %input = buffer.view %source[%origin] : buffer -> view<[%T]x[%packets]x8xbf16>
+    %output = buffer.view %target[%origin] : buffer -> view<[%T]x[%packets]x8xbf16>
+    %zero = index.constant 0 : index
+    %stride = index.constant 256 : index
+    scf.for %packet = [%thread to %packets step %stride] {
+      %value = vector.load %input[%row, %packet, %zero] : view<[%T]x[%packets]x8xbf16> -> vector<8xbf16>
+      vector.store %value, %output[%row, %packet, %zero] : vector<8xbf16>, view<[%T]x[%packets]x8xbf16>
+    }
+  }
+  kernel.return
+}
+
+// Carry is one four-stream target hidden row per resident. Proposal spans are
+// one token wide, so each compact slot restores exactly one committed row.
+kernel.def @qwen4exp_mtp_restore_hidden() {
+  %T = config.get @loomify.model.token_capacity : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%T, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch: buffer, %carry: buffer, %hidden: buffer) {
+  %span_value = kernel.workgroup.id<x> : index
+  %T = config.get @loomify.model.token_capacity : index
+  %span = index.assume %span_value [range(%span_value, 0, 32767), lt(%span_value, %T)] : index
+  %count = func.call @qwen4exp_span_count(%epoch) : (buffer) -> (index)
+  %active = index.cmp ult, %span, %count : index
+  scf.if %active {
+    %header = index.constant 12 : offset
+    %record_bytes = index.constant 24 : offset
+    %relative = index.scale %span, %record_bytes : index, offset -> offset
+    %record_origin = index.add %header, %relative : offset
+    %record = buffer.view %epoch[%record_origin] : buffer -> view<6xi32>
+    %begin_word = view.load %record[2] : view<6xi32> -> i32
+    %row_word = view.load %record[3] : view<6xi32> -> i32
+    %begin_value = index.cast %begin_word : i32 to index
+    %row_value = index.cast %row_word : i32 to index
+    %begin = index.assume %begin_value [range(%begin_value, 0, 32767), lt(%begin_value, %T)] : index
+    // Qwen4 currently admits one serving row; carry has one row accordingly.
+    %row = index.assume %row_value [range(%row_value, 0, 0)] : index
+    %E = config.get @loomify.model.hidden_size : index
+    %four = index.constant 4 : index
+    %R = index.mul %E, %four : index
+    %pack = index.constant 8 : index
+    %packets = index.div %R, %pack : index
+    %input_origin = index.constant 0 : offset
+    %inputs = buffer.view %carry[%input_origin] : buffer -> view<1x[%packets]x8xbf16>
+    %outputs = buffer.view %hidden[%input_origin] : buffer -> view<[%T]x[%packets]x8xbf16>
+    %thread = kernel.workitem.id<x> : index
+    %stride = index.constant 256 : index
+    %zero = index.constant 0 : index
+    scf.for %packet = [%thread to %packets step %stride] {
+      %value = vector.load %inputs[%row, %packet, %zero] : view<1x[%packets]x8xbf16> -> vector<8xbf16>
+      vector.store %value, %outputs[%begin, %packet, %zero] : vector<8xbf16>, view<[%T]x[%packets]x8xbf16>
+    }
+  }
+  kernel.return
+}
+
+// Accepted target rows feed the predictor with prior target hidden: committed
+// carry for the first row, then the immediately preceding accepted row.
+kernel.def @qwen4exp_mtp_warm_inputs() {
+  %P = config.get @qwen4exp.model.packet_capacity : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%P, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%accepted: buffer, %target_hidden: buffer, %target_tokens: buffer, %carry: buffer, %ids: buffer, %hidden: buffer) {
+  %span_value = kernel.workgroup.id<x> : index
+  %P = config.get @qwen4exp.model.packet_capacity : index
+  %span = index.assume %span_value [range(%span_value, 0, 32767), lt(%span_value, %P)] : index
+  %count = func.call @qwen4exp_span_count(%accepted) : (buffer) -> (index)
+  %active = index.cmp ult, %span, %count : index
+  scf.if %active {
+    %header = index.constant 12 : offset
+    %record_bytes = index.constant 24 : offset
+    %relative_origin = index.scale %span, %record_bytes : index, offset -> offset
+    %record_origin = index.add %header, %relative_origin : offset
+    %record = buffer.view %accepted[%record_origin] : buffer -> view<6xi32>
+    %length_word = view.load %record[0] : view<6xi32> -> i32
+    %begin_word = view.load %record[2] : view<6xi32> -> i32
+    %row_word = view.load %record[3] : view<6xi32> -> i32
+    %length_value = index.cast %length_word : i32 to index
+    %begin_value = index.cast %begin_word : i32 to index
+    %row_value = index.cast %row_word : i32 to index
+    %T = config.get @loomify.model.token_capacity : index
+    %length = index.assume %length_value [range(%length_value, 1, 32768), le(%length_value, %T), le(%length_value, %P)] : index
+    %begin = index.assume %begin_value [range(%begin_value, 0, 32767), lt(%begin_value, %T), lt(%begin_value, %P)] : index
+    %row = index.assume %row_value [range(%row_value, 0, 0)] : index
+    %end_value = index.add %begin, %length : index
+    %end = index.assume %end_value [range(%end_value, 1, 32768), le(%end_value, %T), le(%end_value, %P)] : index
+    %E = config.get @loomify.model.hidden_size : index
+    %four = index.constant 4 : index
+    %R = index.mul %E, %four : index
+    %pack = index.constant 8 : index
+    %packets = index.div %R, %pack : index
+    %origin = index.constant 0 : offset
+    %source_hidden = buffer.view %target_hidden[%origin] : buffer -> view<[%T]x[%packets]x8xbf16>
+    %carry_hidden = buffer.view %carry[%origin] : buffer -> view<1x[%packets]x8xbf16>
+    %warm_hidden = buffer.view %hidden[%origin] : buffer -> view<[%T]x[%packets]x8xbf16>
+    %source_ids = buffer.view %target_tokens[%origin] : buffer -> view<[%P]xi32>
+    %warm_ids = buffer.view %ids[%origin] : buffer -> view<[%T]xi32>
+    %thread = kernel.workitem.id<x> : index
+    %stride = index.constant 256 : index
+    %zero = index.constant 0 : index
+    %one = index.constant 1 : index
+    scf.for %token = [%zero to %length step %one] {
+      %target_value = index.add %begin, %token : index
+      %target = index.assume %target_value [range(%target_value, 0, 32767), lt(%target_value, %end), lt(%target_value, %T), lt(%target_value, %P)] : index
+      %first = index.cmp eq, %token, %zero : index
+      %id = view.load %source_ids[%target] : view<[%P]xi32> -> i32
+      %first_thread = index.cmp eq, %thread, %zero : index
+      scf.if %first_thread {
+        view.store %id, %warm_ids[%target] : i32, view<[%T]xi32>
+      }
+      scf.for %packet = [%thread to %packets step %stride] {
+        %value = scf.if %first -> (vector<8xbf16>) {
+          %v = vector.load %carry_hidden[%row, %packet, %zero] : view<1x[%packets]x8xbf16> -> vector<8xbf16>
+          scf.yield %v : vector<8xbf16>
+        } else {
+          %previous_value = index.sub %target, %one : index
+          %previous = index.assume %previous_value [range(%previous_value, 0, 32767), lt(%previous_value, %T)] : index
+          %v = vector.load %source_hidden[%previous, %packet, %zero] : view<[%T]x[%packets]x8xbf16> -> vector<8xbf16>
+          scf.yield %v : vector<8xbf16>
+        }
+        vector.store %value, %warm_hidden[%target, %packet, %zero] : vector<8xbf16>, view<[%T]x[%packets]x8xbf16>
+      }
+    }
+  }
+  kernel.return
+}
+
+kernel.def @qwen4exp_mtp_commit_carry() {
+  %P = config.get @qwen4exp.model.packet_capacity : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%P, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%accepted: buffer, %target_hidden: buffer, %carry: buffer) {
+  %span_value = kernel.workgroup.id<x> : index
+  %P = config.get @qwen4exp.model.packet_capacity : index
+  %span = index.assume %span_value [range(%span_value, 0, 32767), lt(%span_value, %P)] : index
+  %count = func.call @qwen4exp_span_count(%accepted) : (buffer) -> (index)
+  %active = index.cmp ult, %span, %count : index
+  scf.if %active {
+    %header = index.constant 12 : offset
+    %record_bytes = index.constant 24 : offset
+    %relative_origin = index.scale %span, %record_bytes : index, offset -> offset
+    %record_origin = index.add %header, %relative_origin : offset
+    %record = buffer.view %accepted[%record_origin] : buffer -> view<6xi32>
+    %length_word = view.load %record[0] : view<6xi32> -> i32
+    %begin_word = view.load %record[2] : view<6xi32> -> i32
+    %row_word = view.load %record[3] : view<6xi32> -> i32
+    %length_value = index.cast %length_word : i32 to index
+    %begin_value = index.cast %begin_word : i32 to index
+    %row_value = index.cast %row_word : i32 to index
+    %T = config.get @loomify.model.token_capacity : index
+    %length = index.assume %length_value [range(%length_value, 1, 32768), le(%length_value, %T)] : index
+    %begin = index.assume %begin_value [range(%begin_value, 0, 32767), lt(%begin_value, %T)] : index
+    %row = index.assume %row_value [range(%row_value, 0, 0)] : index
+    %one = index.constant 1 : index
+    %last_relative = index.sub %length, %one : index
+    %last_value = index.add %begin, %last_relative : index
+    %last = index.assume %last_value [range(%last_value, 0, 32767), lt(%last_value, %T)] : index
+    %E = config.get @loomify.model.hidden_size : index
+    %four = index.constant 4 : index
+    %R = index.mul %E, %four : index
+    %pack = index.constant 8 : index
+    %packets = index.div %R, %pack : index
+    %origin = index.constant 0 : offset
+    %source = buffer.view %target_hidden[%origin] : buffer -> view<[%T]x[%packets]x8xbf16>
+    %output = buffer.view %carry[%origin] : buffer -> view<1x[%packets]x8xbf16>
+    %thread = kernel.workitem.id<x> : index
+    %stride = index.constant 256 : index
+    %zero = index.constant 0 : index
+    scf.for %packet = [%thread to %packets step %stride] {
+      %value = vector.load %source[%last, %packet, %zero] : view<[%T]x[%packets]x8xbf16> -> vector<8xbf16>
+      vector.store %value, %output[%row, %packet, %zero] : vector<8xbf16>, view<1x[%packets]x8xbf16>
+    }
+  }
+  kernel.return
+}
+
+command.def public @qwen4exp_mtp_propose() launch(%embedding_parameters: buffer, %predictor_parameters: buffer, %output_parameters: buffer, %epoch: buffer, %target_tokens: buffer, %rows: buffer, %cache: buffer, %carry: buffer) {
+  %predictor = config.get @qwen4exp.model.predictor_enabled : index
+  %disabled = index.constant 0 : index
+  %enabled = index.cmp ne, %predictor, %disabled : index
+  scf.if %enabled {
+    %T = config.get @loomify.model.token_capacity : index
+    %P = config.get @qwen4exp.model.packet_capacity : index
+    %E = config.get @loomify.model.hidden_size : index
+    %four = index.constant 4 : index
+    %R = index.mul %E, %four : index
+    %bf16 = index.constant 2 : offset
+    %hidden_values = index.mul %T, %R : index
+    %hidden_bytes = index.scale %hidden_values, %bf16 : index, offset -> offset
+    %descriptor_stride = index.constant 24 : offset
+    %descriptor_bytes = index.scale %T, %descriptor_stride : index, offset -> offset
+    %header_bytes = index.constant 12 : offset
+    %control_bytes = index.add %header_bytes, %descriptor_bytes : offset
+    %origin_stride = index.constant 8 : offset
+    %origin_bytes = index.scale %T, %origin_stride : index, offset -> offset
+    %word_bytes = index.constant 4 : offset
+    %token_bytes = index.scale %T, %word_bytes : index, offset -> offset
+    %mapping_stride = index.constant 16 : offset
+    %mapping_payload_bytes = index.scale %T, %mapping_stride : index, offset -> offset
+    %mapping_header_bytes = index.constant 16 : offset
+    %mapping_bytes = index.add %mapping_header_bytes, %mapping_payload_bytes : offset
+    %cache_bytes64_value = config.get @qwen4exp.model.qsa_layer_state_bytes : i64
+    %cache_bytes64 = scalar.assume %cache_bytes64_value [range(%cache_bytes64_value, 0, 9223372036854775807)] : i64
+    %cache_bytes = index.cast %cache_bytes64 : i64 to offset
+    %draft = buffer.alloca<global> align(256) %control_bytes : buffer
+    %origins = buffer.alloca<global> align(256) %origin_bytes : buffer
+    %ids = buffer.alloca<global> align(256) %token_bytes : buffer
+    %predictions = buffer.alloca<global> align(256) %token_bytes : buffer
+    %mapping = buffer.alloca<global> align(256) %mapping_bytes : buffer
+    %hidden = buffer.alloca<global> align(256) %hidden_bytes : buffer
+    %residual = buffer.alloca<global> align(256) %hidden_bytes : buffer
+    %output = buffer.alloca<global> align(256) %hidden_bytes : buffer
+    %working_cache = buffer.alloca<global> align(256) %cache_bytes : buffer
+    %ordinary = index.constant 0 : index
+    kernel.launch @qwen38_mtp_proposal_prepare(%ordinary, %P, %T, %epoch, %target_tokens, %draft, %origins, %ids) : (index, index, index, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @qwen4exp_copy_predictor_cache(%cache, %working_cache) : (buffer, buffer)
+    kernel.launch @qwen4exp_mtp_restore_hidden(%draft, %carry, %hidden) : (buffer, buffer, buffer)
+    %zero = index.constant 0 : index
+    %one = index.constant 1 : index
+    %depth = config.get @qwen4exp.model.draft_depth : index
+    scf.for %round = [%zero to %depth step %one] unroll {
+      kernel.launch @qwen4exp_map_tokens(%draft, %mapping) : (buffer, buffer)
+      command.launch @qwen4exp_mtp_input(%embedding_parameters, %predictor_parameters, %draft, %ids, %hidden, %residual) : (buffer, buffer, buffer, buffer, buffer, buffer)
+      command.launch @qwen4exp_mtp_layer(%predictor_parameters, %draft, %mapping, %rows, %working_cache, %residual, %output) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+      command.launch @qwen4exp_mtp_head(%predictor_parameters, %output_parameters, %draft, %output, %predictions) : (buffer, buffer, buffer, buffer, buffer)
+      kernel.launch @qwen38_mtp_proposal_advance[%round](%ordinary, %round, %P, %T, %draft, %origins, %predictions, %ids, %target_tokens) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+      %next = index.add %round, %one : index
+      %continues = index.cmp ult, %next, %depth : index
+      scf.if %continues {
+        kernel.launch @qwen4exp_copy_hidden(%draft, %output, %hidden) : (buffer, buffer, buffer)
+      }
+    }
+  }
+  command.return
+}
+
+command.def public @qwen4exp_mtp_warm() launch(%embedding_parameters: buffer, %predictor_parameters: buffer, %target_hidden: buffer, %accepted: buffer, %rows: buffer, %cache: buffer, %carry: buffer, %target_tokens: buffer) {
+  %predictor = config.get @qwen4exp.model.predictor_enabled : index
+  %disabled = index.constant 0 : index
+  %enabled = index.cmp ne, %predictor, %disabled : index
+  scf.if %enabled {
+    %T = config.get @loomify.model.token_capacity : index
+    %E = config.get @loomify.model.hidden_size : index
+    %four = index.constant 4 : index
+    %R = index.mul %E, %four : index
+    %bf16 = index.constant 2 : offset
+    %hidden_values = index.mul %T, %R : index
+    %hidden_bytes = index.scale %hidden_values, %bf16 : index, offset -> offset
+    %word_bytes = index.constant 4 : offset
+    %token_bytes = index.scale %T, %word_bytes : index, offset -> offset
+    %mapping_stride = index.constant 16 : offset
+    %mapping_payload_bytes = index.scale %T, %mapping_stride : index, offset -> offset
+    %mapping_header_bytes = index.constant 16 : offset
+    %mapping_bytes = index.add %mapping_header_bytes, %mapping_payload_bytes : offset
+    %ids = buffer.alloca<global> align(256) %token_bytes : buffer
+    %hidden = buffer.alloca<global> align(256) %hidden_bytes : buffer
+    %residual = buffer.alloca<global> align(256) %hidden_bytes : buffer
+    %output = buffer.alloca<global> align(256) %hidden_bytes : buffer
+    %mapping = buffer.alloca<global> align(256) %mapping_bytes : buffer
+    kernel.launch @qwen4exp_mtp_warm_inputs(%accepted, %target_hidden, %target_tokens, %carry, %ids, %hidden) : (buffer, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @qwen4exp_map_tokens(%accepted, %mapping) : (buffer, buffer)
+    command.launch @qwen4exp_mtp_input(%embedding_parameters, %predictor_parameters, %accepted, %ids, %hidden, %residual) : (buffer, buffer, buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_mtp_layer(%predictor_parameters, %accepted, %mapping, %rows, %cache, %residual, %output) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @qwen4exp_mtp_commit_carry(%accepted, %target_hidden, %carry) : (buffer, buffer, buffer)
+  }
+  command.return
+}

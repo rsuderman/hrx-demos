@@ -139,6 +139,9 @@ struct Qwen4ExpDescriptor {
   std::vector<uint64_t> ple_multipliers;
   std::vector<uint64_t> ple_offsets;
   std::vector<uint64_t> ple_vocabularies;
+  // The optional trailing predictor owns one complete physical layer plus its
+  // six next-token input/head tensors. It is not part of the ordinary loop.
+  std::optional<LayerDescriptor> next_token_predictor;
   // Zero until resolved from the primary header's admitted token-type span.
   // ModelDescriptor::vocabulary_size continues to describe physical rows.
   uint64_t logical_vocabulary_size = 0;

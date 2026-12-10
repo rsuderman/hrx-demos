@@ -18,7 +18,7 @@ kernel.decl @qwen4exp_ple_hash(%spans: index) launch(%origin: offset, %epoch: bu
 
 kernel.decl @qwen4exp_encode_numerical_packet() launch(%paged: i1, %host_epoch: buffer, %host_rows: buffer, %epoch: buffer, %rows: buffer)
 
-command.decl @qwen4exp_model_part(%prefill: i1, %file: i1, %prefix: i1) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %payload: buffer, %output_ids: buffer)
+command.decl @qwen4exp_model_part(%prefill: i1, %file: i1, %prefix: i1, %publish_ids: i1) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %payload: buffer, %output_ids: buffer)
 
 kernel.def @qwen4exp_plan_ple() {
   %one = index.constant 1 : index
@@ -80,7 +80,8 @@ command.def @qwen4exp_file_prefix(%paged: i1, %prefill: i1) launch(%weights: buf
   %rows = buffer.alloca<global> align(256) %row_bytes : buffer
   kernel.launch @qwen4exp_encode_numerical_packet(%paged, %host_epoch, %host_rows, %epoch, %rows) : (i1, buffer, buffer, buffer, buffer)
   %true = scalar.constant true : i1
-  command.launch @qwen4exp_model_part[%prefill, %true, %true](%weights, %residual, %epoch, %rows, %state, %tokens, %tokens, %tokens) : [i1, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %publish_ids = scalar.constant false : i1
+  command.launch @qwen4exp_model_part[%prefill, %true, %true, %publish_ids](%weights, %residual, %epoch, %rows, %state, %tokens, %tokens, %tokens) : [i1, i1, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -92,7 +93,8 @@ command.def @qwen4exp_file_suffix(%paged: i1, %prefill: i1) launch(%weights: buf
   kernel.launch @qwen4exp_encode_numerical_packet(%paged, %host_epoch, %host_rows, %epoch, %rows) : (i1, buffer, buffer, buffer, buffer)
   %file = scalar.constant true : i1
   %prefix = scalar.constant false : i1
-  command.launch @qwen4exp_model_part[%prefill, %file, %prefix](%weights, %residual, %epoch, %rows, %state, %scratch, %payload, %outputs) : [i1, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %publish_ids = scalar.constant true : i1
+  command.launch @qwen4exp_model_part[%prefill, %file, %prefix, %publish_ids](%weights, %residual, %epoch, %rows, %state, %scratch, %payload, %outputs) : [i1, i1, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 

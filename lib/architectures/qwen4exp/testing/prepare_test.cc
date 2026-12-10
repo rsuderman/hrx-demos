@@ -88,7 +88,9 @@ std::string Config(int64_t T, int64_t C) {
   std::ostringstream out;
   out << "config.def @loomify.model.token_capacity = " << T << " : index\n"
       << "config.def @loomify.model.context_capacity = " << C << " : index\n"
-      << "config.def @qwen4exp.model.map_origin = 512 : offset\n"
+      << "config.def @loomify.model.hidden_size = 2048 : index\n"
+      << "config.def @qwen4exp.model.map_origin = 640 : offset\n"
+      << "config.def @qwen4exp.model.predictor_enabled = 1 : index\n"
       << "config.def @qwen4exp.model.ple_table_rows = 320001536 : index\n"
       << "config.def @qwen4exp.model.ple_row_blocks = 5 : index\n"
       << "config.def @qwen4exp.model.ple_block_bytes = 18 : index\n";
@@ -98,6 +100,7 @@ std::string Config(int64_t T, int64_t C) {
            {"recurrent_origin", 256},
            {"recurrent_state_bytes", recurrent},
            {"qsa_origin", 256 + recurrent + 2304},
+           {"qsa_layer_state_bytes", 2112 * C + 768},
            {"qsa_state_bytes", qsa},
            {"backbone_bytes", int64_t{35} << 30},
            {"ple_table_bytes", int64_t{20} << 30},
@@ -164,6 +167,12 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
         r.pool = pages * C;
         r.weights = "primary";
         r.span_capacity = 1;
+#ifdef LOOMIFY_FLASH_REAL_ASSETS
+        // The admitted predictor increases the exact checkpoint extent enough
+        // for the default 88 GiB auto policy to select file-backed PLE. This
+        // test covers the resident ABI; file placement has a separate case.
+        r.memory_limit_bytes = int64_t{128} << 30;
+#endif
         PreparationObservation out;
         std::string error;
         ASSERT_TRUE(RunProfile(Config(T, C), bc, r, &out, &error)) << error;
@@ -202,7 +211,7 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
           geometry.insert(geometry.end(), {1, cache, 1, pages * qsa, qsa});
         EXPECT_EQ(Words(out.buffers[6]), geometry);
         const auto control = Words(out.buffers[0], 4);
-        ASSERT_EQ(control.size(), 10u);
+        ASSERT_GE(control.size(), 10u);
         EXPECT_EQ((std::vector<int64_t>(control.begin(), control.begin() + 4)),
                   (std::vector<int64_t>{101, 102, T, UINT32_MAX}));
         EXPECT_EQ(std::string(out.buffers[1].begin(), out.buffers[1].end()),
@@ -212,15 +221,13 @@ TEST(FlashPreparation, CompleteCurrentAbiAndFourMemberStages) {
         ASSERT_EQ(out.stages.size(), 2u);
         ASSERT_EQ(out.parameters.size(), 2u);
         ASSERT_EQ(out.source_files.size(), 2u);
-        const std::vector<int64_t> tags{T, 1};
-        const std::vector<std::string> roots =
-            pooled
-                ? std::vector<
-                      std::string>{"generated.qwen4exp_paged_epoch",
-                                   "generated.qwen4exp_paged_decode_epoch"}
-                : std::vector<std::string>{"generated.qwen4exp_epoch",
-                                           "generated.qwen4exp_decode_epoch"};
-        for (size_t i = 0; i < 2; ++i) {
+        std::vector<int64_t> tags{T, 1};
+        std::vector<std::string> roots{
+            pooled ? "generated.qwen4exp_paged_epoch"
+                   : "generated.qwen4exp_epoch",
+            pooled ? "generated.qwen4exp_paged_decode_epoch"
+                   : "generated.qwen4exp_decode_epoch"};
+        for (size_t i = 0; i < roots.size(); ++i) {
           EXPECT_EQ(out.stages[i].root, roots[i]);
           EXPECT_EQ(out.stages[i].tag, tags[i]);
           EXPECT_EQ(out.parameters[i].binding, 0);
@@ -267,6 +274,110 @@ TEST(FlashPreparation, LowBudgetDeclaresFileStagesAndRetainedBuffers) {
   }
 }
 
+#ifndef LOOMIFY_FLASH_REAL_ASSETS
+TEST(FlashPreparation, DeclaresMtpCatalogAndTransactionalStorage) {
+  for (bool bc : {false, true}) {
+    PreparationRequest r;
+    r.prefill = 8;
+    r.context = 128;
+    r.pool = 128;
+    r.span_capacity = 1;
+    r.draft_depth = 1;
+    r.memory_limit_bytes = int64_t{128} << 30;
+    r.weights = "primary";
+    PreparationObservation out;
+    std::string error;
+    ASSERT_TRUE(RunProfile(Config(8, 128), bc, r, &out, &error)) << error;
+    ASSERT_EQ(out.stages.size(), 36u);
+    ASSERT_EQ(out.parameters.size(), 61u);
+    auto state = Words(out.buffers[0], 4);
+    ASSERT_GE(state.size(), 10u);
+    state.resize(10);
+    EXPECT_EQ(state,
+              (std::vector<int64_t>{101, 102, 8, 111, 0, 103, 0, 0, 120, 0}));
+    EXPECT_EQ(out.stages[10].root, "qwen4exp_mtp_propose");
+    EXPECT_EQ(out.stages[10].tag, 1);
+    EXPECT_EQ(out.stages[18].tag, 256);
+    EXPECT_EQ(out.stages[19].root, "qwen4exp_mtp_warm");
+    EXPECT_EQ(out.stages[27].root, "qwen4exp_verify");
+    EXPECT_EQ(out.stages[35].root, "qwen4exp_continue");
+    size_t parameter = 10;
+    for (size_t stage = 10; stage < 19; ++stage) {
+      for (int binding = 0; binding < 3; ++binding, ++parameter) {
+        EXPECT_EQ(out.parameters[parameter].stage, 101 + stage);
+        EXPECT_EQ(out.parameters[parameter].binding, binding);
+      }
+    }
+    for (size_t stage = 19; stage < 27; ++stage) {
+      for (int binding = 0; binding < 2; ++binding, ++parameter) {
+        EXPECT_EQ(out.parameters[parameter].stage, 101 + stage);
+        EXPECT_EQ(out.parameters[parameter].binding, binding);
+      }
+    }
+    for (size_t stage = 27; stage < 35; ++stage, ++parameter) {
+      EXPECT_EQ(out.parameters[parameter].stage, 101 + stage);
+      EXPECT_EQ(out.parameters[parameter].binding, 0);
+    }
+    EXPECT_EQ(parameter, out.parameters.size());
+    const int64_t recurrent = 115642624;
+    const int64_t qsa_layer = 2112 * 128 + 768;
+    const int64_t qsa = 12 * qsa_layer;
+    const int64_t cache = 256 + recurrent + 2304;
+    const int64_t arena = cache + qsa;
+    std::vector<int64_t> expected;
+    int64_t carry_bytes = 16384;
+#ifdef LOOMIFY_FLASH_REAL_ASSETS
+    carry_bytes = 20480;
+#endif
+    for (auto [bytes, clear] : std::vector<std::pair<int64_t, int64_t>>{
+             {8 * 20480, 8 * 20480},
+             {arena + recurrent, cache + recurrent},
+             {40 + 112 * 256, 0},
+             {768, 0},
+             {4096, 0},
+             {4 * 256, 0},
+             {carry_bytes, carry_bytes},
+             {12 + 24 * 256, 0},
+             {84 * 256, 0},
+             {qsa_layer, qsa_layer},
+             {768, 0}})
+      expected.insert(expected.end(), {bytes, 256, clear});
+    EXPECT_EQ(Words(out.buffers[2]), expected);
+    const auto origins = Words(out.buffers[4]);
+    ASSERT_EQ(origins.size(), 16u * 5u);
+    const auto geometry = Words(out.buffers[6]);
+    ASSERT_EQ(geometry.size(), 13u);
+    const int64_t shadow = origins[15 * 5];
+    EXPECT_EQ(shadow, geometry[4] + recurrent);
+    EXPECT_LE(shadow + recurrent, geometry[4] + geometry[6]);
+    EXPECT_EQ(origins[2], cache + recurrent);
+    EXPECT_EQ(geometry[9], origins[2]);
+  }
+}
+#endif
+
+TEST(FlashPreparation, MissingPredictorPermitsOnlyDepthZero) {
+  auto config = Config(8, 128);
+  const std::string name = "config.def @qwen4exp.model.predictor_enabled = ";
+  const auto position = config.find(name);
+  ASSERT_NE(position, std::string::npos);
+  config[position + name.size()] = '0';
+  for (bool bytecode : {false, true}) {
+    PreparationRequest request;
+    request.prefill = 8;
+    request.context = 128;
+    request.memory_limit_bytes = int64_t{128} << 30;
+    PreparationObservation observed;
+    std::string error;
+    ASSERT_TRUE(RunProfile(config, bytecode, request, &observed, &error))
+        << error;
+    ASSERT_EQ(observed.stages.size(), 2u);
+    request.draft_depth = 1;
+    PreparationObservation rejected;
+    EXPECT_FALSE(RunProfile(config, bytecode, request, &rejected, &error));
+  }
+}
+
 TEST(FlashPreparation, RejectsUnsupportedProfilesAndMissingConfiguration) {
   const auto config = Config(8, 128);
   for (bool bc : {false, true}) {
@@ -294,7 +405,7 @@ TEST(FlashPreparation, RejectsUnsupportedProfilesAndMissingConfiguration) {
         r.pins = 1;
         break;
       case 5:
-        r.draft_depth = 1;
+        r.draft_depth = 8;
         break;
       case 6:
         r.options_fields = 1;

@@ -519,6 +519,11 @@ ASSEMBLIES = [
             "generated.qwen4exp_file_publish",
             "generated.qwen4exp_file_suffix_paged_prefill",
             "generated.qwen4exp_file_suffix_paged_decode",
+            "qwen4exp_target",
+            "qwen4exp_mtp_propose",
+            "qwen4exp_mtp_warm",
+            "qwen4exp_verify",
+            "qwen4exp_continue",
         ],
         products = [
             "//lib/architectures/qwen4exp:implementation",

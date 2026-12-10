@@ -23,6 +23,7 @@ exports_files([
     "qwen_speculative_plan.loom",
     "qwen_speculative_storage.loom",
     "speculative_control.loom",
+    "speculative_control_abi.loom",
 ])
 
 loom_merge(
@@ -42,14 +43,21 @@ loom_merge(
 )
 
 loom_merge(
-    name = "qwen_speculation",
+    name = "qwen_speculation_core",
     srcs = [
         "qwen_speculative_input.loom",
         "qwen_speculative_packet.loom",
         "qwen_speculative_plan.loom",
         "qwen_speculative_storage.loom",
-        "request_check.loom",
         "speculative_control.loom",
+    ],
+)
+
+loom_merge(
+    name = "qwen_speculation",
+    srcs = [
+        ":qwen_speculation_core",
+        "speculative_control_abi.loom",
     ],
 )
 
@@ -59,6 +67,7 @@ loom_merge(
     srcs = [
         "control_interface.loom",
         ":qwen_speculation",
+        "request_check.loom",
     ],
 )
 

@@ -215,7 +215,7 @@ ModelDescriptor Read(const GgufCatalog &catalog) {
     const bool sparse = predictor || f.compression_ratios[i] != 0;
     d.kind = sparse ? LayerKind::kAttention : LayerKind::kGatedDeltaNet;
     if (sparse)
-      d.attention_ordinal = attention++;
+      d.attention_ordinal = predictor ? 0 : attention++;
     else
       d.recurrent_ordinal = recurrent++;
     auto bind = [&](const char *role, const char *suffix,
@@ -314,6 +314,7 @@ ModelDescriptor Read(const GgufCatalog &catalog) {
       bind("nextn_head_norm", "nextn.hc_head_norm.weight", {R}, {0});
       bind("nextn_head_up", "nextn.hc_head_up.weight", {rank, R}, {8});
       bind("nextn_hidden_norm", "nextn.hnorm.weight", {R}, {0});
+      f.next_token_predictor = std::move(d);
     } else {
       m.layers.push_back(std::move(d));
     }

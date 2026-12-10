@@ -7,6 +7,8 @@ config.decl @loomify.model.vocabulary_size : %v: index where [range(%v, 256, 248
 
 config.decl @loomify.model.hidden_size : index
 
+config.decl @qwen4exp.model.packet_capacity : %v: index where [range(%v, 2, 32768)]
+
 target.decl @llm.platform.target.wave32
 
 func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
@@ -102,16 +104,89 @@ kernel.def @qwen4exp_select_head_row() {
     %one = index.constant 1 : index
     %last_value = index.sub %n, %one : index
     %last = index.assume %last_value [range(%last_value, 0, 32767), lt(%last_value, %T)] : index
-    %width = config.get @loomify.model.hidden_size : index
-    %channels_per_chunk = index.constant 2 : index
-    %chunks = index.div %width, %channels_per_chunk : index
-    %input = buffer.view %residual[%o] : buffer -> view<[%T]x[%chunks]x8xbf16>
-    %out = buffer.view %selected[%o] : buffer -> view<[%chunks]x8xbf16>
-    %stride = index.constant 128 : index
-    scf.for %chunk = [%thread to %chunks step %stride] {
-      %v = vector.load %input[%last, %chunk, 0] : view<[%T]x[%chunks]x8xbf16> -> vector<8xbf16>
-      vector.store %v, %out[%chunk, 0] : vector<8xbf16>, view<[%chunks]x8xbf16>
+    func.call @qwen4exp_copy_head_row(%T, %last, %thread, %residual, %selected) : (index, index, index, buffer, buffer)
+  }
+  kernel.return
+}
+
+func.def inline @qwen4exp_copy_head_row(%T: index, %row: index, %thread: index, %residual: buffer, %selected: buffer) {
+  %origin = index.constant 0 : offset
+  %width = config.get @loomify.model.hidden_size : index
+  %channels_per_chunk = index.constant 2 : index
+  %chunks = index.div %width, %channels_per_chunk : index
+  %input = buffer.view %residual[%origin] : buffer -> view<[%T]x[%chunks]x8xbf16>
+  %out = buffer.view %selected[%origin] : buffer -> view<[%chunks]x8xbf16>
+  %stride = index.constant 128 : index
+  scf.for %chunk = [%thread to %chunks step %stride] {
+    %value = vector.load %input[%row, %chunk, 0] : view<[%T]x[%chunks]x8xbf16> -> vector<8xbf16>
+    vector.store %value, %out[%chunk, 0] : vector<8xbf16>, view<[%chunks]x8xbf16>
+  }
+  func.return
+}
+
+// The verifier's selection list maps prediction ordinals to target hidden rows.
+kernel.def @qwen4exp_select_verify_head_row() {
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%step: index, %epoch: buffer, %residual: buffer, %count: buffer, %selected: buffer) {
+  %ordinal = index.assume %step [range(%step, 0, 7)] : index
+  %T = config.get @loomify.model.token_capacity : index
+  %P = config.get @qwen4exp.model.packet_capacity : index
+  %origin = index.constant 0 : offset
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %requested = view.load %header[2] : view<3xi32> -> i32
+  %ordinal32 = index.cast %ordinal : index to i32
+  %live = scalar.cmpi slt, %ordinal32, %requested : i32
+  %thread = kernel.workitem.id<x> : index
+  %zero = index.constant 0 : index
+  %leader = index.cmp eq, %thread, %zero : index
+  %valid = scf.if %live -> (i1) {
+    %header_bytes = index.constant 12 : offset
+    %descriptor_size = index.constant 24 : offset
+    %descriptor_bytes = index.scale %P, %descriptor_size : index, offset -> offset
+    %selection_origin = index.add %header_bytes, %descriptor_bytes : offset
+    %selections = buffer.view %epoch[%selection_origin] : buffer -> view<[%P]xi32>
+    %selection = index.assume %ordinal [lt(%ordinal, %P)] : index
+    %row_word = view.load %selections[%selection] : view<[%P]xi32> -> i32
+    %row = index.cast %row_word : i32 to index
+    %n = func.call @qwen4exp_token_count(%epoch, %T) : (buffer, index) -> (index)
+    %inside = index.cmp ult, %row, %n : index
+    scf.if %inside {
+      %bounded = index.assume %row [range(%row, 0, 32767), lt(%row, %T)] : index
+      func.call @qwen4exp_copy_head_row(%T, %bounded, %thread, %residual, %selected) : (index, index, index, buffer, buffer)
     }
+    scf.yield %inside : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  scf.if %leader {
+    %view = buffer.view %count[%origin] : buffer -> view<3xi32>
+    %word = scalar.extui %valid : i1 to i32
+    view.store %word, %view[0] : i32, view<3xi32>
+    view.store %word, %view[1] : i32, view<3xi32>
+    view.store %word, %view[2] : i32, view<3xi32>
+  }
+  kernel.return
+}
+
+kernel.def @qwen4exp_publish_verify_head() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%step: index, %count: buffer, %id: buffer, %predictions: buffer) {
+  %origin = index.constant 0 : offset
+  %header = buffer.view %count[%origin] : buffer -> view<3xi32>
+  %ready = view.load %header[0] : view<3xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %valid = scalar.cmpi ne, %ready, %zero32 : i32
+  scf.if %valid {
+    %P = config.get @qwen4exp.model.packet_capacity : index
+    %slot = index.assume %step [range(%step, 0, 7), lt(%step, %P)] : index
+    %input = buffer.view %id[%origin] : buffer -> view<1xi32>
+    %result = buffer.view %predictions[%origin] : buffer -> view<[%P]xi32>
+    %value = view.load %input[0] : view<1xi32> -> i32
+    view.store %value, %result[%slot] : i32, view<[%P]xi32>
   }
   kernel.return
 }

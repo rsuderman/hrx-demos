@@ -129,6 +129,8 @@ std::string GgufSourceIdentity(const std::vector<GgufSourceMember> &members,
   emit(descriptor.globals);
   for (const auto &layer : descriptor.layers)
     emit(layer.tensors);
+  if (descriptor.qwen4exp && descriptor.qwen4exp->next_token_predictor)
+    emit(descriptor.qwen4exp->next_token_predictor->tensors);
   out << "]}";
   return out.str();
 }

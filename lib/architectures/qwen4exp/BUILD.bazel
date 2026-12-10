@@ -8,6 +8,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "epoch_packet.loom",
     "recurrent_packet.loom",
+    "recurrent_transaction.loom",
 ])
 
 exports_files(["prepare.loom"])
@@ -19,7 +20,12 @@ loom_merge(
         "epoch_packet.loom",
         "file_epoch.loom",
         "file_ple_geometry.loom",
+        "mtp.loom",
+        "mtp_runtime.loom",
         "model.loom",
+        "qsa_transaction.loom",
+        "recurrent_transaction.loom",
+        "speculation.loom",
         ":recurrent_sources",
         "//lib/programs/ffn:bf16_routed_sources",
         "//lib/programs/qwen4exp:hyperconnection_sources",
@@ -27,6 +33,8 @@ loom_merge(
         "//lib/programs/qwen4exp:ple_sources",
         "//lib/programs/qwen4exp:sparse_attention_sources",
         "//lib/programs/tables:file_backed_rows_device.loom",
+        "//lib/kernels/qwen/speculation:core_sources",
+        "//lib/kernels/qwen/speculation:mtp_proposal.loom",
     ],
 )
 
@@ -34,10 +42,11 @@ loom_merge(
     name = "execution",
     srcs = [
         "control.loom",
+        "control_hybrid.loom",
         "file_ple_geometry.loom",
         "//lib/programs/tables:file_backed_rows.loom",
-        "//lib/architectures/qwen35:control_core.loom",
         "//lib/serving:ordinary_plan.loom",
+        "//lib/serving:qwen_speculation_core",
         "//loom-pipeline:llm/common/fixed_epoch_abi.loom",
     ],
 )

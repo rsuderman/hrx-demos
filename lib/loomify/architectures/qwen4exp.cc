@@ -47,6 +47,7 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
       settings.context_capacity > m.training_context ||
       m.layers.size() > m.stored_layer_count ||
       m.stored_layer_count - m.layers.size() > 1 ||
+      (m.stored_layer_count != m.layers.size() && !f.next_token_predictor) ||
       f.compression_ratios.size() != m.layers.size() || !f.residual_streams ||
       !f.hyperconnection_rank || !PositiveF32(m.rms_epsilon))
     return Fail(error, "invalid Qwen4Exp vocabulary/geometry/capacities");
@@ -142,6 +143,14 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
     if (!bind(l.tensors, uint32_t(i)))
       return false;
   }
+  if (f.next_token_predictor) {
+    const auto &l = *f.next_token_predictor;
+    if (l.index != m.layers.size() || l.kind != model::LayerKind::kAttention ||
+        l.attention_ordinal != 0 || l.recurrent_ordinal ||
+        !bind(l.tensors, l.index))
+      return Fail(error, "invalid Qwen4Exp next-token predictor");
+    expected += l.tensors.size();
+  }
   if (p.facts.parameters.size() != expected ||
       (!settings.weight_members.empty() &&
        members != settings.weight_members.size()))
@@ -191,11 +200,25 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
                                          f.residual_streams *
                                          m.embedding_width * 2}})
     p.Index(prefix + key, value, "i64");
-  // The ordinary Serve origin table holds 16 four-word records before its
-  // page map. A whole-context QSA page has one map entry for the resident row.
+  p.Index(prefix + "packet_capacity",
+          std::max<uint64_t>(2, settings.token_capacity));
+  p.Index(prefix + "span_capacity", 1);
+  // Qwen4Exp carries exactly one built-in next-token predictor. These are
+  // numerical geometry facts, while draft_depth in the Serve card only
+  // selects whether the speculative stages are registered and dispatched.
+  p.Index(prefix + "verification_width", 2);
+  p.Index(prefix + "shadow_origin", 0, "i64");
+  p.Index(prefix + "draft_depth", 1);
+  // Ordinary Serve stages retain the four-word origin-table ABI. Speculative
+  // stages consume their five-word rows directly and do not use this host
+  // packet page-map offset.
   p.Index(prefix + "map_origin", 16 * 4 * sizeof(uint64_t), "offset");
   EmitModelRootFacts(p, m, settings, f.logical_vocabulary_size, m.rms_epsilon);
   p.Index("loomify.model.query_heads", m.layers.front().query_heads);
+  p.Index("loomify.model.attention_layer_count", attention_layers);
+  p.Index(prefix + "predictor_layer",
+          f.next_token_predictor ? f.next_token_predictor->index : 0);
+  p.Index(prefix + "predictor_enabled", f.next_token_predictor ? 1 : 0);
   p.Index(prefix + "ple_row_blocks", f.ple_width / 32);
   p.Index(prefix + "ple_block_bytes",
           ple_embedding->storage_type == 8 ? 34 : 18);
@@ -254,17 +277,23 @@ bool EmitQwen4ExpConfiguration(const model::ModelDescriptor &m,
   array("rope_section",
         std::vector<uint64_t>(m.rope.sections.begin(), m.rope.sections.end()),
         "index");
-  std::vector<std::vector<uint64_t>> kinds;
+  std::vector<const model::LayerDescriptor *> configured_layers;
   for (const auto &l : m.layers)
-    kinds.push_back({l.kind == model::LayerKind::kAttention ? 1u : 0u,
-                     l.attention_ordinal.value_or(0),
-                     l.recurrent_ordinal.value_or(0),
-                     f.compression_ratios[l.index]});
+    configured_layers.push_back(&l);
+  if (f.next_token_predictor)
+    configured_layers.push_back(&*f.next_token_predictor);
+  std::vector<std::vector<uint64_t>> kinds;
+  for (const auto *l : configured_layers)
+    kinds.push_back(
+        {l->kind == model::LayerKind::kAttention ? 1u : 0u,
+         l->attention_ordinal.value_or(0), l->recurrent_ordinal.value_or(0),
+         l->index < f.compression_ratios.size() ? f.compression_ratios[l->index]
+                                                : 4u});
   p.Lookup("qwen4exp.config.layer_kind", kinds);
   for (const auto &role : roles) {
     std::vector<std::vector<uint64_t>> table;
-    for (const auto &l : m.layers) {
-      const auto *t = Role(l.tensors, role);
+    for (const auto *l : configured_layers) {
+      const auto *t = Role(l->tensors, role);
       table.push_back(t ? std::vector<uint64_t>{t->storage_type, t->byte_size}
                         : std::vector<uint64_t>{0, 0});
     }

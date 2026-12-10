@@ -1,0 +1,303 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// Qwen4 target verification transaction. Recurrent and PLE writes use a
+// bounded shadow row; QSA keeps appended K/V inaccessible past the frontier,
+// snapshots only completed index blocks, and rebuilds accepted state by replay.
+
+config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]
+
+config.decl @loomify.model.context_capacity : %v: index where [range(%v, 64, 262144), multiple_of(%v, 64)]
+
+config.decl @loomify.model.layer_count : index
+
+config.decl @loomify.model.attention_layer_count : index
+
+config.decl @qwen4exp.model.packet_capacity : %v: index where [range(%v, 2, 32768)]
+
+config.decl @qwen4exp.model.span_capacity : %v: index where [range(%v, 1, 32768)]
+
+config.decl @qwen4exp.model.verification_width : %v: index where [range(%v, 0, 8)]
+
+config.decl @qwen4exp.model.shadow_origin : i64
+
+config.decl @qwen4exp.model.recurrent_state_bytes : i64
+
+config.decl @qwen4exp.model.qsa_layer_state_bytes : i64
+
+func.decl pure @qwen4exp.config.layer_kind(%layer: index) -> (index, index, index, index)
+
+func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
+
+func.decl @qwen4exp_span_count(%epoch: buffer) -> (index)
+
+func.decl @qwen4exp_qsa_token_binding(%mapping: buffer, %token: index) -> (index, index, index, index)
+
+func.decl @qwen4exp_qsa_physical_token(%rows: buffer, %row: index, %position: index) -> (index)
+
+func.decl @qwen4exp_qsa_cache_origin(%rows: buffer, %row: index, %plane_origin: offset) -> (offset)
+
+func.decl @qwen4exp_qsa_span_publishes(%verification: index, %epoch: buffer, %span: index) -> (i1)
+
+kernel.decl @qwen4exp_map_tokens() launch(%epoch: buffer, %mapping: buffer)
+
+kernel.decl @qwen4exp_qsa_index_block_transaction() launch(%restore: i1, %layer_origin: offset, %snapshot_origin: offset, %epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer)
+
+kernel.decl @qwen38_accept_spans() launch(%mixed_inputs: index, %width: index, %token_capacity: index, %packet_capacity: index, %epoch: buffer, %inputs: buffer, %predictions: buffer, %committed: buffer, %replay: buffer, %results: buffer)
+
+kernel.decl @qwen38_continue_dispatch() launch(%mixed_inputs: index, %context: index, %capacity: index, %epoch: buffer, %tokens: buffer, %results: buffer)
+
+command.decl @qwen4exp_output(%verify: i1) launch(%parameters: buffer, %epoch: buffer, %residual: buffer, %output_ids: buffer)
+
+command.decl @qwen4exp_model_part(%prefill: i1, %file: i1, %prefix: i1, %publish_ids: i1) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %payload: buffer, %output_ids: buffer)
+
+kernel.decl @qwen4exp_commit_full_recurrent() launch(%committed: buffer, %replay: buffer, %rows: buffer, %state: buffer)
+
+command.def public @qwen4exp_target() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_tokens: buffer, %output_ids: buffer) {
+  %prefill = scalar.constant true : i1
+  %file = scalar.constant false : i1
+  %prefix = scalar.constant false : i1
+  %publish_ids = scalar.constant true : i1
+  command.launch @qwen4exp_model_part[%prefill, %file, %prefix, %publish_ids](%parameters, %residual, %epoch, %rows, %state, %input_tokens, %input_tokens, %output_ids) : [i1, i1, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @qwen4exp_continue() launch(%epoch: buffer, %tokens: buffer, %results: buffer) {
+  %ordinary = index.constant 0 : index
+  %context = config.get @loomify.model.context_capacity : index
+  %capacity = config.get @qwen4exp.model.packet_capacity : index
+  kernel.launch @qwen38_continue_dispatch(%ordinary, %context, %capacity, %epoch, %tokens, %results) : (index, index, index, buffer, buffer, buffer)
+  command.return
+}
+
+// Build a verification-only row table. Known spans retain their ordinary
+// writer; speculative spans write recurrent/PLE state to one shadow record.
+kernel.def @qwen4exp_verify_rows() {
+  %P = config.get @qwen4exp.model.packet_capacity : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%P, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%epoch: buffer, %rows: buffer, %shadow_rows: buffer) {
+  %span = kernel.workgroup.id<x> : index
+  %count = func.call @qwen4exp_span_count(%epoch) : (buffer) -> (index)
+  %active = index.cmp ult, %span, %count : index
+  scf.if %active {
+    %header = index.constant 12 : offset
+    %record_bytes = index.constant 24 : offset
+    %relative = index.scale %span, %record_bytes : index, offset -> offset
+    %record_origin = index.add %header, %relative : offset
+    %record = buffer.view %epoch[%record_origin] : buffer -> view<6xi32>
+    %row_word = view.load %record[3] : view<6xi32> -> i32
+    %row_value = index.cast %row_word : i32 to index
+    %row = index.assume %row_value [range(%row_value, 0, 2147483647)] : index
+    %row_bytes = index.constant 40 : offset
+    %row_origin = index.scale %row, %row_bytes : index, offset -> offset
+    %input = buffer.view %rows[%row_origin] : buffer -> view<5xi64>
+    %output = buffer.view %shadow_rows[%row_origin] : buffer -> view<5xi64>
+    %anchor = view.load %input[0] : view<5xi64> -> i64
+    %writer = view.load %input[1] : view<5xi64> -> i64
+    %cache = view.load %input[2] : view<5xi64> -> i64
+    %frontier = view.load %input[3] : view<5xi64> -> i64
+    %width = config.get @qwen4exp.model.verification_width : index
+    %known = func.call @qwen4exp_qsa_span_publishes(%width, %epoch, %span) : (index, buffer, index) -> (i1)
+    // Preparation records the committed shadow origin in the otherwise-unused
+    // row 15.
+    %metadata_origin = index.constant 600 : offset
+    %metadata = buffer.view %rows[%metadata_origin] : buffer -> view<5xi64>
+    %shadow_base = view.load %metadata[0] : view<5xi64> -> i64
+    %shadow_stride = config.get @qwen4exp.model.recurrent_state_bytes : i64
+    %row64 = scalar.extui %row_word : i32 to i64
+    %shadow_relative = scalar.muli %row64, %shadow_stride : i64
+    %shadow = scalar.addi %shadow_base, %shadow_relative : i64
+    // The host binding's frontier marks the ownership change, so later spans
+    // read the ordinary writer. Rebase a speculative span's frontier onto
+    // its own start to read that committed state before writing its shadow.
+    %position_word = view.load %record[1] : view<6xi32> -> i32
+    %position = scalar.extui %position_word : i32 to i64
+    %at_frontier = scalar.cmpi eq, %position, %frontier : i64
+    %committed_reader = scf.select %at_frontier, %anchor, %writer : i64
+    %selected_reader = scf.select %known, %anchor, %committed_reader : i64
+    %selected_writer = scf.select %known, %writer, %shadow : i64
+    %selected_frontier = scf.select %known, %frontier, %position : i64
+    view.store %selected_reader, %output[0] : i64, view<5xi64>
+    view.store %selected_writer, %output[1] : i64, view<5xi64>
+    view.store %cache, %output[2] : i64, view<5xi64>
+    view.store %selected_frontier, %output[3] : i64, view<5xi64>
+    %reserved = scalar.constant 0 : i64
+    view.store %reserved, %output[4] : i64, view<5xi64>
+  }
+  kernel.return
+}
+
+command.def @qwen4exp_qsa_index_transaction(%restore: i1) launch(%epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer) {
+  %layer_count = config.get @loomify.model.layer_count : index
+  %layer_state64 = config.get @qwen4exp.model.qsa_layer_state_bytes : i64
+  %layer_state = index.cast %layer_state64 : i64 to offset
+  %T = config.get @loomify.model.token_capacity : index
+  %block_bytes = index.constant 256 : offset
+  %snapshot_blocks = index.scale %T, %block_bytes : index, offset -> offset
+  %tail_bytes = index.constant 768 : offset
+  %snapshot_stride = index.add %snapshot_blocks, %tail_bytes : offset
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  scf.for %layer = [%zero to %layer_count step %one] unroll {
+    %kind, %ordinal, %gdn, %compression = func.call pure @qwen4exp.config.layer_kind(%layer) : (index) -> (index, index, index, index)
+    %attention = index.cmp ne, %kind, %zero : index
+    scf.if %attention {
+      %layer_origin = index.scale %ordinal, %layer_state : index, offset -> offset
+      %snapshot_origin = index.scale %ordinal, %snapshot_stride : index, offset -> offset
+      kernel.launch @qwen4exp_qsa_index_block_transaction(%restore, %layer_origin, %snapshot_origin, %epoch, %accepted, %mapping, %rows, %state, %snapshot) : (i1, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+    }
+  }
+  command.return
+}
+
+// Expand only partially accepted descriptors into a packet whose options mark
+// every replay span as known. Fully accepted spans are promoted from shadow
+// state and must leave an empty packet so the model body performs no numerical
+// replay.
+kernel.def @qwen4exp_replay_packet() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%replay: buffer, %known: buffer) {
+  %P = config.get @qwen4exp.model.packet_capacity : index
+  %origin = index.constant 0 : offset
+  %header = buffer.view %replay[%origin] : buffer -> view<3xi32>
+  %output_header = buffer.view %known[%origin] : buffer -> view<3xi32>
+  %count_word = view.load %header[1] : view<3xi32> -> i32
+  %count_value = index.cast %count_word : i32 to index
+  %count = index.assume %count_value [range(%count_value, 0, %P)] : index
+  %records_origin = index.constant 12 : offset
+  %source = buffer.view %replay[%records_origin] : buffer -> view<[%P]x6xi32>
+  %target = buffer.view %known[%records_origin] : buffer -> view<[%P]x6xi32>
+  %options_stride = index.constant 28 : offset
+  %options_bytes = index.scale %P, %options_stride : index, offset -> offset
+  %options_origin = index.add %records_origin, %options_bytes : offset
+  %options = buffer.view %known[%options_origin] : buffer -> view<[%P]x2xi32>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %zero32 = scalar.constant 0 : i32
+  %width = config.get @qwen4exp.model.verification_width : index
+  %width32 = index.cast %width : index to i32
+  %partial_count, %partial_tokens = scf.for %span = [%zero to %count step %one](%prior_count = %zero : index, %prior_tokens = %zero : index) -> (index, index) {
+    %v0 = view.load %source[%span, 0] : view<[%P]x6xi32> -> i32
+    %v1 = view.load %source[%span, 1] : view<[%P]x6xi32> -> i32
+    %v2 = view.load %source[%span, 2] : view<[%P]x6xi32> -> i32
+    %v3 = view.load %source[%span, 3] : view<[%P]x6xi32> -> i32
+    %v4 = view.load %source[%span, 4] : view<[%P]x6xi32> -> i32
+    %v5 = view.load %source[%span, 5] : view<[%P]x6xi32> -> i32
+    %full = scalar.cmpi eq, %v0, %width32 : i32
+    %next_count, %next_tokens = scf.if %full -> (index, index) {
+      scf.yield %prior_count, %prior_tokens : index, index
+    } else {
+      %slot = index.assume %prior_count [ge(%prior_count, 0), lt(%prior_count, %P)] : index
+      view.store %v0, %target[%slot, 0] : i32, view<[%P]x6xi32>
+      view.store %v1, %target[%slot, 1] : i32, view<[%P]x6xi32>
+      view.store %v2, %target[%slot, 2] : i32, view<[%P]x6xi32>
+      view.store %v3, %target[%slot, 3] : i32, view<[%P]x6xi32>
+      view.store %v4, %target[%slot, 4] : i32, view<[%P]x6xi32>
+      view.store %v5, %target[%slot, 5] : i32, view<[%P]x6xi32>
+      view.store %zero32, %options[%slot, 0] : i32, view<[%P]x2xi32>
+      view.store %zero32, %options[%slot, 1] : i32, view<[%P]x2xi32>
+      %next = index.add %prior_count, %one : index
+      %tokens = index.cast %v0 : i32 to index
+      %total = index.add %prior_tokens, %tokens : index
+      scf.yield %next, %total : index, index
+    }
+    scf.yield %next_count, %next_tokens : index, index
+  }
+  %partial_count32 = index.cast %partial_count : index to i32
+  %partial_tokens32 = index.cast %partial_tokens : index to i32
+  view.store %partial_tokens32, %output_header[0] : i32, view<3xi32>
+  view.store %partial_count32, %output_header[1] : i32, view<3xi32>
+  view.store %partial_count32, %output_header[2] : i32, view<3xi32>
+  kernel.return
+}
+
+// Acceptance preserves the input packet extent. Warm must use the end of the
+// last accepted descriptor so rejected rows never reach the predictor.
+kernel.def @qwen4exp_commit_packet_extent() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%committed: buffer) {
+  %origin = index.constant 0 : offset
+  %header = buffer.view %committed[%origin] : buffer -> view<3xi32>
+  %spans = view.load %header[1] : view<3xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %nonempty = scalar.cmpi sgt, %spans, %zero32 : i32
+  %live_extent = scf.if %nonempty -> (i32) {
+    %one32 = scalar.constant 1 : i32
+    %last_word = scalar.subi %spans, %one32 : i32
+    %last_value = index.cast %last_word : i32 to index
+    %P = config.get @qwen4exp.model.packet_capacity : index
+    %last = index.assume %last_value [range(%last_value, 0, 32767), lt(%last_value, %P)] : index
+    %records_origin = index.constant 12 : offset
+    %records = buffer.view %committed[%records_origin] : buffer -> view<[%P]x6xi32>
+    %length = view.load %records[%last, 0] : view<[%P]x6xi32> -> i32
+    %begin = view.load %records[%last, 2] : view<[%P]x6xi32> -> i32
+    %end = scalar.addi %begin, %length : i32
+    scf.yield %end : i32
+  } else {
+    scf.yield %zero32 : i32
+  }
+  view.store %live_extent, %header[0] : i32, view<3xi32>
+  kernel.return
+}
+
+command.def public @qwen4exp_verify() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_tokens: buffer, %committed: buffer, %results: buffer) {
+  %T = config.get @loomify.model.token_capacity : index
+  %P = config.get @qwen4exp.model.packet_capacity : index
+  %A = config.get @loomify.model.attention_layer_count : index
+  %mapping_stride = index.constant 16 : offset
+  %mapping_payload_bytes = index.scale %T, %mapping_stride : index, offset -> offset
+  %mapping_header_bytes = index.constant 16 : offset
+  %mapping_bytes = index.add %mapping_header_bytes, %mapping_payload_bytes : offset
+  %row_stride = index.constant 40 : offset
+  %row_bytes = index.scale %P, %row_stride : index, offset -> offset
+  // At most one completed four-token index block can be published per live
+  // token. K/V rows beyond the accepted frontier remain unreachable, and a
+  // partial replay rebuilds the bounded tail/coordinate record.
+  %index_block_bytes = index.constant 256 : offset
+  %layer_snapshot_blocks = index.scale %T, %index_block_bytes : index, offset -> offset
+  %tail_snapshot_bytes = index.constant 768 : offset
+  %layer_snapshot_bytes = index.add %layer_snapshot_blocks, %tail_snapshot_bytes : offset
+  %snapshot_bytes = index.scale %A, %layer_snapshot_bytes : index, offset -> offset
+  %word_bytes = index.constant 4 : offset
+  // Acceptance addresses predictions through packet selection indices and
+  // therefore requires the packet-capacity ABI even when this stage's live
+  // token shape is smaller.
+  %prediction_bytes = index.scale %P, %word_bytes : index, offset -> offset
+  %descriptor_stride = index.constant 24 : offset
+  %descriptor_bytes = index.scale %P, %descriptor_stride : index, offset -> offset
+  %header_bytes = index.constant 12 : offset
+  %replay_bytes = index.add %header_bytes, %descriptor_bytes : offset
+  %bank_stride = index.constant 36 : offset
+  %bank_payload = index.scale %P, %bank_stride : index, offset -> offset
+  %bank_fixed = index.constant 16 : offset
+  %bank_bytes = index.add %bank_fixed, %bank_payload : offset
+  %mapping = buffer.alloca<global> align(256) %mapping_bytes : buffer
+  %shadow_rows = buffer.alloca<global> align(256) %row_bytes : buffer
+  %snapshot = buffer.alloca<global> align(256) %snapshot_bytes : buffer
+  %predictions = buffer.alloca<global> align(256) %prediction_bytes : buffer
+  %replay = buffer.alloca<global> align(256) %replay_bytes : buffer
+  %known_replay = buffer.alloca<global> align(256) %bank_bytes : buffer
+  %replay_mapping = buffer.alloca<global> align(256) %mapping_bytes : buffer
+  kernel.launch @qwen4exp_map_tokens(%epoch, %mapping) : (buffer, buffer)
+  kernel.launch @qwen4exp_verify_rows(%epoch, %rows, %shadow_rows) : (buffer, buffer, buffer)
+  %save = scalar.constant false : i1
+  command.launch @qwen4exp_qsa_index_transaction[%save](%epoch, %committed, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  %prefill = scalar.constant true : i1
+  %file = scalar.constant false : i1
+  %suppress = scalar.constant true : i1
+  command.launch @qwen4exp_model_part[%prefill, %file, %file, %file](%parameters, %residual, %epoch, %shadow_rows, %state, %input_tokens, %input_tokens, %predictions) : [i1, i1, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_output[%suppress](%parameters, %epoch, %residual, %predictions) : [i1](buffer, buffer, buffer, buffer)
+  %ordinary_inputs = index.constant 0 : index
+  %width = config.get @qwen4exp.model.verification_width : index
+  kernel.launch @qwen38_accept_spans(%ordinary_inputs, %width, %T, %P, %epoch, %input_tokens, %predictions, %committed, %replay, %results) : (index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_commit_packet_extent(%committed) : (buffer)
+  kernel.launch @qwen4exp_replay_packet(%replay, %known_replay) : (buffer, buffer)
+  kernel.launch @qwen4exp_commit_full_recurrent(%committed, %known_replay, %rows, %state) : (buffer, buffer, buffer, buffer)
+  %restore = scalar.constant true : i1
+  command.launch @qwen4exp_qsa_index_transaction[%restore](%epoch, %committed, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_map_tokens(%known_replay, %replay_mapping) : (buffer, buffer)
+  command.launch @qwen4exp_model_part[%prefill, %file, %file, %file](%parameters, %residual, %known_replay, %rows, %state, %input_tokens, %input_tokens, %predictions) : [i1, i1, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

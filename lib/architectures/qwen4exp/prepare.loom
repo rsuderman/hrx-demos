@@ -7,6 +7,8 @@ config.decl @loomify.model.token_capacity : index
 
 config.decl @loomify.model.context_capacity : index
 
+config.decl @loomify.model.hidden_size : index
+
 config.decl @qwen4exp.model.hidden_capacity_bytes : i64
 
 config.decl @qwen4exp.model.private_row_stride : i64
@@ -19,11 +21,15 @@ config.decl @qwen4exp.model.qsa_origin : i64
 
 config.decl @qwen4exp.model.qsa_state_bytes : i64
 
+config.decl @qwen4exp.model.qsa_layer_state_bytes : i64
+
 config.decl @qwen4exp.model.map_origin : offset
 
 config.decl @qwen4exp.model.token_history_origin : i64
 
 config.decl @qwen4exp.model.progress_origin : i64
+
+config.decl @qwen4exp.model.predictor_enabled : %enabled: index where [range(%enabled, 0, 1)]
 
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
@@ -32,6 +38,8 @@ func.decl @qwen4exp.place_table(%options: buffer, %context: i64, %pooled: i1) ->
 func.decl @qwen4exp.prepare_file(%weights: buffer, %state: buffer)
 
 func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
 
 func.decl @loomify.config.weight_source(%primary: buffer) -> (i32)
 
@@ -45,19 +53,76 @@ global.rodata.def @decode_epoch_root = bytes("67656e6572617465642e7177656e346578
 
 global.rodata.def @paged_decode_epoch_root = bytes("67656e6572617465642e7177656e346578705f70616765645f6465636f64655f65706f6368")
 
+global.rodata.def @target_root = bytes("7177656e346578705f746172676574")
+
+global.rodata.def @proposal_root = bytes("7177656e346578705f6d74705f70726f706f7365")
+
+global.rodata.def @warm_root = bytes("7177656e346578705f6d74705f7761726d")
+
+global.rodata.def @verify_root = bytes("7177656e346578705f766572696679")
+
+global.rodata.def @continue_root = bytes("7177656e346578705f636f6e74696e7565")
+
+global.rodata.def @token_capacity_key = bytes("6c6f6f6d6966792e6d6f64656c2e746f6b656e5f6361706163697479")
+
+global.rodata.def @packet_capacity_key = bytes("7177656e346578702e6d6f64656c2e7061636b65745f6361706163697479")
+
+global.rodata.def @span_capacity_key = bytes("7177656e346578702e6d6f64656c2e7370616e5f6361706163697479")
+
+global.rodata.def @verification_width_key = bytes("7177656e346578702e6d6f64656c2e766572696669636174696f6e5f7769647468")
+
+global.rodata.def @shadow_origin_key = bytes("7177656e346578702e6d6f64656c2e736861646f775f6f726967696e")
+
+global.rodata.def @draft_depth_key = bytes("7177656e346578702e6d6f64656c2e64726166745f6465707468")
+
 global.rodata.def @policy = bytes("776569676874732e6c6f6f6d")
 
 global.rodata.def @empty = bytes("")
 
 global.rodata.def @unsupported_options = bytes("5177656e344578702072657175697265732067656e65726174656420636170616369746965732c206f6e6520726f772c2061207072697661746520636f6e74657874206f7220612077686f6c652d636f6e7465787420636163686520706f6f6c2c20616e6420656d7074792064726166742c2070696e20616e64206d6f64656c206f7074696f6e73")
 
-func.def @declare_stage(%root: buffer, %tag: i64, %weights: buffer) -> (i32) {
+func.def @declare_stage(%root: buffer, %tag: i64, %weights: buffer, %roots: i32, %tokens: i64, %spans: i64, %packet: i64, %verification: i64, %shadow: i64, %depth: i64) -> (i32) {
   %entry = func.call @stage(%root, %tag) : (buffer, i64) -> (i32)
-  %zero = scalar.constant 0 : i32
-  %empty = global.load @empty : buffer
+  %token_key = global.load @token_capacity_key : buffer
+  %packet_key = global.load @packet_capacity_key : buffer
+  %span_key = global.load @span_capacity_key : buffer
+  %verification_key = global.load @verification_width_key : buffer
+  %shadow_key = global.load @shadow_origin_key : buffer
+  %depth_key = global.load @draft_depth_key : buffer
+  func.call @config_i64(%entry, %token_key, %tokens) : (i32, buffer, i64)
+  func.call @config_i64(%entry, %packet_key, %packet) : (i32, buffer, i64)
+  func.call @config_i64(%entry, %span_key, %spans) : (i32, buffer, i64)
+  func.call @config_i64(%entry, %verification_key, %verification) : (i32, buffer, i64)
+  func.call @config_i64(%entry, %shadow_key, %shadow) : (i32, buffer, i64)
+  func.call @config_i64(%entry, %depth_key, %depth) : (i32, buffer, i64)
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
   %policy = global.load @policy : buffer
   %registered_source_1 = func.call @loomify.config.weight_source(%weights) : (buffer) -> (i32)
-  func.call @parameter(%entry, %zero, %zero, %registered_source_1, %policy) : (i32, i32, i32, i32, buffer)
+  %root_value = index.cast %roots : i32 to index
+  %root_count = index.assume %root_value [range(%root_value, 0, 7)] : index
+  %source_input = scalar.constant 0 : i32
+  scf.for %root_index = [%zero to %root_count step %one] {
+    %binding = index.cast %root_index : index to i32
+    func.call @parameter(%entry, %binding, %source_input, %registered_source_1, %policy) : (i32, i32, i32, i32, buffer)
+  }
+  func.return %entry : i32
+}
+
+func.def @declare_unbound_stage(%root: buffer, %tag: i64, %tokens: i64, %spans: i64, %packet: i64, %verification: i64, %shadow: i64, %depth: i64) -> (i32) {
+  %entry = func.call @stage(%root, %tag) : (buffer, i64) -> (i32)
+  %token_key = global.load @token_capacity_key : buffer
+  %packet_key = global.load @packet_capacity_key : buffer
+  %span_key = global.load @span_capacity_key : buffer
+  %verification_key = global.load @verification_width_key : buffer
+  %shadow_key = global.load @shadow_origin_key : buffer
+  %depth_key = global.load @draft_depth_key : buffer
+  func.call @config_i64(%entry, %token_key, %tokens) : (i32, buffer, i64)
+  func.call @config_i64(%entry, %packet_key, %packet) : (i32, buffer, i64)
+  func.call @config_i64(%entry, %span_key, %spans) : (i32, buffer, i64)
+  func.call @config_i64(%entry, %verification_key, %verification) : (i32, buffer, i64)
+  func.call @config_i64(%entry, %shadow_key, %shadow) : (i32, buffer, i64)
+  func.call @config_i64(%entry, %depth_key, %depth) : (i32, buffer, i64)
   func.return %entry : i32
 }
 
@@ -72,6 +137,43 @@ func.def @allocation(%records: buffer, %slot: index, %bytes: i64, %clear: i64) {
   func.return
 }
 
+func.def @packet_bytes(%capacity: index) -> (offset) {
+  %fixed = index.constant 40 : offset
+  %stride = index.constant 112 : offset
+  %payload = index.scale %capacity, %stride : index, offset -> offset
+  %extent = index.add %fixed, %payload : offset
+  func.return %extent : offset
+}
+
+// Control state follows the shared speculative controller's ten-word header,
+// resident sampling directory, retained upload scratch, and eight-word recipe.
+func.def @control_create(%packet_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %enabled: i1) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %row_count = index.cast %rows : i64 to index
+  %policy_stride = index.constant 24 : offset
+  %policy_bytes = index.scale %row_count, %policy_stride : index, offset -> offset
+  %header_bytes = index.constant 40 : offset
+  %recipe_origin = index.add %header_bytes, %policy_bytes : offset
+  %trailer_bytes = index.constant 624 : offset
+  %state_bytes = index.add %recipe_origin, %trailer_bytes : offset
+  %state = buffer.alloca<private> align(8) %state_bytes : buffer
+  %zero32 = scalar.constant 0 : i32
+  buffer.fill %zero32, %state[%origin], %state_bytes : i32
+  %recipe = buffer.view %state[%recipe_origin] : buffer -> view<8xi64>
+  %one64 = scalar.constant 1 : i64
+  %enabled64 = scalar.extui %enabled : i1 to i64
+  %zero64 = scalar.constant 0 : i64
+  view.store %packet_capacity, %recipe[0] : i64, view<8xi64>
+  view.store %context, %recipe[1] : i64, view<8xi64>
+  view.store %pool, %recipe[2] : i64, view<8xi64>
+  view.store %rows, %recipe[3] : i64, view<8xi64>
+  view.store %pins, %recipe[4] : i64, view<8xi64>
+  view.store %one64, %recipe[5] : i64, view<8xi64>
+  view.store %enabled64, %recipe[6] : i64, view<8xi64>
+  view.store %zero64, %recipe[7] : i64, view<8xi64>
+  func.return %state : buffer
+}
+
 // Private arena views are {byte_offset, byte_length}, in control/attention/
 // input/progress order. Recurrent slots have an independent geometry record.
 func.def @row_view(%records: buffer, %row_count: index, %row: index, %slot: index, %offset: i64, %length: i64) {
@@ -84,7 +186,7 @@ func.def @row_view(%records: buffer, %row_count: index, %row: index, %slot: inde
   func.return
 }
 
-func.def @storage(%pool: i64, %context: i64) -> (buffer, buffer, buffer, buffer, buffer) {
+func.def @storage(%pool: i64, %context: i64, %packet_capacity: i64, %enabled: i1) -> (buffer, buffer, buffer, buffer, buffer) {
   %origin = index.constant 0 : offset
   %zero64 = scalar.constant 0 : i64
   %one64 = scalar.constant 1 : i64
@@ -100,28 +202,45 @@ func.def @storage(%pool: i64, %context: i64) -> (buffer, buffer, buffer, buffer,
   %slot9 = index.constant 9 : index
   %slot10 = index.constant 10 : index
   %hidden_capacity_bytes = config.get @qwen4exp.model.hidden_capacity_bytes : i64
-  %private_row_stride = config.get @qwen4exp.model.private_row_stride : i64
+  %ordinary_row_stride = config.get @qwen4exp.model.private_row_stride : i64
   %recurrent_origin = config.get @qwen4exp.model.recurrent_origin : i64
   %recurrent_state_bytes = config.get @qwen4exp.model.recurrent_state_bytes : i64
-  %qsa_origin = config.get @qwen4exp.model.qsa_origin : i64
+  %ordinary_qsa_origin = config.get @qwen4exp.model.qsa_origin : i64
   %qsa_state_bytes = config.get @qwen4exp.model.qsa_state_bytes : i64
-  %token_history_origin = config.get @qwen4exp.model.token_history_origin : i64
-  %progress_origin = config.get @qwen4exp.model.progress_origin : i64
+  %qsa_layer_state_bytes = config.get @qwen4exp.model.qsa_layer_state_bytes : i64
+  %ordinary_token_history_origin = config.get @qwen4exp.model.token_history_origin : i64
+  %ordinary_progress_origin = config.get @qwen4exp.model.progress_origin : i64
+  // Serve commits the declared recurrent slot on row acquisition. Its
+  // speculative half must be inside that slot, before the row-private views
+  // and the demand-paged QSA region.
+  %shadow_bytes = scf.select %enabled, %recurrent_state_bytes, %zero64 : i64
+  %shadow_origin = scalar.addi %recurrent_origin, %recurrent_state_bytes : i64
+  %recurrent_slot_bytes = scalar.addi %recurrent_state_bytes, %shadow_bytes : i64
+  %private_row_stride = scalar.addi %ordinary_row_stride, %shadow_bytes : i64
+  %token_history_origin = scalar.addi %ordinary_token_history_origin, %shadow_bytes : i64
+  %progress_origin = scalar.addi %ordinary_progress_origin, %shadow_bytes : i64
+  %qsa_origin = scalar.addi %ordinary_qsa_origin, %shadow_bytes : i64
   %pooled = scalar.cmpi ne, %pool, %zero64 : i64
   // One resident context occupies one cache page. QSA stores each layer's
   // contiguous K/V, pooled index and tail together in that page.
   %pages = scalar.divui %pool, %context : i64
   %pool_bytes = scalar.muli %pages, %qsa_state_bytes : i64
   %pooled_arena = scalar.addi %qsa_origin, %pool_bytes : i64
-  %arena = scf.select %pooled, %pooled_arena, %private_row_stride : i64
+  %arena_bytes = scf.select %pooled, %pooled_arena, %private_row_stride : i64
   %state_clear = scf.select %pooled, %qsa_origin, %private_row_stride : i64
   %allocation_bytes = index.constant 264 : offset
   %allocations = buffer.alloca<private> align(8) %allocation_bytes : buffer
   func.call @allocation(%allocations, %slot0, %hidden_capacity_bytes, %hidden_capacity_bytes) : (buffer, index, i64, i64)
-  func.call @allocation(%allocations, %slot1, %arena, %state_clear) : (buffer, index, i64, i64)
-  %metadata = scalar.constant 4192 : i64
+  func.call @allocation(%allocations, %slot1, %arena_bytes, %state_clear) : (buffer, index, i64, i64)
+  %packet_count = index.cast %packet_capacity : i64 to index
+  %metadata_extent = func.call @packet_bytes(%packet_count) : (index) -> (offset)
+  %speculative_metadata = index.cast %metadata_extent : offset to i64
+  %ordinary_metadata = scalar.constant 4192 : i64
+  %metadata = scf.select %enabled, %speculative_metadata, %ordinary_metadata : i64
   func.call @allocation(%allocations, %slot2, %metadata, %zero64) : (buffer, index, i64, i64)
-  %plain_table = scalar.constant 512 : i64
+  %ordinary_plain_table = scalar.constant 512 : i64
+  %speculative_plain_table = scalar.constant 640 : i64
+  %plain_table = scf.select %enabled, %speculative_plain_table, %ordinary_plain_table : i64
   %mapped_table = scalar.constant 768 : i64
   %table = scf.select %pooled, %mapped_table, %plain_table : i64
   func.call @allocation(%allocations, %slot3, %table, %zero64) : (buffer, index, i64, i64)
@@ -130,15 +249,38 @@ func.def @storage(%pool: i64, %context: i64) -> (buffer, buffer, buffer, buffer,
   %token_bytes = scalar.constant 4 : i64
   %prefill_token_bytes = scalar.muli %token_rows, %token_bytes : i64
   %minimum_token_bytes = scalar.constant 4096 : i64
-  %tokens = scalar.maxui %prefill_token_bytes, %minimum_token_bytes : i64
+  %token_stride = scalar.constant 8 : i64
+  %packet_token_bytes = scalar.muli %packet_capacity, %token_stride : i64
+  %ordinary_tokens = scalar.maxui %prefill_token_bytes, %minimum_token_bytes : i64
+  %speculative_tokens = scalar.maxui %ordinary_tokens, %packet_token_bytes : i64
+  %tokens = scf.select %enabled, %speculative_tokens, %ordinary_tokens : i64
   func.call @allocation(%allocations, %slot4, %tokens, %zero64) : (buffer, index, i64, i64)
-  %outputs = scalar.constant 64 : i64
+  %word_bytes = scalar.constant 4 : i64
+  %packet_outputs = scalar.muli %packet_capacity, %word_bytes : i64
+  %minimum_outputs = scalar.constant 64 : i64
+  %speculative_outputs = scalar.maxui %packet_outputs, %minimum_outputs : i64
+  %outputs = scf.select %enabled, %speculative_outputs, %minimum_outputs : i64
   func.call @allocation(%allocations, %slot5, %outputs, %zero64) : (buffer, index, i64, i64)
-  func.call @allocation(%allocations, %slot6, %zero64, %zero64) : (buffer, index, i64, i64)
-  func.call @allocation(%allocations, %slot7, %zero64, %zero64) : (buffer, index, i64, i64)
-  func.call @allocation(%allocations, %slot8, %zero64, %zero64) : (buffer, index, i64, i64)
-  func.call @allocation(%allocations, %slot9, %zero64, %zero64) : (buffer, index, i64, i64)
-  func.call @allocation(%allocations, %slot10, %zero64, %zero64) : (buffer, index, i64, i64)
+  %hidden_index = config.get @loomify.model.hidden_size : index
+  %hidden = index.cast %hidden_index : index to i64
+  %carry_stream_bytes = scalar.constant 8 : i64
+  %carry_full = scalar.muli %hidden, %carry_stream_bytes : i64
+  %carry = scf.select %enabled, %carry_full, %zero64 : i64
+  func.call @allocation(%allocations, %slot6, %carry, %carry) : (buffer, index, i64, i64)
+  %descriptor_stride = scalar.constant 24 : i64
+  %descriptor_payload = scalar.muli %packet_capacity, %descriptor_stride : i64
+  %descriptor_header = scalar.constant 12 : i64
+  %committed_full = scalar.addi %descriptor_header, %descriptor_payload : i64
+  %committed = scf.select %enabled, %committed_full, %zero64 : i64
+  func.call @allocation(%allocations, %slot7, %committed, %zero64) : (buffer, index, i64, i64)
+  %result_stride = scalar.constant 84 : i64
+  %results_full = scalar.muli %packet_capacity, %result_stride : i64
+  %results = scf.select %enabled, %results_full, %zero64 : i64
+  func.call @allocation(%allocations, %slot8, %results, %zero64) : (buffer, index, i64, i64)
+  %draft_cache = scf.select %enabled, %qsa_layer_state_bytes, %zero64 : i64
+  func.call @allocation(%allocations, %slot9, %draft_cache, %draft_cache) : (buffer, index, i64, i64)
+  %draft_table = scf.select %enabled, %table, %zero64 : i64
+  func.call @allocation(%allocations, %slot10, %draft_table, %zero64) : (buffer, index, i64, i64)
   %view_bytes = index.constant 64 : offset
   %views = buffer.alloca<private> align(8) %view_bytes : buffer
   %one = index.constant 1 : index
@@ -151,25 +293,56 @@ func.def @storage(%pool: i64, %context: i64) -> (buffer, buffer, buffer, buffer,
   func.call @row_view(%views, %one, %slot0, %slot1, %private_cache_origin, %private_cache_length) : (buffer, index, index, index, i64, i64)
   func.call @row_view(%views, %one, %slot0, %slot2, %token_history_origin, %history_bytes) : (buffer, index, index, index, i64, i64)
   func.call @row_view(%views, %one, %slot0, %slot3, %progress_origin, %progress_bytes) : (buffer, index, index, index, i64, i64)
-  %table_bytes = index.constant 512 : offset
-  %target_origins = buffer.alloca<private> align(8) %table_bytes : buffer
-  %draft_origins = buffer.alloca<private> align(8) %table_bytes : buffer
-  %target = buffer.view %target_origins[%origin] : buffer -> view<16x4xi64>
-  %draft = buffer.view %draft_origins[%origin] : buffer -> view<16x4xi64>
   %sixteen = index.constant 16 : index
-  scf.for %i = [%slot0 to %sixteen step %one] {
-    view.store %zero64, %target[%i, 0] : i64, view<16x4xi64>
-    view.store %zero64, %target[%i, 1] : i64, view<16x4xi64>
-    view.store %zero64, %target[%i, 2] : i64, view<16x4xi64>
-    view.store %zero64, %target[%i, 3] : i64, view<16x4xi64>
-    view.store %zero64, %draft[%i, 0] : i64, view<16x4xi64>
-    view.store %zero64, %draft[%i, 1] : i64, view<16x4xi64>
-    view.store %zero64, %draft[%i, 2] : i64, view<16x4xi64>
-    view.store %zero64, %draft[%i, 3] : i64, view<16x4xi64>
+  %target_origins, %draft_origins = scf.if %enabled -> (buffer, buffer) {
+    %table_bytes = index.constant 640 : offset
+    %target_origins_enabled = buffer.alloca<private> align(8) %table_bytes : buffer
+    %draft_origins_enabled = buffer.alloca<private> align(8) %table_bytes : buffer
+    %target = buffer.view %target_origins_enabled[%origin] : buffer -> view<16x5xi64>
+    %draft = buffer.view %draft_origins_enabled[%origin] : buffer -> view<16x5xi64>
+    scf.for %i = [%slot0 to %sixteen step %one] {
+      view.store %zero64, %target[%i, 0] : i64, view<16x5xi64>
+      view.store %zero64, %target[%i, 1] : i64, view<16x5xi64>
+      view.store %zero64, %target[%i, 2] : i64, view<16x5xi64>
+      view.store %zero64, %target[%i, 3] : i64, view<16x5xi64>
+      view.store %zero64, %target[%i, 4] : i64, view<16x5xi64>
+      view.store %zero64, %draft[%i, 0] : i64, view<16x5xi64>
+      view.store %zero64, %draft[%i, 1] : i64, view<16x5xi64>
+      view.store %zero64, %draft[%i, 2] : i64, view<16x5xi64>
+      view.store %zero64, %draft[%i, 3] : i64, view<16x5xi64>
+      view.store %zero64, %draft[%i, 4] : i64, view<16x5xi64>
+    }
+    // Row 15 is outside the admitted single-session row range and carries
+    // preparation-time geometry that cannot be represented by stage config.
+    %metadata_row = index.constant 15 : index
+    view.store %shadow_origin, %target[%metadata_row, 0] : i64, view<16x5xi64>
+    view.store %recurrent_origin, %target[0, 0] : i64, view<16x5xi64>
+    view.store %recurrent_origin, %target[0, 1] : i64, view<16x5xi64>
+    view.store %qsa_origin, %target[0, 2] : i64, view<16x5xi64>
+    scf.yield %target_origins_enabled, %draft_origins_enabled : buffer, buffer
+  } else {
+    // Keep the ordinary four-field origin ABI byte-for-byte compatible with
+    // the non-speculative Qwen4 preparation path.
+    %table_bytes = index.constant 512 : offset
+    %target_origins_disabled = buffer.alloca<private> align(8) %table_bytes : buffer
+    %draft_origins_disabled = buffer.alloca<private> align(8) %table_bytes : buffer
+    %target = buffer.view %target_origins_disabled[%origin] : buffer -> view<16x4xi64>
+    %draft = buffer.view %draft_origins_disabled[%origin] : buffer -> view<16x4xi64>
+    scf.for %i = [%slot0 to %sixteen step %one] {
+      view.store %zero64, %target[%i, 0] : i64, view<16x4xi64>
+      view.store %zero64, %target[%i, 1] : i64, view<16x4xi64>
+      view.store %zero64, %target[%i, 2] : i64, view<16x4xi64>
+      view.store %zero64, %target[%i, 3] : i64, view<16x4xi64>
+      view.store %zero64, %draft[%i, 0] : i64, view<16x4xi64>
+      view.store %zero64, %draft[%i, 1] : i64, view<16x4xi64>
+      view.store %zero64, %draft[%i, 2] : i64, view<16x4xi64>
+      view.store %zero64, %draft[%i, 3] : i64, view<16x4xi64>
+    }
+    view.store %recurrent_origin, %target[0, 0] : i64, view<16x4xi64>
+    view.store %recurrent_origin, %target[0, 1] : i64, view<16x4xi64>
+    view.store %qsa_origin, %target[0, 2] : i64, view<16x4xi64>
+    scf.yield %target_origins_disabled, %draft_origins_disabled : buffer, buffer
   }
-  view.store %recurrent_origin, %target[0, 0] : i64, view<16x4xi64>
-  view.store %recurrent_origin, %target[0, 1] : i64, view<16x4xi64>
-  view.store %qsa_origin, %target[0, 2] : i64, view<16x4xi64>
   %private_geometry_bytes = index.constant 64 : offset
   %pooled_geometry_bytes = index.constant 104 : offset
   %geometry_bytes = scf.select %pooled, %pooled_geometry_bytes, %private_geometry_bytes : offset
@@ -177,16 +350,17 @@ func.def @storage(%pool: i64, %context: i64) -> (buffer, buffer, buffer, buffer,
   %geometry_view = buffer.view %geometry[%origin] : buffer -> view<8xi64>
   %private_block_tokens = scalar.constant 64 : i64
   %block_tokens = scf.select %pooled, %context, %private_block_tokens : i64
-  %map_offset = config.get @qwen4exp.model.map_origin : offset
-  %map_origin = index.cast %map_offset : offset to i64
+  %speculative_map_origin = scalar.constant 640 : i64
+  %ordinary_map_origin = scalar.constant 512 : i64
+  %map_origin = scf.select %enabled, %speculative_map_origin, %ordinary_map_origin : i64
   %feedback_split = scalar.constant 384 : i64
   view.store %block_tokens, %geometry_view[0] : i64, view<8xi64>
   view.store %map_origin, %geometry_view[1] : i64, view<8xi64>
-  view.store %zero64, %geometry_view[2] : i64, view<8xi64>
+  view.store %carry, %geometry_view[2] : i64, view<8xi64>
   view.store %feedback_split, %geometry_view[3] : i64, view<8xi64>
   view.store %recurrent_origin, %geometry_view[4] : i64, view<8xi64>
   view.store %private_row_stride, %geometry_view[5] : i64, view<8xi64>
-  view.store %recurrent_state_bytes, %geometry_view[6] : i64, view<8xi64>
+  view.store %recurrent_slot_bytes, %geometry_view[6] : i64, view<8xi64>
   view.store %one64, %geometry_view[7] : i64, view<8xi64>
   scf.if %pooled {
     %region_origin = index.constant 64 : offset
@@ -206,11 +380,15 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %one = index.constant 1 : index
   %zero32 = scalar.constant 0 : i32
   %one32 = scalar.constant 1 : i32
+  %two32 = scalar.constant 2 : i32
+  %three32 = scalar.constant 3 : i32
   %zero64 = scalar.constant 0 : i64
   %one64 = scalar.constant 1 : i64
   %capacity_index = config.get @loomify.model.token_capacity : index
   %capacity = index.cast %capacity_index : index to i64
-  %valid_depth = scalar.cmpi eq, %draft_depth, %zero32 : i32
+  %predictor = config.get @qwen4exp.model.predictor_enabled : index
+  %max_depth = index.cast %predictor : index to i32
+  %valid_depth = scalar.cmpi ule, %draft_depth, %max_depth : i32
   %supported32 = scalar.extui %valid_depth : i1 to i32
   %diagnostic = global.load @unsupported_options : buffer
   func.call @require(%supported32, %diagnostic) : (i32, buffer)
@@ -227,7 +405,12 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %page_bytes = config.get @qwen4exp.model.qsa_state_bytes : i64
   %max_i64 = scalar.constant 9223372036854775807 : i64
   %max_u32 = scalar.constant 4294967295 : i64
-  %available = scalar.subi %max_i64, %qsa_origin : i64
+  %enabled = scalar.cmpi ne, %draft_depth, %zero32 : i32
+  %recurrent_origin = config.get @qwen4exp.model.recurrent_origin : i64
+  %recurrent_state_bytes = config.get @qwen4exp.model.recurrent_state_bytes : i64
+  %shadow_bytes = scf.select %enabled, %recurrent_state_bytes, %zero64 : i64
+  %adjusted_qsa_origin = scalar.addi %qsa_origin, %shadow_bytes : i64
+  %available = scalar.subi %max_i64, %adjusted_qsa_origin : i64
   %max_pages = scalar.divui %available, %page_bytes : i64
   %fits_bytes = scalar.cmpi ule, %pages, %max_pages : i64
   %fits_page_id = scalar.cmpi ule, %pages, %max_u32 : i64
@@ -248,28 +431,105 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   func.call @require(%profile32, %diagnostic) : (i32, buffer)
   %pooled = scalar.cmpi ne, %pool, %zero64 : i64
   %resident = func.call @qwen4exp.place_table(%options, %context, %pooled) : (buffer, i64, i1) -> (i1)
-  %state_bytes = index.constant 40 : offset
-  %state = buffer.alloca<private> align(4) %state_bytes : buffer
+  %private_root = global.load @epoch_root : buffer
+  %paged_root = global.load @paged_epoch_root : buffer
+  %epoch_root = scf.if %private_pool -> (buffer) {
+    scf.yield %private_root : buffer
+  } else {
+    scf.yield %paged_root : buffer
+  }
+  %minimum_packet = scalar.constant 256 : i64
+  %packet_maximum = scalar.maxui %prefill, %minimum_packet : i64
+  %packet_bias = scalar.constant 1 : i64
+  %packet_padded = scalar.addi %packet_maximum, %packet_bias : i64
+  %two64 = scalar.constant 2 : i64
+  %packet_units = scalar.divui %packet_padded, %two64 : i64
+  %packet_capacity = scalar.muli %packet_units, %two64 : i64
+  %disabled = scalar.cmpi eq, %draft_depth, %zero32 : i32
+  %placement_supported = scalar.ori %disabled, %resident : i1
+  %placement_supported32 = scalar.extui %placement_supported : i1 to i32
+  func.call @require(%placement_supported32, %diagnostic) : (i32, buffer)
+  %depth = scalar.extui %draft_depth : i32 to i64
+  %verification = scalar.addi %depth, %one64 : i64
+  %private_stride = config.get @qwen4exp.model.private_row_stride : i64
+  %pooled_bytes = scalar.muli %pages, %page_bytes : i64
+  %pooled_shadow = scalar.addi %qsa_origin, %pooled_bytes : i64
+  %ordinary_shadow = scf.select %private_pool, %private_stride, %pooled_shadow : i64
+  %committed_shadow = scalar.addi %recurrent_origin, %recurrent_state_bytes : i64
+  %shadow_origin = scf.select %enabled, %committed_shadow, %ordinary_shadow : i64
+  %state = func.call @control_create(%packet_capacity, %context, %pool, %rows, %pins, %enabled) : (i64, i64, i64, i64, i64, i1) -> (buffer)
   %state_view = buffer.view %state[%origin] : buffer -> view<10xi32>
   %capacity32 = scalar.trunci %prefill : i64 to i32
   view.store %capacity32, %state_view[2] : i32, view<10xi32>
   %shared = scf.if %resident -> (i32) {
-    %private_root = global.load @epoch_root : buffer
-    %paged_root = global.load @paged_epoch_root : buffer
-    %epoch_root = scf.if %private_pool -> (buffer) {
-      scf.yield %private_root : buffer
-    } else {
-      scf.yield %paged_root : buffer
-    }
-    %prefill_stage = func.call @declare_stage(%epoch_root, %prefill, %weights) : (buffer, i64, buffer) -> (i32)
+    %prefill_stage = func.call @declare_stage(%epoch_root, %prefill, %weights, %one32, %prefill, %one64, %packet_capacity, %zero64, %shadow_origin, %zero64) : (buffer, i64, buffer, i32, i64, i64, i64, i64, i64, i64) -> (i32)
     %private_decode = global.load @decode_epoch_root : buffer
     %paged_decode = global.load @paged_decode_epoch_root : buffer
     %decode_root = scf.select %private_pool, %private_decode, %paged_decode : buffer
-    %decode_stage = func.call @declare_stage(%decode_root, %one64, %weights) : (buffer, i64, buffer) -> (i32)
+    %decode_stage = func.call @declare_stage(%decode_root, %one64, %weights, %one32, %one64, %one64, %packet_capacity, %zero64, %shadow_origin, %zero64) : (buffer, i64, buffer, i32, i64, i64, i64, i64, i64, i64) -> (i32)
+    %shape_count = index.constant 8 : index
+    %target_first, %proposal_first, %warm_first = scf.if %enabled -> (i32, i32, i32) {
+      %target_root = global.load @target_root : buffer
+      %target_first = scf.for %i = [%zero to %shape_count step %one](%first = %zero32 : i32) -> (i32) {
+        %shift = index.cast %i : index to i64
+        %shape = scalar.shli %two64, %shift : i64
+        %stage = func.call @declare_stage(%target_root, %shape, %weights, %one32, %prefill, %shape, %packet_capacity, %zero64, %shadow_origin, %zero64) : (buffer, i64, buffer, i32, i64, i64, i64, i64, i64, i64) -> (i32)
+        %initial = index.cmp eq, %i, %zero : index
+        %selected = scf.select %initial, %stage, %first : i32
+        scf.yield %selected : i32
+      }
+      %proposal_root = global.load @proposal_root : buffer
+      %proposal_levels = index.constant 9 : index
+      %proposal_first = scf.for %i = [%zero to %proposal_levels step %one](%first = %zero32 : i32) -> (i32) {
+        %shift = index.cast %i : index to i64
+        %shape = scalar.shli %one64, %shift : i64
+        %stage = func.call @declare_stage(%proposal_root, %shape, %weights, %three32, %prefill, %shape, %packet_capacity, %zero64, %shadow_origin, %depth) : (buffer, i64, buffer, i32, i64, i64, i64, i64, i64, i64) -> (i32)
+        %initial = index.cmp eq, %i, %zero : index
+        %selected = scf.select %initial, %stage, %first : i32
+        scf.yield %selected : i32
+      }
+      %warm_root = global.load @warm_root : buffer
+      %warm_first = scf.for %i = [%zero to %shape_count step %one](%first = %zero32 : i32) -> (i32) {
+        %shift = index.cast %i : index to i64
+        %shape = scalar.shli %two64, %shift : i64
+        %stage = func.call @declare_stage(%warm_root, %shape, %weights, %two32, %prefill, %shape, %packet_capacity, %zero64, %shadow_origin, %zero64) : (buffer, i64, buffer, i32, i64, i64, i64, i64, i64, i64) -> (i32)
+        %initial = index.cmp eq, %i, %zero : index
+        %selected = scf.select %initial, %stage, %first : i32
+        scf.yield %selected : i32
+      }
+      %verify_root = global.load @verify_root : buffer
+      scf.for %i = [%zero to %shape_count step %one] {
+        %shift = index.cast %i : index to i64
+        %shape = scalar.shli %two64, %shift : i64
+        // The stage's numerical capacity matches its selected shape, up to
+        // the configured prefill capacity.
+        %verify_tokens = scalar.minui %shape, %prefill : i64
+        %stage = func.call @declare_stage(%verify_root, %shape, %weights, %one32, %verify_tokens, %shape, %packet_capacity, %verification, %shadow_origin, %depth) : (buffer, i64, buffer, i32, i64, i64, i64, i64, i64, i64) -> (i32)
+      }
+      %continue_root = global.load @continue_root : buffer
+      %continuation = func.call @declare_unbound_stage(%continue_root, %zero64, %one64, %one64, %packet_capacity, %zero64, %shadow_origin, %zero64) : (buffer, i64, i64, i64, i64, i64, i64, i64) -> (i32)
+      scf.yield %target_first, %proposal_first, %warm_first : i32, i32, i32
+    } else {
+      scf.yield %zero32, %zero32, %zero32 : i32, i32, i32
+    }
     view.store %prefill_stage, %state_view[0] : i32, view<10xi32>
     view.store %decode_stage, %state_view[1] : i32, view<10xi32>
+    // Only the ordinary prefill/decode prefix has an identical parameter
+    // layout. Speculative target variants add the predictor tail and therefore
+    // remain outside Serve's strict shared-stage layout check while retaining
+    // the same checkpoint source domain.
+    %shape_catalog = scalar.constant 8 : i32
     %resident_marker = scalar.constant -1 : i32
-    view.store %resident_marker, %state_view[3] : i32, view<10xi32>
+    %state2 = scf.select %enabled, %shape_catalog, %capacity32 : i32
+    %state3 = scf.select %enabled, %proposal_first, %resident_marker : i32
+    view.store %state2, %state_view[2] : i32, view<10xi32>
+    view.store %state3, %state_view[3] : i32, view<10xi32>
+    view.store %zero32, %state_view[4] : i32, view<10xi32>
+    view.store %target_first, %state_view[5] : i32, view<10xi32>
+    view.store %zero32, %state_view[6] : i32, view<10xi32>
+    view.store %zero32, %state_view[7] : i32, view<10xi32>
+    view.store %warm_first, %state_view[8] : i32, view<10xi32>
+    view.store %zero32, %state_view[9] : i32, view<10xi32>
     %resident_shared = scalar.constant 2 : i32
     scf.yield %resident_shared : i32
   } else {
@@ -277,6 +537,6 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     scf.yield %zero32 : i32
   }
   %terminal = func.call @loomify.tokens.terminal_marker() : () -> (buffer)
-  %allocations, %views, %target_origins, %draft_origins, %geometry = func.call @storage(%pool, %context) : (i64, i64) -> (buffer, buffer, buffer, buffer, buffer)
+  %allocations, %views, %target_origins, %draft_origins, %geometry = func.call @storage(%pool, %context, %packet_capacity, %enabled) : (i64, i64, i64, i1) -> (buffer, buffer, buffer, buffer, buffer)
   func.return %capacity, %shared, %state, %terminal, %allocations, %views, %target_origins, %draft_origins, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
 }

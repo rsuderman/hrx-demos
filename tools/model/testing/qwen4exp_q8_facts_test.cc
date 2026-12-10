@@ -35,6 +35,10 @@ TEST(Qwen4ExpQ8Facts, ActiveTrunkUsesExactShardedBindingsAndGeometry) {
   ASSERT_TRUE(model.qwen4exp && model.ssm && model.routed_experts);
   EXPECT_EQ(model.stored_layer_count, 41u);
   ASSERT_EQ(model.layers.size(), 40u);
+  ASSERT_TRUE(model.qwen4exp->next_token_predictor);
+  EXPECT_EQ(model.qwen4exp->next_token_predictor->index, 40u);
+  EXPECT_EQ(model.qwen4exp->next_token_predictor->kind, LayerKind::kAttention);
+  EXPECT_EQ(model.qwen4exp->next_token_predictor->tensors.size(), 30u);
   EXPECT_EQ(model.embedding_width, 2048u);
   EXPECT_EQ(model.qwen4exp->hyperconnection_rank, 256u);
   EXPECT_EQ(model.qwen4exp->compression_ratios.size(), 40u);
@@ -55,7 +59,7 @@ TEST(Qwen4ExpQ8Facts, ActiveTrunkUsesExactShardedBindingsAndGeometry) {
   ASSERT_TRUE(EmitQwen4ExpConfiguration(model, "primary", settings,
                                         &configuration, &error))
       << error;
-  EXPECT_EQ(configuration.parameters.size(), 882u);
+  EXPECT_EQ(configuration.parameters.size(), 912u);
   EXPECT_NE(configuration.source.find("ple_embedding_tag = 8"),
             std::string::npos);
   EXPECT_NE(configuration.source.find("qsa_state_bytes = 43261440 : i64"),
@@ -68,9 +72,16 @@ TEST(Qwen4ExpQ8Facts, ActiveTrunkUsesExactShardedBindingsAndGeometry) {
   ASSERT_NE(ple, configuration.parameters.end());
   EXPECT_EQ(ple->source_asset, "ple");
   EXPECT_EQ(ple->tensor.storage_type, 8u);
-  EXPECT_TRUE(std::none_of(
-      configuration.parameters.begin(), configuration.parameters.end(),
-      [](const auto &p) { return p.tensor.name.rfind("blk.40.", 0) == 0; }));
+  EXPECT_EQ(std::count_if(configuration.parameters.begin(),
+                          configuration.parameters.end(),
+                          [](const auto &p) {
+                            return p.tensor.name.rfind("blk.40.", 0) == 0;
+                          }),
+            30u);
+  EXPECT_NE(configuration.source.find("predictor_enabled = 1"),
+            std::string::npos);
+  EXPECT_NE(configuration.source.find("predictor_layer = 40"),
+            std::string::npos);
 }
 
 } // namespace

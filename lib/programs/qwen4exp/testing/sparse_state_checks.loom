@@ -5,11 +5,11 @@
 // derive from sin/cos(4*block * 1e7**(-pair/32)), with separate BF16 rounds.
 global.rodata.def @qsstate.rotary = align(16) bytes("803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fd83db5bf62bf0cbeb43e223f4a3f603f6d3f753f793f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb4bfb0bd8d3fb43faf3fa23f963f8e3f893f863f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f91bf8f3f99bf96bfc9be4c3e0c3f3d3f593f693f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f583f5fbf42bf4a3fae3fb43fa73f9a3f913f8a3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803fb03f84be1f3fadbf84bf84be923e183f443f5d3f6b3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f9e3eb23fa2bfcfbe783fb23fb23fa43f983f903f893f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f2cbf3abfaa3f0cbfb1bf2fbf003ce03e2e3f503f643f6f3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f803f9fbf9bbff63ea7bfa03e9e3fb53fac3f9f3f943f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803f02bfad3fa8be2a3facbf85bf88be8e3e173f443f5d3f6b3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803fa93fd93eb03fa0bfdebe763fb23fb23fa43f983f903f8a3f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f803faa3fa5bfb4bfb23f71bfa5bf08bfe83dfe3e363f553f673f713f773f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803ff7be143f34be92be88bf143fa83fb43faa3f9d3f923f8c3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f9ebf163fc03c8d3f8abeb4bf46bf60bdcd3e283f4e3f623f6e3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f803f30bfa5bfb5bf643fb2bf103e983fb53fae3fa03f953f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f923ed43eb43f003cf23eb1bf7dbf60be9c3e1a3f453f5e3f6c3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803fb23fad3f08beb53faabfa0be823fb33fb13fa43f973f8f3f893f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f803f5d3f9abf943e8bbf8b3f9bbf95bfc3be503e0c3f3e3f593f693f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f8fbf3dbfb13f683f68bf3cbf4e3fae3fb33fa73f9a3f903f8a3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fb5bfb23facbfb2bfb23f6abfa6bf0abfd83dfd3e353f553f673f713f773f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803fa03d7cbee03e88be6cbe8abf103fa73fb43faa3f9c3f923f8c3f873f843f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f7b3f61bf16bf2ebfa93f06bfb1bf30bf003cdf3e2e3f503f643f6f3f763f7a3f7c3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f803f823f8e3fa5bf9fbf023fa8bf983e9e3fb53fac3f9f3f943f8d3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f043e98bd9c3f063f603fa8bdb5bf55bfc8bdc13e263f4b3f613f6d3f753f7a3f7c3f7e3f7f3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803fb4bfb4bf39bfa8bf8e3fb4bfc03c933fb43faf3fa13f963f8e3f883f853f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f93bf7e3f5a3fac3f443ebd3eb2bf76bf48bea23e1d3f473f5e3f6c3f743f793f7c3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803f533f813f913fdabeb43fafbf7cbe853fb33fb03fa43f983f8f3f893f863f833f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803fb03fb4bf84bf983f0cbf483fa8bf89bf98be843e143f423f5c3f6a3f743f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803fa83ec8bd783f453fa73f97bf03bf6b3fb13fb23fa53f993f903f8a3f863f843f823f813f813f803f803f803f803f803f803f803f803f803f803f803f803f803f26bf903f8abf203e91bf8f3f99bf96bfc9be4c3e0c3f3d3f593f693f733f783f7b3f7d3f7e3f7f3f7f3f803f803f803f803f803f803f803f803f803f803f803fa1bf5dbf6abfb43f583f5fbf42bf4a3fae3fb43fa73f9a3f913f8a3f873f843f823f813f813f813f803f803f803f803f803f803f803f803f803f803f803f803f")
 
-kernel.decl @qwen4exp_qsa_pool_blocks(%enabled: i1) launch(%tail_origin: offset, %epoch: buffer, %mapping: buffer, %rows: buffer, %raw: buffer, %state: buffer, %pooled: buffer)
+kernel.decl @qwen4exp_qsa_pool_blocks(%enabled: i1) launch(%cache_tail: i1, %tail_origin: offset, %epoch: buffer, %mapping: buffer, %rows: buffer, %raw: buffer, %state: buffer, %pooled: buffer)
 
 kernel.decl @qwen4exp_qsa_prepare_blocks(%enabled: i1) launch(%coordinate: offset, %index_origin: offset, %epoch: buffer, %mapping: buffer, %rows: buffer, %pooled: buffer, %weight: buffer, %state: buffer, %working: buffer)
 
-kernel.decl @qwen4exp_qsa_publish_tail(%enabled: i1) launch(%tail_origin: offset, %epoch: buffer, %rows: buffer, %raw: buffer, %state: buffer)
+kernel.decl @qwen4exp_qsa_publish_tail(%enabled: i1) launch(%cache_tail: i1, %tail_origin: offset, %epoch: buffer, %rows: buffer, %raw: buffer, %state: buffer)
 
 func.def @qsstate.payload(%first: index, %n: index, %epoch: buffer, %raw: buffer) {
   %o = index.constant 0 : offset
@@ -169,11 +169,12 @@ command.def public @qsstate.c0.actual() launch(%epoch: buffer, %rows: buffer, %r
   %n0 = index.constant 0 : index
   kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
   %yes0 = scalar.constant true : i1
+  %cache_tail = scalar.constant false : i1
   %tail0 = index.constant 135424 : offset
   %index0 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%cache_tail, %tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%cache_tail, %tail0, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -216,11 +217,12 @@ command.def public @qsstate.c1.actual() launch(%epoch: buffer, %rows: buffer, %r
   %n0 = index.constant 3 : index
   kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
   %yes0 = scalar.constant true : i1
+  %cache_tail = scalar.constant false : i1
   %tail0 = index.constant 135424 : offset
   %index0 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%cache_tail, %tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%cache_tail, %tail0, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -263,11 +265,12 @@ command.def public @qsstate.c2.actual() launch(%epoch: buffer, %rows: buffer, %r
   %n0 = index.constant 4 : index
   kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
   %yes0 = scalar.constant true : i1
+  %cache_tail = scalar.constant false : i1
   %tail0 = index.constant 135424 : offset
   %index0 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%cache_tail, %tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%cache_tail, %tail0, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -310,11 +313,12 @@ command.def public @qsstate.c3.actual() launch(%epoch: buffer, %rows: buffer, %r
   %n0 = index.constant 5 : index
   kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
   %yes0 = scalar.constant true : i1
+  %cache_tail = scalar.constant false : i1
   %tail0 = index.constant 135424 : offset
   %index0 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%cache_tail, %tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%cache_tail, %tail0, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -357,11 +361,12 @@ command.def public @qsstate.c4.actual() launch(%epoch: buffer, %rows: buffer, %r
   %n0 = index.constant 1 : index
   kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
   %yes0 = scalar.constant true : i1
+  %cache_tail = scalar.constant false : i1
   %tail0 = index.constant 135424 : offset
   %index0 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%cache_tail, %tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%cache_tail, %tail0, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -404,11 +409,12 @@ command.def public @qsstate.c5.actual() launch(%epoch: buffer, %rows: buffer, %r
   %n0 = index.constant 2 : index
   kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
   %yes0 = scalar.constant true : i1
+  %cache_tail = scalar.constant false : i1
   %tail0 = index.constant 135424 : offset
   %index0 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%cache_tail, %tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%cache_tail, %tail0, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -451,11 +457,12 @@ command.def public @qsstate.c6.actual() launch(%epoch: buffer, %rows: buffer, %r
   %n0 = index.constant 2 : index
   kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
   %yes0 = scalar.constant true : i1
+  %cache_tail = scalar.constant false : i1
   %tail0 = index.constant 135424 : offset
   %index0 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%cache_tail, %tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%cache_tail, %tail0, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -498,11 +505,12 @@ command.def public @qsstate.c7.actual() launch(%epoch: buffer, %rows: buffer, %r
   %n0 = index.constant 3 : index
   kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
   %yes0 = scalar.constant true : i1
+  %cache_tail = scalar.constant false : i1
   %tail0 = index.constant 135424 : offset
   %index0 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%cache_tail, %tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%cache_tail, %tail0, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -545,11 +553,12 @@ command.def public @qsstate.c8.actual() launch(%epoch: buffer, %rows: buffer, %r
   %n0 = index.constant 17 : index
   kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
   %yes0 = scalar.constant true : i1
+  %cache_tail = scalar.constant false : i1
   %tail0 = index.constant 135424 : offset
   %index0 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%cache_tail, %tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%cache_tail, %tail0, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -592,20 +601,21 @@ command.def public @qsstate.c9.actual() launch(%epoch: buffer, %rows: buffer, %r
   %n0 = index.constant 3 : index
   kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
   %yes0 = scalar.constant true : i1
+  %cache_tail = scalar.constant false : i1
   %tail0 = index.constant 135424 : offset
   %index0 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%cache_tail, %tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%cache_tail, %tail0, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   %p1 = index.constant 3 : index
   %n1 = index.constant 2 : index
   kernel.launch @qsstate.payload_kernel(%p1, %n1, %epoch, %raw) : (index, index, buffer, buffer)
   %yes1 = scalar.constant true : i1
   %tail1 = index.constant 135424 : offset
   %index1 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes1](%tail1, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes1](%cache_tail, %tail1, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes1](%tail1, %index1, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes1](%tail1, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes1](%cache_tail, %tail1, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -652,29 +662,30 @@ command.def public @qsstate.c10.actual() launch(%epoch: buffer, %rows: buffer, %
   %n0 = index.constant 1 : index
   kernel.launch @qsstate.payload_kernel(%p0, %n0, %epoch, %raw) : (index, index, buffer, buffer)
   %yes0 = scalar.constant true : i1
+  %cache_tail = scalar.constant false : i1
   %tail0 = index.constant 135424 : offset
   %index0 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes0](%cache_tail, %tail0, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes0](%tail0, %index0, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%tail0, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes0](%cache_tail, %tail0, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   %p1 = index.constant 1 : index
   %n1 = index.constant 2 : index
   kernel.launch @qsstate.payload_kernel(%p1, %n1, %epoch, %raw) : (index, index, buffer, buffer)
   %yes1 = scalar.constant true : i1
   %tail1 = index.constant 135424 : offset
   %index1 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes1](%tail1, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes1](%cache_tail, %tail1, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes1](%tail1, %index1, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes1](%tail1, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes1](%cache_tail, %tail1, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   %p2 = index.constant 3 : index
   %n2 = index.constant 2 : index
   kernel.launch @qsstate.payload_kernel(%p2, %n2, %epoch, %raw) : (index, index, buffer, buffer)
   %yes2 = scalar.constant true : i1
   %tail2 = index.constant 135424 : offset
   %index2 = index.constant 131328 : offset
-  kernel.launch @qwen4exp_qsa_pool_blocks[%yes2](%tail2, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](offset, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_pool_blocks[%yes2](%cache_tail, %tail2, %epoch, %epoch, %rows, %raw, %state, %pool) : [i1](i1, offset, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_prepare_blocks[%yes2](%tail2, %index2, %epoch, %epoch, %rows, %pool, %norm, %state, %state) : [i1](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_qsa_publish_tail[%yes2](%tail2, %epoch, %rows, %raw, %state) : [i1](offset, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_qsa_publish_tail[%yes2](%cache_tail, %tail2, %epoch, %rows, %raw, %state) : [i1](i1, offset, buffer, buffer, buffer, buffer)
   command.return
 }
 

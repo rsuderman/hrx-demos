@@ -1,0 +1,71 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// Promotion of a fully accepted GDN/PLE transaction from shadow storage.
+
+config.decl @qwen4exp.model.recurrent_state_bytes : i64
+
+kernel.def @qwen4exp_commit_full_recurrent() {
+  %bytes64_value = config.get @qwen4exp.model.recurrent_state_bytes : i64
+  %bytes64 = scalar.assume %bytes64_value [range(%bytes64_value, 0, 9223372036854775807)] : i64
+  %bytes = index.cast %bytes64 : i64 to index
+  %packet_bytes = index.constant 16 : index
+  %packets = index.div %bytes, %packet_bytes : index
+  %threads = index.constant 256 : index
+  %rounding = index.constant 255 : index
+  %rounded = index.add %packets, %rounding : index
+  %groups = index.div %rounded, %threads : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%committed: buffer, %replay: buffer, %rows: buffer, %state: buffer) {
+  %origin = index.constant 0 : offset
+  %committed_header = buffer.view %committed[%origin] : buffer -> view<3xi32>
+  %replay_header = buffer.view %replay[%origin] : buffer -> view<3xi32>
+  %accepted_spans = view.load %committed_header[1] : view<3xi32> -> i32
+  %replay_spans = view.load %replay_header[1] : view<3xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %has_acceptance = scalar.cmpi ne, %accepted_spans, %zero32 : i32
+  %no_replay = scalar.cmpi eq, %replay_spans, %zero32 : i32
+  %promote = scalar.andi %has_acceptance, %no_replay : i1
+  scf.if %promote {
+    %record_origin = index.constant 12 : offset
+    %record = buffer.view %committed[%record_origin] : buffer -> view<6xi32>
+    %row_word = view.load %record[3] : view<6xi32> -> i32
+    %row_value = index.cast %row_word : i32 to index
+    %row = index.assume %row_value [range(%row_value, 0, 15)] : index
+    %row_bytes = index.constant 40 : offset
+    %row_relative = index.scale %row, %row_bytes : index, offset -> offset
+    %row_record = buffer.view %rows[%row_relative] : buffer -> view<5xi64>
+    %destination64 = view.load %row_record[1] : view<5xi64> -> i64
+    %metadata_origin = index.constant 600 : offset
+    %metadata = buffer.view %rows[%metadata_origin] : buffer -> view<5xi64>
+    %shadow_base = view.load %metadata[0] : view<5xi64> -> i64
+    %stride64 = config.get @qwen4exp.model.recurrent_state_bytes : i64
+    %row64 = scalar.extui %row_word : i32 to i64
+    %shadow_relative64 = scalar.muli %row64, %stride64 : i64
+    %source64 = scalar.addi %shadow_base, %shadow_relative64 : i64
+    %source64_bounded = scalar.assume %source64 [range(%source64, 0, 1099511627776)] : i64
+    %destination64_bounded = scalar.assume %destination64 [range(%destination64, 0, 1099511627776)] : i64
+    %source_value = index.cast %source64_bounded : i64 to offset
+    %destination_value = index.cast %destination64_bounded : i64 to offset
+    %source_origin = index.assume %source_value [range(%source_value, 0, 1099511627776)] : offset
+    %destination_origin = index.assume %destination_value [range(%destination_value, 0, 1099511627776)] : offset
+    %bytes64_value = config.get @qwen4exp.model.recurrent_state_bytes : i64
+    %bytes64 = scalar.assume %bytes64_value [range(%bytes64_value, 0, 9223372036854775807)] : i64
+    %bytes = index.cast %bytes64 : i64 to index
+    %packet_bytes = index.constant 16 : index
+    %packets = index.div %bytes, %packet_bytes : index
+    %group = kernel.workgroup.id<x> : index
+    %thread = kernel.workitem.id<x> : index
+    %threads = index.constant 256 : index
+    %packet = index.madd %group, %threads, %thread : index
+    %active = index.cmp ult, %packet, %packets : index
+    scf.if %active {
+      %input = buffer.view %state[%source_origin] : buffer -> view<[%packets]x4xi32>
+      %output = buffer.view %state[%destination_origin] : buffer -> view<[%packets]x4xi32>
+      %zero = index.constant 0 : index
+      %value = vector.load %input[%packet, %zero] : view<[%packets]x4xi32> -> vector<4xi32>
+      vector.store %value, %output[%packet, %zero] : vector<4xi32>, view<[%packets]x4xi32>
+    }
+  }
+  kernel.return
+}

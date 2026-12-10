@@ -44,7 +44,7 @@ kernel.def export("qwen38_accept_spans") @qwen38_accept_spans() {
   %options = buffer.view %metadata[%options_origin] : buffer -> view<[%packet_capacity]x2xi32>
   %eos_view = buffer.view %metadata[%eos_origin] : buffer -> view<1xi32>
   %eos = view.load %eos_view[0] : view<1xi32> -> i32
-  %selected = buffer.view %predictions[%origin] : buffer -> view<[%packet_capacity]xi32>
+  %selected = buffer.view %predictions[%origin] : buffer -> view<[%token_capacity]xi32>
   %outputs = buffer.view %results[%origin] : buffer -> view<[%packet_capacity]x10xi32>
   %accepted_header = buffer.view %committed[%origin] : buffer -> view<3xi32>
   %accepted = buffer.view %committed[%descriptor_origin] : buffer -> view<[%packet_capacity]x6xi32>
@@ -90,8 +90,8 @@ kernel.def export("qwen38_accept_spans") @qwen38_accept_spans() {
         %emit = scalar.andi %live, %credited : i1
         %next_count, %next_live = scf.if %emit -> (index, i1) {
           %prediction_value = index.add %selection, %token : index
-          %prediction_index = index.assume %prediction_value [ge(%prediction_value, 0), lt(%prediction_value, %packet_capacity)] : index
-          %prediction = view.load %selected[%prediction_index] : view<[%packet_capacity]xi32> -> i32
+          %prediction_index = index.assume %prediction_value [ge(%prediction_value, 0), lt(%prediction_value, %token_capacity)] : index
+          %prediction = view.load %selected[%prediction_index] : view<[%token_capacity]xi32> -> i32
           %slot = index.add %token, %c2 : index
           view.store %prediction, %outputs[%span, %slot] : i32, view<[%packet_capacity]x10xi32>
           %next_count = index.add %count, %c1 : index
@@ -119,8 +119,8 @@ kernel.def export("qwen38_accept_spans") @qwen38_accept_spans() {
     } else {
       %has_output = scalar.cmpi sge, %selection_word, %c0_2 : i32
       %emitted = scf.if %has_output -> (i32) {
-        %known_selection = index.assume %selection [ge(%selection, 0), lt(%selection, %packet_capacity)] : index
-        %prediction = view.load %selected[%known_selection] : view<[%packet_capacity]xi32> -> i32
+        %known_selection = index.assume %selection [ge(%selection, 0), lt(%selection, %token_capacity)] : index
+        %prediction = view.load %selected[%known_selection] : view<[%token_capacity]xi32> -> i32
         view.store %prediction, %outputs[%span, 2] : i32, view<[%packet_capacity]x10xi32>
         scf.yield %c1_2 : i32
       } else {

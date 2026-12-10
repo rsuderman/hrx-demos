@@ -1,9 +1,14 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
-// Ordinary one-request adapter: same numerical packet as the GDN component.
-// Producer admits active==length, begin0, one span (or none when empty),
-// position+length<=context. Cachebase is independent of retained tail roots.
+// Packed Qwen4 adapter shared by ordinary and speculative target stages.
+// A four-word token map removes repeated span scans from QSA hot kernels.
 config.decl @loomify.model.context_capacity : %v: index where [range(%v, 64, 262144), multiple_of(%v, 64)]
+
+config.decl @loomify.model.token_capacity : %v: index where [range(%v, 1, 32768)]
+
+config.decl @qwen4exp.model.packet_capacity : %v: index where [range(%v, 2, 32768)]
+
+config.decl @qwen4exp.model.verification_width : %v: index where [range(%v, 0, 8)]
 
 func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
 
@@ -22,8 +27,9 @@ func.def public inline @qwen4exp_qsa_span_count(%epoch: buffer) -> (index) {
 }
 
 func.def public pure inline @qwen4exp_qsa_span_workers(%capacity: index) -> (index) {
-  %one = index.constant 1 : index
-  func.return %one : index
+  %limit = index.constant 16 : index
+  %workers = index.min %capacity, %limit : index
+  func.return %workers : index
 }
 
 func.def public pure inline @qwen4exp_qsa_token_workers(%capacity: index, %groups: index, %units: index) -> (index) {
@@ -32,27 +38,118 @@ func.def public pure inline @qwen4exp_qsa_token_workers(%capacity: index, %group
 }
 
 func.def public readonly inline @qwen4exp_qsa_span_publishes(%verification: index, %epoch: buffer, %span: index) -> (i1) {
-  %yes = scalar.constant true : i1
-  func.return %yes : i1
+  %zero = index.constant 0 : index
+  %ordinary = index.cmp eq, %verification, %zero : index
+  %publishes = scf.if %ordinary -> (i1) {
+    %yes = scalar.constant true : i1
+    scf.yield %yes : i1
+  } else {
+    %packet_capacity = config.get @qwen4exp.model.packet_capacity : index
+    %bounded_span = index.assume %span [range(%span, 0, 32767), lt(%span, %packet_capacity)] : index
+    %header = index.constant 12 : offset
+    %option_stride = index.constant 28 : offset
+    %option_bytes = index.scale %packet_capacity, %option_stride : index, offset -> offset
+    %options_origin = index.add %header, %option_bytes : offset
+    %options = buffer.view %epoch[%options_origin] : buffer -> view<[%packet_capacity]x2xi32>
+    %flag = view.load %options[%bounded_span, 0] : view<[%packet_capacity]x2xi32> -> i32
+    %zero32 = scalar.constant 0 : i32
+    %known = scalar.cmpi eq, %flag, %zero32 : i32
+    scf.yield %known : i1
+  }
+  func.return %publishes : i1
 }
 
-func.def public readonly inline @qwen4exp_qsa_token_binding(%epoch: buffer, %token: index) -> (index, index, index, index) {
-  %o = index.constant 12 : offset
-  %span = buffer.view %epoch[%o] : buffer -> view<6xi32>
-  %p = view.load %span[1] : view<6xi32> -> i32
-  %b = view.load %span[2] : view<6xi32> -> i32
-  %r = view.load %span[3] : view<6xi32> -> i32
-  %pv = index.cast %p : i32 to index
-  %first = index.assume %pv [range(%pv, 0, 262143)] : index
-  %begin_value = index.cast %b : i32 to index
-  %begin = index.assume %begin_value [range(%begin_value, 0, 0)] : index
-  %row = index.cast %r : i32 to index
-  %relative = index.sub %token, %begin : index
-  %position_value = index.add %first, %relative : index
+kernel.def @qwen4exp_map_tokens() {
+  %spans = config.get @qwen4exp.model.packet_capacity : index
+  %threads = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%spans, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%epoch: buffer, %mapping: buffer) {
+  %span = kernel.workgroup.id<x> : index
+  %thread = kernel.workitem.id<x> : index
+  %zero = index.constant 0 : index
+  %first_span = index.cmp eq, %span, %zero : index
+  %first_thread = index.cmp eq, %thread, %zero : index
+  %writes_header = scalar.andi %first_span, %first_thread : i1
+  scf.if %writes_header {
+    %header_origin = index.constant 0 : offset
+    %header = buffer.view %mapping[%header_origin] : buffer -> view<4xi32>
+    %tag = scalar.constant -1 : i32
+    view.store %tag, %header[0] : i32, view<4xi32>
+  }
+  %count = func.call @qwen4exp_span_count(%epoch) : (buffer) -> (index)
+  %active = index.cmp ult, %span, %count : index
+  scf.if %active {
+    %T = config.get @loomify.model.token_capacity : index
+    %header = index.constant 12 : offset
+    %record_bytes = index.constant 24 : offset
+    %relative_origin = index.scale %span, %record_bytes : index, offset -> offset
+    %record_origin = index.add %header, %relative_origin : offset
+    %record = buffer.view %epoch[%record_origin] : buffer -> view<6xi32>
+    %length_word = view.load %record[0] : view<6xi32> -> i32
+    %position_word = view.load %record[1] : view<6xi32> -> i32
+    %begin_word = view.load %record[2] : view<6xi32> -> i32
+    %row_word = view.load %record[3] : view<6xi32> -> i32
+    %length_value = index.cast %length_word : i32 to index
+    %length = index.assume %length_value [range(%length_value, 1, %T)] : index
+    %begin_value = index.cast %begin_word : i32 to index
+    %begin = index.assume %begin_value [range(%begin_value, 0, 32767), lt(%begin_value, %T)] : index
+    %origin = index.constant 16 : offset
+    %outputs = buffer.view %mapping[%origin] : buffer -> view<[%T]x4xi32>
+    %stride = index.constant 128 : index
+    scf.for %relative = [%thread to %length step %stride] {
+      %relative_word = index.cast %relative : index to i32
+      %position = scalar.addi %position_word, %relative_word : i32
+      %span_word = index.cast %span : index to i32
+      %token_value = index.add %begin, %relative : index
+      %token = index.assume %token_value [range(%token_value, 0, 32767), lt(%token_value, %T)] : index
+      view.store %position, %outputs[%token, 0] : i32, view<[%T]x4xi32>
+      view.store %row_word, %outputs[%token, 1] : i32, view<[%T]x4xi32>
+      view.store %begin_word, %outputs[%token, 2] : i32, view<[%T]x4xi32>
+      view.store %span_word, %outputs[%token, 3] : i32, view<[%T]x4xi32>
+    }
+  }
+  kernel.return
+}
+
+func.def public readonly inline @qwen4exp_qsa_token_binding(%packet: buffer, %token_arg: index) -> (index, index, index, index) {
+  %T = config.get @loomify.model.token_capacity : index
   %C = config.get @loomify.model.context_capacity : index
+  %token = index.assume %token_arg [range(%token_arg, 0, 32767), lt(%token_arg, %T)] : index
+  %header_origin = index.constant 0 : offset
+  %header = buffer.view %packet[%header_origin] : buffer -> view<1xi32>
+  %tag = view.load %header[0] : view<1xi32> -> i32
+  %mapped_tag = scalar.constant -1 : i32
+  %mapped = scalar.cmpi eq, %tag, %mapped_tag : i32
+  %position_word, %row_word, %begin_word = scf.if %mapped -> (i32, i32, i32) {
+    %origin = index.constant 16 : offset
+    %view = buffer.view %packet[%origin] : buffer -> view<[%T]x4xi32>
+    %position = view.load %view[%token, 0] : view<[%T]x4xi32> -> i32
+    %row = view.load %view[%token, 1] : view<[%T]x4xi32> -> i32
+    %begin = view.load %view[%token, 2] : view<[%T]x4xi32> -> i32
+    scf.yield %position, %row, %begin : i32, i32, i32
+  } else {
+    %origin = index.constant 12 : offset
+    %record = buffer.view %packet[%origin] : buffer -> view<6xi32>
+    %first = view.load %record[1] : view<6xi32> -> i32
+    %begin = view.load %record[2] : view<6xi32> -> i32
+    %row = view.load %record[3] : view<6xi32> -> i32
+    %token_word = index.cast %token : index to i32
+    %relative = scalar.subi %token_word, %begin : i32
+    %position = scalar.addi %first, %relative : i32
+    scf.yield %position, %row, %begin : i32, i32, i32
+  }
+  %position_value = index.cast %position_word : i32 to index
   %one = index.constant 1 : index
   %last = index.sub %C, %one : index
   %position = index.assume %position_value [range(%position_value, 0, %last)] : index
+  %row_value = index.cast %row_word : i32 to index
+  %row = index.assume %row_value [range(%row_value, 0, 2147483647)] : index
+  %begin_value = index.cast %begin_word : i32 to index
+  %begin = index.assume %begin_value [range(%begin_value, 0, 32767), lt(%begin_value, %T)] : index
+  %relative = index.sub %token, %begin : index
+  %first_value = index.sub %position, %relative : index
+  %first = index.assume %first_value [range(%first_value, 0, 262143), lt(%first_value, %C)] : index
   func.return %position, %row, %begin, %first : index, index, index, index
 }
 
@@ -89,7 +186,7 @@ func.def public readonly inline @qwen4exp_qsa_cache_origin(%rows: buffer, %row: 
   func.return %result : offset
 }
 
-func.def public readonly inline @qwen4exp_qsa_row_state(%rows: buffer, %row: index, %position: index, %layer_origin: offset) -> (offset, offset) {
+func.def public readonly inline @qwen4exp_qsa_row_state(%rows: buffer, %row: index, %position: index, %layer_origin: offset, %cache_tail: i1) -> (offset, offset) {
   %stride = index.constant 40 : offset
   %o = index.scale %row, %stride : index, offset -> offset
   %entry = buffer.view %rows[%o] : buffer -> view<5xi64>
@@ -99,8 +196,11 @@ func.def public readonly inline @qwen4exp_qsa_row_state(%rows: buffer, %row: ind
   %p = index.cast %position : index to i64
   %at_frontier = scalar.cmpi eq, %p, %frontier : i64
   %reader = scf.select %at_frontier, %anchor, %writer : i64
-  %rv = scalar.assume %reader [range(%reader, 0, 9223372036854775807)] : i64
-  %wv = scalar.assume %writer [range(%writer, 0, 9223372036854775807)] : i64
+  %cache = view.load %entry[2] : view<5xi64> -> i64
+  %read_base = scf.select %cache_tail, %cache, %reader : i64
+  %write_base = scf.select %cache_tail, %cache, %writer : i64
+  %rv = scalar.assume %read_base [range(%read_base, 0, 9223372036854775807)] : i64
+  %wv = scalar.assume %write_base [range(%write_base, 0, 9223372036854775807)] : i64
   %rb = index.cast %rv : i64 to offset
   %wb = index.cast %wv : i64 to offset
   %ro = index.add %rb, %layer_origin : offset

@@ -1,5 +1,6 @@
 # Copyright 2026 AMD ROCm™ Software
 # SPDX-License-Identifier: MIT
+load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
 load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE", "loom_provider_checks")
 
 package(default_visibility = ["//visibility:public"])
@@ -12,4 +13,20 @@ loom_provider_checks(
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
     provider_name = "epoch_page_map_provider",
     provider_srcs = ["//lib/architectures/qwen4exp:epoch_packet.loom"],
+)
+
+loom_test(
+    name = "speculation_execution_test",
+    srcs = [
+        "speculation_checks.loom",
+        "//lib/architectures/qwen4exp:mtp_runtime.loom",
+        "//lib/architectures/qwen4exp:recurrent_packet.loom",
+        "//lib/architectures/qwen4exp:qsa_transaction.loom",
+        "//lib/architectures/qwen4exp:recurrent_transaction.loom",
+        "//lib/architectures/qwen4exp:speculation.loom",
+        "//lib/kernels/attention/qsa:packet.loom",
+    ],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
 )

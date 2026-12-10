@@ -1,0 +1,699 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+// Qwen4 QSA index rollback at the four-token publication boundary.
+
+config.def @loomify.model.token_capacity = 8 : index
+
+config.def @loomify.model.context_capacity = 64 : index
+
+config.def @qwen4exp.model.packet_capacity = 8 : index
+
+config.def @qwen4exp.model.verification_width = 2 : index
+
+config.def @qwen4exp.model.recurrent_state_bytes = 64 : i64
+
+config.def @loomify.model.layer_count = 1 : index
+
+config.def @loomify.model.attention_layer_count = 1 : index
+
+config.def @qwen4exp.model.span_capacity = 1 : index
+
+config.def @qwen4exp.model.shadow_origin = 64 : i64
+
+config.def @qwen4exp.model.qsa_layer_state_bytes = 64 : i64
+
+config.def @loomify.model.hidden_size = 2 : index
+
+config.def @qwen4exp.model.embedding_weight_bytes = 16 : index
+
+config.def @qwen4exp.model.output_weight_bytes = 16 : index
+
+config.def @qwen4exp.model.predictor_layer = 40 : index
+
+config.def @qwen4exp.model.predictor_enabled = 1 : index
+
+config.def @qwen4exp.model.draft_depth = 1 : index
+
+func.def public pure @qwen4exp.config.layer_kind(%layer: index) -> (index, index, index, index) {
+  %zero = index.constant 0 : index
+  %attention = index.constant 1 : index
+  func.return %attention, %zero, %zero, %zero : index, index, index, index
+}
+
+func.def public pure @qwen4exp.config.nextn_embedding_norm(%layer: index) -> (index, index) {
+  %zero = index.constant 0 : index
+  func.return %zero, %zero : index, index
+}
+
+command.def public @qwen4exp_output(%verify: i1) launch(%parameters: buffer, %epoch: buffer, %residual: buffer, %output_ids: buffer) {
+  command.return
+}
+
+command.def public @qwen4exp_model_part(%prefill: i1, %file: i1, %prefix: i1, %publish_ids: i1) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %payload: buffer, %output_ids: buffer) {
+  command.return
+}
+
+command.def public @qwen4exp_mtp_input() launch(%embedding_parameters: buffer, %predictor_parameters: buffer, %epoch: buffer, %ids: buffer, %hidden: buffer, %residual: buffer) {
+  command.return
+}
+
+command.def public @qwen4exp_mtp_layer() launch(%parameters: buffer, %epoch: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %residual: buffer, %output: buffer) {
+  command.return
+}
+
+command.def public @qwen4exp_mtp_head() launch(%predictor_parameters: buffer, %output_parameters: buffer, %epoch: buffer, %residual: buffer, %ids: buffer) {
+  command.return
+}
+
+kernel.def @qwen38_accept_spans() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%mixed_inputs: index, %width: index, %token_capacity: index, %packet_capacity: index, %epoch: buffer, %inputs: buffer, %predictions: buffer, %committed: buffer, %replay: buffer, %results: buffer) {
+  kernel.return
+}
+
+kernel.def @qwen38_continue_dispatch() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%mixed_inputs: index, %context: index, %capacity: index, %epoch: buffer, %tokens: buffer, %results: buffer) {
+  kernel.return
+}
+
+kernel.def @qwen38_mtp_proposal_prepare() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%mixed_inputs: index, %target_capacity: index, %draft_capacity: index, %epoch: buffer, %target_tokens: buffer, %draft: buffer, %origins: buffer, %draft_tokens: buffer) {
+  kernel.return
+}
+
+kernel.def @qwen38_mtp_proposal_advance(%round: index) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%mixed_inputs: index, %round_value: index, %target_capacity: index, %draft_capacity: index, %draft: buffer, %origins: buffer, %predictions: buffer, %draft_tokens: buffer, %target_tokens: buffer) {
+  kernel.return
+}
+
+kernel.decl @qwen4exp_qsa_index_block_transaction() launch(%restore: i1, %layer_origin: offset, %snapshot_origin: offset, %epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer)
+
+command.decl @qwen4exp_qsa_index_transaction(%restore: i1) launch(%epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer)
+
+kernel.decl @qwen4exp_replay_packet() launch(%replay: buffer, %known: buffer)
+
+kernel.decl @qwen4exp_commit_full_recurrent() launch(%committed: buffer, %replay: buffer, %rows: buffer, %state: buffer)
+
+kernel.decl @qwen4exp_copy_predictor_cache() launch(%source: buffer, %target: buffer)
+
+kernel.decl @qwen4exp_mtp_warm_inputs() launch(%accepted: buffer, %target_hidden: buffer, %target_tokens: buffer, %carry: buffer, %ids: buffer, %hidden: buffer)
+
+kernel.decl @qwen4exp_mtp_commit_carry() launch(%accepted: buffer, %target_hidden: buffer, %carry: buffer)
+
+kernel.def @qwen4exp_recurrent_transaction_fixture() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%replay_count: i32, %committed: buffer, %replay: buffer, %rows: buffer) {
+  %origin = index.constant 0 : offset
+  %record_origin = index.constant 12 : offset
+  %metadata_origin = index.constant 600 : offset
+  %committed_header = buffer.view %committed[%origin] : buffer -> view<3xi32>
+  %committed_record = buffer.view %committed[%record_origin] : buffer -> view<6xi32>
+  %replay_header = buffer.view %replay[%origin] : buffer -> view<3xi32>
+  %row = buffer.view %rows[%origin] : buffer -> view<5xi64>
+  %metadata = buffer.view %rows[%metadata_origin] : buffer -> view<5xi64>
+  %one32 = scalar.constant 1 : i32
+  %zero32 = scalar.constant 0 : i32
+  %zero64 = scalar.constant 0 : i64
+  %shadow64 = scalar.constant 64 : i64
+  view.store %one32, %committed_header[1] : i32, view<3xi32>
+  view.store %zero32, %committed_record[3] : i32, view<6xi32>
+  view.store %replay_count, %replay_header[1] : i32, view<3xi32>
+  view.store %zero64, %row[1] : i64, view<5xi64>
+  view.store %shadow64, %metadata[0] : i64, view<5xi64>
+  kernel.return
+}
+
+command.def public @qwen4exp_recurrent_full_accept() launch(%committed: buffer, %replay: buffer, %rows: buffer, %state: buffer) {
+  %zero = scalar.constant 0 : i32
+  kernel.launch @qwen4exp_recurrent_transaction_fixture(%zero, %committed, %replay, %rows) : (i32, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_commit_full_recurrent(%committed, %replay, %rows, %state) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qwen4exp_recurrent_full_accept_reference(%committed: buffer, %replay: buffer, %rows: buffer, %state: buffer) {
+  %source = index.constant 64 : offset
+  %target = index.constant 0 : offset
+  %bytes = index.constant 64 : offset
+  buffer.copy %state[%source], %state[%target], %bytes
+  func.return
+}
+
+command.def public @qwen4exp_recurrent_partial_accept() launch(%committed: buffer, %replay: buffer, %rows: buffer, %state: buffer) {
+  %one = scalar.constant 1 : i32
+  kernel.launch @qwen4exp_recurrent_transaction_fixture(%one, %committed, %replay, %rows) : (i32, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_commit_full_recurrent(%committed, %replay, %rows, %state) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qwen4exp_recurrent_partial_accept_reference(%committed: buffer, %replay: buffer, %rows: buffer, %state: buffer) {
+  func.return
+}
+
+kernel.def @qwen4exp_clobber_index_blocks() {
+  %groups = index.constant 5 : index
+  %threads = index.constant 64 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%state: buffer) {
+  %block = kernel.workgroup.id<x> : index
+  %word = kernel.workitem.id<x> : index
+  %origin = index.constant 131328 : offset
+  %block_bytes = index.constant 256 : offset
+  %relative = index.scale %block, %block_bytes : index, offset -> offset
+  %index_base = index.add %origin, %relative : offset
+  %two = index.constant 2 : index
+  %is_index = index.cmp ult, %block, %two : index
+  // The last three workgroups poison the saved raw-index tail.
+  %tail_bias = index.constant 134912 : offset
+  %tail_base = index.add %tail_bias, %relative : offset
+  %base = scf.select %is_index, %index_base, %tail_base : offset
+  %view = buffer.view %state[%base] : buffer -> view<64xi32>
+  %value = scalar.constant -77 : i32
+  view.store %value, %view[%word] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @qwen4exp_speculation_fixture() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%accepted_count: i32, %epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer) {
+  %origin = index.constant 0 : offset
+  %mapping_origin = index.constant 16 : offset
+  %mapping_header = buffer.view %mapping[%origin] : buffer -> view<4xi32>
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %record_origin = index.constant 12 : offset
+  %record = buffer.view %epoch[%record_origin] : buffer -> view<6xi32>
+  %options_origin = index.constant 236 : offset
+  %options = buffer.view %epoch[%options_origin] : buffer -> view<8x2xi32>
+  %map = buffer.view %mapping[%mapping_origin] : buffer -> view<8x4xi32>
+  %row = buffer.view %rows[%origin] : buffer -> view<5xi64>
+  %accepted_record = buffer.view %accepted[%record_origin] : buffer -> view<6xi32>
+  %eight = scalar.constant 8 : i32
+  %one32 = scalar.constant 1 : i32
+  %zero32 = scalar.constant 0 : i32
+  %mapped32 = scalar.constant -1 : i32
+  view.store %mapped32, %mapping_header[0] : i32, view<4xi32>
+  view.store %eight, %header[0] : i32, view<3xi32>
+  view.store %one32, %header[1] : i32, view<3xi32>
+  view.store %zero32, %header[2] : i32, view<3xi32>
+  view.store %accepted_count, %accepted_record[0] : i32, view<6xi32>
+  view.store %eight, %record[0] : i32, view<6xi32>
+  view.store %zero32, %record[1] : i32, view<6xi32>
+  view.store %zero32, %record[2] : i32, view<6xi32>
+  view.store %zero32, %record[3] : i32, view<6xi32>
+  view.store %zero32, %record[4] : i32, view<6xi32>
+  view.store %zero32, %record[5] : i32, view<6xi32>
+  view.store %one32, %options[0, 0] : i32, view<8x2xi32>
+  view.store %zero32, %options[0, 1] : i32, view<8x2xi32>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %limit = index.constant 8 : index
+  scf.for %token = [%zero to %limit step %one] {
+    %position = index.cast %token : index to i32
+    view.store %position, %map[%token, 0] : i32, view<8x4xi32>
+    view.store %zero32, %map[%token, 1] : i32, view<8x4xi32>
+    view.store %zero32, %map[%token, 2] : i32, view<8x4xi32>
+    view.store %zero32, %map[%token, 3] : i32, view<8x4xi32>
+  }
+  %zero64 = scalar.constant 0 : i64
+  %cache64 = scalar.constant 256 : i64
+  view.store %zero64, %row[0] : i64, view<5xi64>
+  view.store %zero64, %row[1] : i64, view<5xi64>
+  // A non-zero cache origin models an elastic page rather than state base 0.
+  view.store %cache64, %row[2] : i64, view<5xi64>
+  view.store %zero64, %row[3] : i64, view<5xi64>
+  view.store %zero64, %row[4] : i64, view<5xi64>
+  kernel.return
+}
+
+command.def public @qwen4exp_index_roundtrip() launch(%epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer) {
+  %one32 = scalar.constant 1 : i32
+  kernel.launch @qwen4exp_speculation_fixture(%one32, %epoch, %accepted, %mapping, %rows) : (i32, buffer, buffer, buffer, buffer)
+  %save = scalar.constant false : i1
+  command.launch @qwen4exp_qsa_index_transaction[%save](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_clobber_index_blocks(%state) : (buffer)
+  %restore = scalar.constant true : i1
+  command.launch @qwen4exp_qsa_index_transaction[%restore](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qwen4exp_index_roundtrip_reference(%epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer) {
+  func.return
+}
+
+command.def public @qwen4exp_index_zero_accept() launch(%epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer) {
+  %zero32 = scalar.constant 0 : i32
+  kernel.launch @qwen4exp_speculation_fixture(%zero32, %epoch, %accepted, %mapping, %rows) : (i32, buffer, buffer, buffer, buffer)
+  %save = scalar.constant false : i1
+  command.launch @qwen4exp_qsa_index_transaction[%save](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_clobber_index_blocks(%state) : (buffer)
+  %restore = scalar.constant true : i1
+  command.launch @qwen4exp_qsa_index_transaction[%restore](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qwen4exp_index_zero_accept_reference(%epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer) {
+  func.return
+}
+
+check.scenario @qwen4exp_qsa_zero_accept_rollback_elastic_origin {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<76xi32>
+    %accepted = check.generate.fill value(0) : tensor<76xi32>
+    %mapping = check.generate.fill value(0) : tensor<36xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %state = check.generate.iota offset(5) step(7) : tensor<34112xi32>
+    %snapshot = check.generate.fill value(-91) : tensor<704xi32>
+    check.compare<@qwen4exp_index_zero_accept, @qwen4exp_index_zero_accept_reference>(%epoch, %accepted, %mapping, %rows, %state, %snapshot) : (tensor<76xi32>, tensor<76xi32>, tensor<36xi32>, tensor<5xi64>, tensor<34112xi32>, tensor<704xi32>) -> () {
+      check.expect.bitwise actual(%state) expected(%state) : tensor<34112xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @qwen4exp_qsa_index_rollback_roundtrip {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<76xi32>
+    %accepted = check.generate.fill value(0) : tensor<76xi32>
+    %mapping = check.generate.fill value(0) : tensor<36xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %state = check.generate.iota offset(3) step(5) : tensor<34112xi32>
+    %snapshot = check.generate.fill value(-91) : tensor<704xi32>
+    check.compare<@qwen4exp_index_roundtrip, @qwen4exp_index_roundtrip_reference>(%epoch, %accepted, %mapping, %rows, %state, %snapshot) : (tensor<76xi32>, tensor<76xi32>, tensor<36xi32>, tensor<5xi64>, tensor<34112xi32>, tensor<704xi32>) -> () {
+      check.expect.bitwise actual(%state) expected(%state) : tensor<34112xi32>
+    }
+  }
+  check.return
+}
+
+kernel.def @qwen4exp_mark_full_acceptance() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%accepted: buffer) {
+  %record_origin = index.constant 12 : offset
+  %record = buffer.view %accepted[%record_origin] : buffer -> view<6xi32>
+  %two = scalar.constant 2 : i32
+  view.store %two, %record[0] : i32, view<6xi32>
+  kernel.return
+}
+
+command.def public @qwen4exp_index_full_accept() launch(%epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer) {
+  %two32 = scalar.constant 2 : i32
+  kernel.launch @qwen4exp_speculation_fixture(%two32, %epoch, %accepted, %mapping, %rows) : (i32, buffer, buffer, buffer, buffer)
+  %save = scalar.constant false : i1
+  command.launch @qwen4exp_qsa_index_transaction[%save](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_clobber_index_blocks(%state) : (buffer)
+  %restore = scalar.constant true : i1
+  command.launch @qwen4exp_qsa_index_transaction[%restore](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qwen4exp_index_full_accept_reference(%epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer) {
+  %origin = index.constant 131328 : offset
+  %view = buffer.view %state[%origin] : buffer -> view<128xi32>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %limit = index.constant 128 : index
+  %clobber = scalar.constant -77 : i32
+  scf.for %i = [%zero to %limit step %one] {
+    view.store %clobber, %view[%i] : i32, view<128xi32>
+  }
+  %tail_origin = index.constant 135424 : offset
+  %tail = buffer.view %state[%tail_origin] : buffer -> view<192xi32>
+  %tail_words = index.constant 192 : index
+  scf.for %i = [%zero to %tail_words step %one] {
+    view.store %clobber, %tail[%i] : i32, view<192xi32>
+  }
+  func.return
+}
+
+check.scenario @qwen4exp_qsa_full_accept_keeps_verified_blocks {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<76xi32>
+    %accepted = check.generate.fill value(0) : tensor<76xi32>
+    %mapping = check.generate.fill value(0) : tensor<36xi32>
+    %rows = check.generate.fill value(0) : tensor<5xi64>
+    %state = check.generate.iota offset(3) step(5) : tensor<34112xi32>
+    %snapshot = check.generate.fill value(-91) : tensor<704xi32>
+    check.compare<@qwen4exp_index_full_accept, @qwen4exp_index_full_accept_reference>(%epoch, %accepted, %mapping, %rows, %state, %snapshot) : (tensor<76xi32>, tensor<76xi32>, tensor<36xi32>, tensor<5xi64>, tensor<34112xi32>, tensor<704xi32>) -> () {
+      check.expect.bitwise actual(%state) expected(%state) : tensor<34112xi32>
+    }
+  }
+  check.return
+}
+
+kernel.decl @qwen4exp_commit_packet_extent() launch(%committed: buffer)
+
+command.def public @qwen4exp_trim_rejected_packet() launch(%committed: buffer) {
+  kernel.launch @qwen4exp_rejected_packet_seed(%committed) : (buffer)
+  kernel.launch @qwen4exp_commit_packet_extent(%committed) : (buffer)
+  command.return
+}
+
+func.def @qwen4exp_trim_rejected_reference(%committed: buffer) {
+  func.call @qwen4exp_rejected_packet(%committed) : (buffer)
+  %origin = index.constant 0 : offset
+  %header = buffer.view %committed[%origin] : buffer -> view<3xi32>
+  %one = scalar.constant 1 : i32
+  view.store %one, %header[0] : i32, view<3xi32>
+  func.return
+}
+
+func.def @qwen4exp_rejected_packet(%packet: buffer) {
+  %origin = index.constant 0 : offset
+  %record = buffer.view %packet[%origin] : buffer -> view<9xi32>
+  %two = scalar.constant 2 : i32
+  %one = scalar.constant 1 : i32
+  %zero = scalar.constant 0 : i32
+  view.store %two, %record[0] : i32, view<9xi32>
+  view.store %one, %record[1] : i32, view<9xi32>
+  view.store %one, %record[3] : i32, view<9xi32>
+  view.store %zero, %record[5] : i32, view<9xi32>
+  func.return
+}
+
+kernel.def @qwen4exp_rejected_packet_seed() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%packet: buffer) {
+  func.call @qwen4exp_rejected_packet(%packet) : (buffer)
+  kernel.return
+}
+
+check.scenario @qwen4exp_rejected_candidate_is_outside_warm_packet {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %packet = check.generate.fill value(-7) : tensor<51xi32>
+    check.compare<@qwen4exp_trim_rejected_packet, @qwen4exp_trim_rejected_reference>(%packet) : (tensor<51xi32>) -> () {
+      check.expect.bitwise actual(%packet) expected(%packet) : tensor<51xi32>
+    }
+  }
+  check.return
+}
+
+kernel.def @qwen4exp_replay_fixture() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%consumed: i32, %replay: buffer) {
+  %origin = index.constant 0 : offset
+  %header = buffer.view %replay[%origin] : buffer -> view<3xi32>
+  %record_origin = index.constant 12 : offset
+  %record = buffer.view %replay[%record_origin] : buffer -> view<6xi32>
+  %one = scalar.constant 1 : i32
+  %eleven = scalar.constant 11 : i32
+  %twelve = scalar.constant 12 : i32
+  %thirteen = scalar.constant 13 : i32
+  %fourteen = scalar.constant 14 : i32
+  %absent = scalar.constant -1 : i32
+  view.store %consumed, %header[0] : i32, view<3xi32>
+  view.store %one, %header[1] : i32, view<3xi32>
+  view.store %consumed, %record[0] : i32, view<6xi32>
+  view.store %eleven, %record[1] : i32, view<6xi32>
+  view.store %twelve, %record[2] : i32, view<6xi32>
+  view.store %thirteen, %record[3] : i32, view<6xi32>
+  view.store %fourteen, %record[4] : i32, view<6xi32>
+  view.store %absent, %record[5] : i32, view<6xi32>
+  kernel.return
+}
+
+command.def public @qwen4exp_filter_full_replay() launch(%replay: buffer, %known: buffer) {
+  %two = scalar.constant 2 : i32
+  kernel.launch @qwen4exp_replay_fixture(%two, %replay) : (i32, buffer)
+  kernel.launch @qwen4exp_replay_packet(%replay, %known) : (buffer, buffer)
+  command.return
+}
+
+func.def @qwen4exp_filter_full_replay_reference(%replay: buffer, %known: buffer) {
+  %origin = index.constant 0 : offset
+  %header = buffer.view %replay[%origin] : buffer -> view<3xi32>
+  %known_header = buffer.view %known[%origin] : buffer -> view<3xi32>
+  %record_origin = index.constant 12 : offset
+  %record = buffer.view %replay[%record_origin] : buffer -> view<6xi32>
+  %zero = scalar.constant 0 : i32
+  %one = scalar.constant 1 : i32
+  %two = scalar.constant 2 : i32
+  %eleven = scalar.constant 11 : i32
+  %twelve = scalar.constant 12 : i32
+  %thirteen = scalar.constant 13 : i32
+  %fourteen = scalar.constant 14 : i32
+  %absent = scalar.constant -1 : i32
+  view.store %two, %header[0] : i32, view<3xi32>
+  view.store %one, %header[1] : i32, view<3xi32>
+  view.store %two, %record[0] : i32, view<6xi32>
+  view.store %eleven, %record[1] : i32, view<6xi32>
+  view.store %twelve, %record[2] : i32, view<6xi32>
+  view.store %thirteen, %record[3] : i32, view<6xi32>
+  view.store %fourteen, %record[4] : i32, view<6xi32>
+  view.store %absent, %record[5] : i32, view<6xi32>
+  view.store %zero, %known_header[0] : i32, view<3xi32>
+  view.store %zero, %known_header[1] : i32, view<3xi32>
+  view.store %zero, %known_header[2] : i32, view<3xi32>
+  func.return
+}
+
+check.scenario @qwen4exp_full_accept_has_empty_replay {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %replay = check.generate.fill value(-77) : tensor<51xi32>
+    %known = check.generate.fill value(-77) : tensor<76xi32>
+    check.compare<@qwen4exp_filter_full_replay, @qwen4exp_filter_full_replay_reference>(%replay, %known) : (tensor<51xi32>, tensor<76xi32>) -> () {
+      check.expect.bitwise actual(%replay) expected(%replay) : tensor<51xi32>
+      check.expect.bitwise actual(%known) expected(%known) : tensor<76xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @qwen4exp_recurrent_full_accept_promotes_shadow {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %committed = check.generate.fill value(0) : tensor<76xi32>
+    %replay = check.generate.fill value(0) : tensor<76xi32>
+    %rows = check.generate.fill value(0) : tensor<80xi64>
+    %state = check.generate.iota offset(11) step(7) : tensor<32xi32>
+    check.compare<@qwen4exp_recurrent_full_accept, @qwen4exp_recurrent_full_accept_reference>(%committed, %replay, %rows, %state) : (tensor<76xi32>, tensor<76xi32>, tensor<80xi64>, tensor<32xi32>) -> () {
+      check.expect.bitwise actual(%state) expected(%state) : tensor<32xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @qwen4exp_recurrent_partial_accept_preserves_ordinary {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %committed = check.generate.fill value(0) : tensor<76xi32>
+    %replay = check.generate.fill value(0) : tensor<76xi32>
+    %rows = check.generate.fill value(0) : tensor<80xi64>
+    %state = check.generate.iota offset(13) step(9) : tensor<32xi32>
+    check.compare<@qwen4exp_recurrent_partial_accept, @qwen4exp_recurrent_partial_accept_reference>(%committed, %replay, %rows, %state) : (tensor<76xi32>, tensor<76xi32>, tensor<80xi64>, tensor<32xi32>) -> () {
+      check.expect.bitwise actual(%state) expected(%state) : tensor<32xi32>
+    }
+  }
+  check.return
+}
+
+kernel.def @qwen4exp_mtp_warm_fixture() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%accepted: buffer) {
+  %origin = index.constant 0 : offset
+  %header = buffer.view %accepted[%origin] : buffer -> view<3xi32>
+  %record_origin = index.constant 12 : offset
+  %record = buffer.view %accepted[%record_origin] : buffer -> view<6xi32>
+  %zero = scalar.constant 0 : i32
+  %one = scalar.constant 1 : i32
+  %two = scalar.constant 2 : i32
+  view.store %two, %header[0] : i32, view<3xi32>
+  view.store %one, %header[1] : i32, view<3xi32>
+  view.store %two, %record[0] : i32, view<6xi32>
+  view.store %zero, %record[1] : i32, view<6xi32>
+  view.store %one, %record[2] : i32, view<6xi32>
+  view.store %zero, %record[3] : i32, view<6xi32>
+  view.store %zero, %record[4] : i32, view<6xi32>
+  view.store %zero, %record[5] : i32, view<6xi32>
+  kernel.return
+}
+
+command.def public @qwen4exp_mtp_warm_carry() launch(%accepted: buffer, %target_hidden: buffer, %target_tokens: buffer, %carry: buffer, %ids: buffer, %hidden: buffer) {
+  kernel.launch @qwen4exp_mtp_warm_fixture(%accepted) : (buffer)
+  kernel.launch @qwen4exp_mtp_warm_inputs(%accepted, %target_hidden, %target_tokens, %carry, %ids, %hidden) : (buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @qwen4exp_mtp_commit_carry(%accepted, %target_hidden, %carry) : (buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qwen4exp_mtp_warm_carry_reference(%accepted: buffer, %target_hidden: buffer, %target_tokens: buffer, %carry: buffer, %ids: buffer, %hidden: buffer) {
+  %origin = index.constant 0 : offset
+  %header = buffer.view %accepted[%origin] : buffer -> view<3xi32>
+  %record_origin = index.constant 12 : offset
+  %record = buffer.view %accepted[%record_origin] : buffer -> view<6xi32>
+  %target = buffer.view %target_hidden[%origin] : buffer -> view<8x8xbf16>
+  %tokens = buffer.view %target_tokens[%origin] : buffer -> view<8xi32>
+  %prior = buffer.view %carry[%origin] : buffer -> view<8xbf16>
+  %warm_ids = buffer.view %ids[%origin] : buffer -> view<8xi32>
+  %warm = buffer.view %hidden[%origin] : buffer -> view<8x8xbf16>
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %two32 = scalar.constant 2 : i32
+  view.store %two32, %header[0] : i32, view<3xi32>
+  view.store %one32, %header[1] : i32, view<3xi32>
+  view.store %two32, %record[0] : i32, view<6xi32>
+  view.store %zero32, %record[1] : i32, view<6xi32>
+  view.store %one32, %record[2] : i32, view<6xi32>
+  view.store %zero32, %record[3] : i32, view<6xi32>
+  view.store %zero32, %record[4] : i32, view<6xi32>
+  view.store %zero32, %record[5] : i32, view<6xi32>
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %id1 = view.load %tokens[%one] : view<8xi32> -> i32
+  %id2 = view.load %tokens[%two] : view<8xi32> -> i32
+  view.store %id1, %warm_ids[%one] : i32, view<8xi32>
+  view.store %id2, %warm_ids[%two] : i32, view<8xi32>
+  %zero = index.constant 0 : index
+  %limit = index.constant 8 : index
+  scf.for %lane = [%zero to %limit step %one] {
+    %initial = view.load %prior[%lane] : view<8xbf16> -> bf16
+    %previous = view.load %target[%one, %lane] : view<8x8xbf16> -> bf16
+    %last = view.load %target[%two, %lane] : view<8x8xbf16> -> bf16
+    view.store %initial, %warm[%one, %lane] : bf16, view<8x8xbf16>
+    view.store %previous, %warm[%two, %lane] : bf16, view<8x8xbf16>
+    view.store %last, %prior[%lane] : bf16, view<8xbf16>
+  }
+  func.return
+}
+
+check.scenario @qwen4exp_mtp_warm_uses_accepted_target_and_commits_carry {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %accepted = check.generate.fill value(0) : tensor<76xi32>
+    %target_hidden = check.generate.iota offset(11) step(7) : tensor<32xi32>
+    %target_tokens = check.generate.iota offset(101) step(1) : tensor<8xi32>
+    %carry = check.generate.iota offset(201) step(3) : tensor<4xi32>
+    %ids = check.generate.fill value(-77) : tensor<8xi32>
+    %hidden = check.generate.fill value(-77) : tensor<32xi32>
+    check.compare<@qwen4exp_mtp_warm_carry, @qwen4exp_mtp_warm_carry_reference>(%accepted, %target_hidden, %target_tokens, %carry, %ids, %hidden) : (tensor<76xi32>, tensor<32xi32>, tensor<8xi32>, tensor<4xi32>, tensor<8xi32>, tensor<32xi32>) -> () {
+      check.expect.bitwise actual(%accepted) expected(%accepted) : tensor<76xi32>
+      check.expect.bitwise actual(%target_hidden) expected(%target_hidden) : tensor<32xi32>
+      check.expect.bitwise actual(%target_tokens) expected(%target_tokens) : tensor<8xi32>
+      check.expect.bitwise actual(%carry) expected(%carry) : tensor<4xi32>
+      check.expect.bitwise actual(%ids) expected(%ids) : tensor<8xi32>
+      check.expect.bitwise actual(%hidden) expected(%hidden) : tensor<32xi32>
+    }
+  }
+  check.return
+}
+
+command.def public @qwen4exp_predictor_cache_copy() launch(%source: buffer, %target: buffer) {
+  kernel.launch @qwen4exp_copy_predictor_cache(%source, %target) : (buffer, buffer)
+  command.return
+}
+
+func.def @qwen4exp_predictor_cache_copy_reference(%source: buffer, %target: buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 64 : offset
+  buffer.copy %source[%origin], %target[%origin], %bytes
+  func.return
+}
+
+check.scenario @qwen4exp_predictor_cache_copy_is_bitwise {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %source = check.generate.iota offset(17) step(11) : tensor<16xi32>
+    %target = check.generate.fill value(-77) : tensor<16xi32>
+    check.compare<@qwen4exp_predictor_cache_copy, @qwen4exp_predictor_cache_copy_reference>(%source, %target) : (tensor<16xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%source) expected(%source) : tensor<16xi32>
+      check.expect.bitwise actual(%target) expected(%target) : tensor<16xi32>
+    }
+  }
+  check.return
+}
+
+kernel.decl @qwen4exp_verify_rows() launch(%epoch: buffer, %rows: buffer, %shadow_rows: buffer)
+
+func.def @qwen4exp_verify_binding_fixture(%epoch: buffer, %rows: buffer) {
+  %origin = index.constant 0 : offset
+  %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
+  %two32 = scalar.constant 2 : i32
+  view.store %two32, %header[1] : i32, view<3xi32>
+  %descriptors_origin = index.constant 12 : offset
+  %descriptors = buffer.view %epoch[%descriptors_origin] : buffer -> view<8x6xi32>
+  %options_origin = index.constant 236 : offset
+  %options = buffer.view %epoch[%options_origin] : buffer -> view<8x2xi32>
+  %position = scalar.constant 27 : i32
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  scf.for %span = [%zero to %two step %one] {
+    %row = index.cast %span : index to i32
+    view.store %position, %descriptors[%span, 1] : i32, view<8x6xi32>
+    view.store %row, %descriptors[%span, 3] : i32, view<8x6xi32>
+    view.store %two32, %options[%span, 0] : i32, view<8x2xi32>
+  }
+  %origins = buffer.view %rows[%origin] : buffer -> view<16x5xi64>
+  %anchor = scalar.constant 256 : i64
+  %writer = scalar.constant 512 : i64
+  %cache = scalar.constant 768 : i64
+  %frontier = scalar.constant 27 : i64
+  %zero64 = scalar.constant 0 : i64
+  %shadow = scalar.constant 1024 : i64
+  scf.for %row = [%zero to %two step %one] {
+    view.store %anchor, %origins[%row, 0] : i64, view<16x5xi64>
+    view.store %writer, %origins[%row, 1] : i64, view<16x5xi64>
+    view.store %cache, %origins[%row, 2] : i64, view<16x5xi64>
+  }
+  view.store %zero64, %origins[0, 3] : i64, view<16x5xi64>
+  view.store %frontier, %origins[1, 3] : i64, view<16x5xi64>
+  view.store %shadow, %origins[15, 0] : i64, view<16x5xi64>
+  func.return
+}
+
+kernel.def @qwen4exp_seed_verify_bindings() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%epoch: buffer, %rows: buffer) {
+  func.call @qwen4exp_verify_binding_fixture(%epoch, %rows) : (buffer, buffer)
+  kernel.return
+}
+
+command.def public @qwen4exp_verify_binding_actual() launch(%epoch: buffer, %rows: buffer, %out: buffer) {
+  kernel.launch @qwen4exp_seed_verify_bindings(%epoch, %rows) : (buffer, buffer)
+  kernel.launch @qwen4exp_verify_rows(%epoch, %rows, %out) : (buffer, buffer, buffer)
+  command.return
+}
+
+func.def @qwen4exp_verify_binding_reference(%epoch: buffer, %rows: buffer, %out: buffer) {
+  func.call @qwen4exp_verify_binding_fixture(%epoch, %rows) : (buffer, buffer)
+  %origin = index.constant 0 : offset
+  %table = buffer.view %out[%origin] : buffer -> view<2x5xi64>
+  %ordinary_writer = scalar.constant 512 : i64
+  %ordinary_anchor = scalar.constant 256 : i64
+  %shadow_0 = scalar.constant 1024 : i64
+  %shadow_1 = scalar.constant 1088 : i64
+  %cache = scalar.constant 768 : i64
+  %position = scalar.constant 27 : i64
+  %zero = scalar.constant 0 : i64
+  view.store %ordinary_writer, %table[0, 0] : i64, view<2x5xi64>
+  view.store %ordinary_anchor, %table[1, 0] : i64, view<2x5xi64>
+  view.store %shadow_0, %table[0, 1] : i64, view<2x5xi64>
+  view.store %shadow_1, %table[1, 1] : i64, view<2x5xi64>
+  view.store %cache, %table[0, 2] : i64, view<2x5xi64>
+  view.store %cache, %table[1, 2] : i64, view<2x5xi64>
+  view.store %position, %table[0, 3] : i64, view<2x5xi64>
+  view.store %position, %table[1, 3] : i64, view<2x5xi64>
+  view.store %zero, %table[0, 4] : i64, view<2x5xi64>
+  view.store %zero, %table[1, 4] : i64, view<2x5xi64>
+  func.return
+}
+
+check.scenario @qwen4exp_verifier_reads_committed_state {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %epoch = check.generate.fill value(0) : tensor<76xi32>
+    %rows = check.generate.fill value(0) : tensor<80xi64>
+    %out = check.generate.fill value(-1) : tensor<10xi64>
+    check.compare<@qwen4exp_verify_binding_actual, @qwen4exp_verify_binding_reference>(%epoch, %rows, %out) : (tensor<76xi32>, tensor<80xi64>, tensor<10xi64>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<10xi64>
+    }
+  }
+  check.return
+}

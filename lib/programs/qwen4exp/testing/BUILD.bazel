@@ -83,7 +83,10 @@ loom_provider_checks(
     provider_name = "sparse_state_provider",
     provider_srcs = [
         "sparse_config.loom",
-        "//lib/programs/qwen4exp:sparse_attention_sources",
+        "//lib/architectures/qwen4exp:recurrent_packet.loom",
+        "//lib/kernels/attention/qsa:indexer.loom",
+        "//lib/kernels/attention/qsa:packet.loom",
+        "//lib/kernels/attention/qsa:rotary.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
     ],
 )
