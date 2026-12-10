@@ -1,0 +1,99 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+// Model geometry is supplied by the selected architecture catalog.
+config.decl @qwen.model.gdn_gate_row_bytes : index
+
+config.decl @qwen.model.gdn_qkv_row_bytes : index
+
+config.decl @qwen.model.gdn_qkv_size : index
+
+config.decl @qwen.model.gdn_width : index
+
+config.decl @qwen.model.gdn_conv_elements : index
+
+config.decl @qwen.model.gdn_layer_bytes : index
+
+config.decl @qwen.model.gdn_recurrent_bytes : index
+
+config.decl @qwen.model.gdn_value_heads : index
+
+config.decl @loomify.model.attention_layer_count : index
+
+config.decl @loomify.model.rms_epsilon : f32
+
+kernel.decl @qwen38_gdn_conv_commit_spans(%span_capacity: index) launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %epsilon: f32, %qkv: buffer, %weight: buffer, %state: buffer, %output: buffer, %inverse_norm: buffer)
+
+kernel.decl @qwen38_gdn_recurrent_commit_spans(%span_capacity: index) launch(%epoch: buffer, %rows: buffer, %layer_origin: offset, %qkv: buffer, %inverse_norm: buffer, %alpha: buffer, %beta: buffer, %a: buffer, %bias: buffer, %state: buffer, %output: buffer)
+
+// Replays only accepted speculative transitions into their original resident
+// state. The capture holds the dense projections; this never repeats the model
+// traversal or copies the full recurrent state. Known spans are absent from
+// replay, having published in the target traversal. Scratch and captured rows
+// retain original_span*4 placement even when acceptance compacts descriptors.
+command.def public @qwen38_gdn_commit_layer(%span_capacity: index, %token_capacity: index, %layer: index, %ordinal: index) launch(%parameters: buffer, %capture: buffer, %replay: buffer, %rows: buffer, %state: buffer) where [range(%span_capacity, 1, 64), range(%token_capacity, 1, 512), range(%layer, 0, 63), range(%ordinal, 0, 47)] {
+  %shape_gdn_qkv_size = config.get @qwen.model.gdn_qkv_size : index
+  %shape_gdn_value_heads = config.get @qwen.model.gdn_value_heads : index
+  %shape_gdn_width = config.get @qwen.model.gdn_width : index
+  %shape_gdn_qkv_row_bytes = config.get @qwen.model.gdn_qkv_row_bytes : index
+  %shape_gdn_gate_row_bytes = config.get @qwen.model.gdn_gate_row_bytes : index
+  %shape_gdn_conv_elements = config.get @qwen.model.gdn_conv_elements : index
+
+  %shape_gdn_layer_bytes = config.get @qwen.model.gdn_layer_bytes : index
+  %shape_gdn_recurrent_bytes = config.get @qwen.model.gdn_recurrent_bytes : index
+  %qkv_row_bytes = index.cast %shape_gdn_qkv_row_bytes : index to offset
+  %gate_row_bytes = index.cast %shape_gdn_gate_row_bytes : index to offset
+  %qkv_bytes = index.scale %token_capacity, %qkv_row_bytes : index, offset -> offset
+  %gate_bytes = index.scale %token_capacity, %gate_row_bytes : index, offset -> offset
+  %gate_pair_bytes = index.add %gate_bytes, %gate_bytes : offset
+  %layer_bytes = index.add %qkv_bytes, %gate_pair_bytes : offset
+  %origin = index.scale %ordinal, %layer_bytes : index, offset -> offset
+  %alpha_origin = index.add %origin, %qkv_bytes : offset
+  %beta_offset = index.add %qkv_bytes, %gate_bytes : offset
+  %beta_origin = index.add %origin, %beta_offset : offset
+  %qkv = buffer.view %capture[%origin] : buffer -> view<[%token_capacity]x[%shape_gdn_qkv_size]xf32>
+  %alpha = buffer.view %capture[%alpha_origin] : buffer -> view<[%token_capacity]x[%shape_gdn_value_heads]xf32>
+  %beta = buffer.view %capture[%beta_origin] : buffer -> view<[%token_capacity]x[%shape_gdn_value_heads]xf32>
+  %state_layer_bytes = index.cast %shape_gdn_layer_bytes : index to offset
+  %history_offset = index.cast %shape_gdn_recurrent_bytes : index to offset
+  %state_origin = index.scale %ordinal, %state_layer_bytes : index, offset -> offset
+  %history_origin = index.add %state_origin, %history_offset : offset
+  %conv_weight = command.parameter %parameters, "blk.{}.ssm_conv1d.weight"[%layer] : view<[%shape_gdn_conv_elements]xf32>
+  %a = command.parameter %parameters, "blk.{}.ssm_a"[%layer] : view<[%shape_gdn_value_heads]xf32>
+  %bias = command.parameter %parameters, "blk.{}.ssm_dt.bias"[%layer] : view<[%shape_gdn_value_heads]xf32>
+  %word = index.constant 4 : offset
+  %norm_elements = index.mul %token_capacity, %shape_gdn_value_heads : index
+  %output_elements = index.mul %token_capacity, %shape_gdn_width : index
+  %norm_bytes = index.scale %norm_elements, %word : index, offset -> offset
+  %output_bytes = index.scale %output_elements, %word : index, offset -> offset
+  %qkv_silu = buffer.alloca<global> align(256) %qkv_bytes : buffer
+  %inverse_norm = buffer.alloca<global> align(256) %norm_bytes : buffer
+  %output = buffer.alloca<global> align(256) %output_bytes : buffer
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  kernel.launch @qwen38_gdn_conv_commit_spans[%span_capacity](%replay, %rows, %history_origin, %epsilon, %qkv, %conv_weight, %state, %qkv_silu, %inverse_norm) : [index](buffer, buffer, offset, f32, view<[%token_capacity]x[%shape_gdn_qkv_size]xf32>, view<[%shape_gdn_conv_elements]xf32>, buffer, buffer, buffer)
+  kernel.launch @qwen38_gdn_recurrent_commit_spans[%span_capacity](%replay, %rows, %state_origin, %qkv_silu, %inverse_norm, %alpha, %beta, %a, %bias, %state, %output) : [index](buffer, buffer, offset, buffer, buffer, view<[%token_capacity]x[%shape_gdn_value_heads]xf32>, view<[%token_capacity]x[%shape_gdn_value_heads]xf32>, view<[%shape_gdn_value_heads]xf32>, view<[%shape_gdn_value_heads]xf32>, buffer, buffer)
+  command.return
+}
+
+command.def public @qwen38_gdn_commit(%span_capacity: index, %token_capacity: index) launch(%parameters: buffer, %capture: buffer, %replay: buffer, %rows: buffer, %state: buffer) where [range(%span_capacity, 1, 64), range(%token_capacity, 1, 512)] {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %groups = config.get @loomify.model.attention_layer_count : index
+  scf.for %group = [%zero to %groups step %one] unroll {
+    %layer0 = index.mul %group, %four : index
+    %layer1 = index.add %layer0, %one : index
+    %layer2 = index.add %layer0, %two : index
+    %ordinal0 = index.mul %group, %three : index
+    %ordinal1 = index.add %ordinal0, %one : index
+    %ordinal2 = index.add %ordinal0, %two : index
+    command.launch @qwen38_gdn_commit_layer[%span_capacity, %token_capacity, %layer0, %ordinal0](%parameters, %capture, %replay, %rows, %state) : [index, index, index, index](buffer, buffer, buffer, buffer, buffer)
+    command.launch @qwen38_gdn_commit_layer[%span_capacity, %token_capacity, %layer1, %ordinal1](%parameters, %capture, %replay, %rows, %state) : [index, index, index, index](buffer, buffer, buffer, buffer, buffer)
+    command.launch @qwen38_gdn_commit_layer[%span_capacity, %token_capacity, %layer2, %ordinal2](%parameters, %capture, %replay, %rows, %state) : [index, index, index, index](buffer, buffer, buffer, buffer, buffer)
+  }
+  command.return
+}

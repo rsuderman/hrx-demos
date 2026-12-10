@@ -1,0 +1,36 @@
+load("@hrx_system//loom/build_tools/bazel:defs.bzl", "loom_test")
+load("@hrx_system//loom/build_tools/bazel:loom_library.bzl", "loom_library")
+load("//build_tools:loom_testing.bzl", "AMD_GPU_HARDWARE_PROFILE")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(glob(["*.loom"]))
+
+filegroup(
+    name = "core_sources",
+    srcs = [
+        "accept.loom",
+        "continuation.loom",
+        "continue.loom",
+        "spans.loom",
+        "//lib/serving:qwen_speculative_input.loom",
+        "//lib/serving:qwen_speculative_packet.loom",
+    ],
+)
+
+loom_library(
+    name = "core",
+    srcs = [":core_sources"],
+)
+
+loom_test(
+    name = "accept_execution_test",
+    srcs = [
+        "accept_checks.loom",
+        "input_checks.loom",
+    ],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    deps = [":core"],
+)

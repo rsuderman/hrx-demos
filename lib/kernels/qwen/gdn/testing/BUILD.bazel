@@ -73,6 +73,23 @@ loom_test(
 )
 
 loom_test(
+    name = "speculation_execution_test",
+    srcs = ["speculation_checks.loom"],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    config = {
+        "qwen.model.gdn_qkv_row_bytes": "40960",
+        "qwen38.packet_capacity": "128",
+    },
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+    deps = [
+        "//lib/kernels/qwen/gdn:core",
+        "//lib/kernels/qwen/gdn:speculative",
+        ":profile27",
+    ],
+)
+
+loom_test(
     name = "clear_2048_execution_test",
     srcs = ["clear_2048_checks.loom"],
     benchmark_smoke = False,

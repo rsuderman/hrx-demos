@@ -16,6 +16,7 @@ exports_files(_PROGRAM_SOURCES + [
     "ffn_adapter.loom",
     "ffn.loom",
     "dense_continuation.loom",
+    "gdn_commit.loom",
 ])
 
 filegroup(
@@ -30,4 +31,14 @@ filegroup(
 filegroup(
     name = "backbone_sources",
     srcs = _PROGRAM_SOURCES,
+)
+
+filegroup(
+    name = "speculation_sources",
+    srcs = [
+        "gdn_commit.loom",
+        "//lib/kernels/qwen/gdn:speculation.loom",
+        "//lib/kernels/qwen/speculation:core_sources",
+        "//lib/serving:qwen_speculation",
+    ],
 )

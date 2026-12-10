@@ -18,6 +18,19 @@ loom_library(
     deps = ["//lib/kernels/qwen:spans"],
 )
 
+loom_library(
+    name = "speculative",
+    srcs = [
+        "speculation.loom",
+        "//lib/kernels/qwen/speculation:spans.loom",
+        "//lib/serving:qwen_speculative_packet.loom",
+    ],
+    deps = [
+        ":core",
+        "//lib/kernels/qwen:spans",
+    ],
+)
+
 filegroup(
     name = "all_sources",
     srcs = glob(["*.loom"]),
