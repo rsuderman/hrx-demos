@@ -126,7 +126,7 @@ def fixture(
             )
     out.append("  func.return\n}\n")
     count_setup = ""
-    if route == "offset":
+    if route in ("offset", "cooperative"):
         out.append(f"""func.def @{key}.count_init(%count:buffer) {{
   %origin = index.constant 4 : offset
   %value = scalar.constant {active} : i32
@@ -157,6 +157,13 @@ def fixture(
         out.append("  %profile = index.constant 0 : index\n")
         out.append(
             "  template.apply<@llm.projection.policy_rows>(%profile,%R,%K,%N,%tag,%B,%count,%input,%w,%output) : (index,index,index,index,index,index,buffer,buffer,view<[%B]xi8>,buffer)\n"
+        )
+    elif route == "cooperative":
+        out.append(
+            "  %fixed = scalar.constant -1 : i32\n  %count_origin = index.constant 4 : offset\n"
+        )
+        out.append(
+            "  kernel.launch @llm.projection.raw_singleton_f16[%N](%K,%N,%fixed,%count_origin,%count,%input,%w,%output) : [index](index,index,i32,offset,buffer,buffer,view<[%B]xi8>,buffer)\n"
         )
     elif route in ("fixed", "offset"):
         out.append(
@@ -189,7 +196,7 @@ check.scenario @{key}.witness {{
     %input = check.tensor.view %input_owner offset(16) : tensor<{capacity * width + 8}xf32> -> tensor<{capacity * width}xf32>
     %weight_owner = check.generate.fill value({guard_wire}) : tensor<{width * columns + 16}x{wire_type}>
     %weight = check.tensor.view %weight_owner offset(16) : tensor<{width * columns + 16}x{wire_type}> -> tensor<{width * columns}x{wire_type}>
-    %count = check.generate.fill value({-999 if route in ('fixed', 'offset') else active}) : tensor<3xi32>
+    %count = check.generate.fill value({-999 if route in ('fixed', 'offset', 'cooperative') else active}) : tensor<3xi32>
     {count_setup}
     %packed = check.generate.fill value(-99) : tensor<16xi8>
     %output_owner = check.generate.fill value(-888.0) : tensor<{capacity * columns + 8}xf32>
@@ -213,6 +220,7 @@ def main(destination):
     declaration = "template.decl @llm.projection.canonical_rows_prepacked(%rows:index,%capacity:index,%width:index,%columns:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%packed:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"
     declaration += "template.decl @llm.projection.policy_rows(%profile:index,%rows:index,%width:index,%columns:index,%tag:index,%bytes:index,%count:buffer,%input:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"
     declaration += "template.decl @llm.projection.project_prepared(%policy:index,%rows:index,%capacity:index,%width:index,%columns:index,%tag:index,%bytes:index,%fixed:i32,%origin:offset,%count:buffer,%input:buffer,%packed:buffer,%weight:view<[%bytes]xi8>,%output:buffer)\n"
+    declaration += "kernel.decl @llm.projection.raw_singleton_f16(%N:index) launch(%K:index,%N:index,%fixed:i32,%origin:offset,%count:buffer,%input:buffer,%weight:buffer,%output:buffer)\n"
     cases = [
         (r, 1024, 16, n)
         for r in (1, 8, 16, 17)
@@ -226,6 +234,9 @@ def main(destination):
             text += fixture(rows, 128, 7, active, route="rows")
     text += fixture(1, 7, 7, 1, route="fixed")
     text += fixture(8, 128, 7, 3, route="offset")
+    for active in (-1, 0, 1, 2):
+        text += fixture(1, 64, 67, active, route="cooperative")
+    text += fixture(1, 2048, 64, 1, route="cooperative")
     Path(destination).write_text(text)
 
 

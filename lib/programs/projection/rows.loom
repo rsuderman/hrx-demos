@@ -47,11 +47,16 @@ config.def @llm.platform.projection.cooperative_raw_singleton = 0 : %mode: index
 
 kernel.decl @llm.projection.raw_singleton(%columns: index) launch(%input_width: index, %output_width: index, %bf16: i1, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
-func.def pure inline @llm.projection.raw_singleton_eligible(%rows: index, %capacity: index, %K: index, %N: index) -> (i1) {
+kernel.decl @llm.projection.raw_singleton_f16(%columns: index) launch(%input_width: index, %output_width: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+func.def pure inline @llm.projection.raw_singleton_eligible(%rows: index, %capacity: index, %K: index, %N: index, %tag: index) -> (i1) {
   %mode = config.get @llm.platform.projection.cooperative_raw_singleton : index
   %zero = index.constant 0 : index
   %one = index.constant 1 : index
-  %minimum = index.constant 256 : index
+  %minimum_default = index.constant 256 : index
+  %minimum_f16 = index.constant 64 : index
+  %f16 = index.cmp eq, %tag, %one : index
+  %minimum = scf.select %f16, %minimum_f16, %minimum_default : index
   %max_k = index.constant 2560 : index
   %max_n = index.constant 10752 : index
   %on = index.cmp eq, %mode, %one : index
@@ -90,7 +95,7 @@ template.def<@llm.projection.project_prepared> @llm_projection_rows_f32(%policy:
   %elements = index.mul %input_width, %output_width : index
   %expected = index.mul %elements, %four : index
   template.apply<@llm.projection.contract>(%weight_bytes, %expected, %capacity, %row_limit, %output_width, %width_limit) : (index, index, index, index, index, index)
-  %cooperative = func.call pure @llm.projection.raw_singleton_eligible(%rows, %capacity, %input_width, %output_width) : (index, index, index, index) -> (i1)
+  %cooperative = func.call pure @llm.projection.raw_singleton_eligible(%rows, %capacity, %input_width, %output_width, %tag) : (index, index, index, index, index) -> (i1)
   scf.if %cooperative {
     %bf16 = scalar.constant false : i1
     kernel.launch @llm.projection.raw_singleton[%output_width](%input_width, %output_width, %bf16, %fixed_count, %count_origin, %count, %input, %weight, %output) : [index](index, index, i1, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
@@ -107,7 +112,12 @@ template.def<@llm.projection.project_prepared> @llm_projection_rows_f16(%policy:
   %elements = index.mul %input_width, %output_width : index
   %expected = index.mul %elements, %two : index
   template.apply<@llm.projection.contract>(%weight_bytes, %expected, %capacity, %row_limit, %output_width, %width_limit) : (index, index, index, index, index, index)
-  kernel.launch @llm.projection.f16_rows_kernel[%rows](%input_width, %output_width, %fixed_count, %count_origin, %count, %input, %weight, %output) : [index](index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  %cooperative = func.call pure @llm.projection.raw_singleton_eligible(%rows, %capacity, %input_width, %output_width, %tag) : (index, index, index, index, index) -> (i1)
+  scf.if %cooperative {
+    kernel.launch @llm.projection.raw_singleton_f16[%output_width](%input_width, %output_width, %fixed_count, %count_origin, %count, %input, %weight, %output) : [index](index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  } else {
+    kernel.launch @llm.projection.f16_rows_kernel[%rows](%input_width, %output_width, %fixed_count, %count_origin, %count, %input, %weight, %output) : [index](index, index, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  }
   template.return
 }
 
@@ -118,7 +128,7 @@ template.def<@llm.projection.project_prepared> @llm_projection_rows_bf16(%policy
   %elements = index.mul %input_width, %output_width : index
   %expected = index.mul %elements, %two : index
   template.apply<@llm.projection.contract>(%weight_bytes, %expected, %capacity, %row_limit, %output_width, %width_limit) : (index, index, index, index, index, index)
-  %cooperative = func.call pure @llm.projection.raw_singleton_eligible(%rows, %capacity, %input_width, %output_width) : (index, index, index, index) -> (i1)
+  %cooperative = func.call pure @llm.projection.raw_singleton_eligible(%rows, %capacity, %input_width, %output_width, %tag) : (index, index, index, index, index) -> (i1)
   scf.if %cooperative {
     %bf16 = scalar.constant true : i1
     kernel.launch @llm.projection.raw_singleton[%output_width](%input_width, %output_width, %bf16, %fixed_count, %count_origin, %count, %input, %weight, %output) : [index](index, index, i1, i32, offset, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
