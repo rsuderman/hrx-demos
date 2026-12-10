@@ -17,8 +17,6 @@ func.decl import("json") @parse_f64(%source: buffer, %offset: i64, %length: i64)
 
 func.decl @text.equal(%a: buffer, %b: buffer) -> (i1)
 
-global.rodata.def @greedy.empty = bytes("")
-
 global.rodata.def @greedy.request_temperature = bytes("74656d7065726174757265")
 
 global.rodata.def @greedy.request_top_p = bytes("746f705f70")
@@ -28,18 +26,6 @@ global.rodata.def @greedy.request_top_k = bytes("746f705f6b")
 global.rodata.def @greedy.request_seed = bytes("73656564")
 
 global.rodata.def @greedy.request_sampling_error = bytes("67726565647920726571756573742072657175697265732074656d70657261747572653d302c20746f705f703d312c20746f705f6b3d30206f72203120616e6420696e7465676572207365656473")
-
-func.def public @request_defaults(%options: buffer) -> (buffer) {
-  %fields, %type, %count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
-  %object = scalar.constant 2 : i32
-  %empty_count = scalar.constant 0 : i64
-  %typed = scalar.cmpi eq, %type, %object : i32
-  %empty_options = scalar.cmpi eq, %count, %empty_count : i64
-  %valid = scalar.andi %typed, %empty_options : i1
-  func.call @loomify.request.check(%valid) : (i1)
-  %empty = global.load @greedy.empty : buffer
-  func.return %empty : buffer
-}
 
 func.def public @request_options(%defaults: buffer, %request: buffer, %nonce: i64) -> (buffer) {
   %origin = index.constant 0 : offset

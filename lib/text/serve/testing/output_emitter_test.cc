@@ -703,7 +703,7 @@ bool PrepareNativeOutput(const OutputFixture &fixture, bool bytecode,
   auto helpers = control.helper_requirements;
   for (const char *path :
        {"lib/text/common/identity.loom", "lib/serving/greedy.loom",
-        "lib/serving/request_check.loom"})
+        "lib/serving/greedy_defaults.loom", "lib/serving/request_check.loom"})
     helpers.push_back(path);
   for (auto &path : helpers)
     path = (root / path).string();

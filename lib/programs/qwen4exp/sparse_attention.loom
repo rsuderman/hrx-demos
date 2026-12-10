@@ -103,9 +103,17 @@ command.def @qwen4exp_sparse_attention_rows(%layer_origin: offset, %launch_rows:
   kernel.launch @qwen4exp_qsa_prepare_queries[%yes, %heads](%d, %heads, %small, %epoch, %epoch, %querygate, %qn, %query) : [i1, index](index, index, index, buffer, buffer, buffer, buffer, buffer)
   %rows_fit = index.cmp ule, %launch_rows, %tile : index
   %launch_tile = scf.select %rows_fit, %launch_rows, %tile : index
-  scf.for %begin = [%zero to %launch_rows step %tile] {
-    kernel.launch @qwen4exp_qsa_score_blocks[%launch_tile](%begin, %index_origin, %epoch, %epoch, %rows, %indexquery, %state, %scores) : [index](index, offset, buffer, buffer, buffer, buffer, buffer, buffer)
-    kernel.launch @qwen4exp_qsa_select_blocks[%launch_tile](%begin, %epoch, %epoch, %scores, %selected) : [index](index, buffer, buffer, buffer, buffer)
+  // Score layout uses at least 512 rows per tile, or one tile for a smaller
+  // packet. Enumerate the maximum tile count and prune unused launches.
+  %minimum_tile = index.constant 512 : index
+  scf.for %minimum_begin = [%zero to %T step %minimum_tile] unroll {
+    %ordinal = index.div %minimum_begin, %minimum_tile : index
+    %begin = index.mul %ordinal, %tile : index
+    %needed = index.cmp ult, %begin, %launch_rows : index
+    scf.if %needed {
+      kernel.launch @qwen4exp_qsa_score_blocks[%launch_tile](%begin, %index_origin, %epoch, %epoch, %rows, %indexquery, %state, %scores) : [index](index, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+      kernel.launch @qwen4exp_qsa_select_blocks[%launch_tile](%begin, %epoch, %epoch, %scores, %selected) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   kernel.launch @qwen4exp_qsa_attention_partial[%launch_rows](%layer_origin, %value_origin, %epoch, %epoch, %rows, %query, %querygate, %state, %selected, %partials) : [index](offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_qsa_attention_merge[%launch_rows](%epoch, %querygate, %partials, %attended) : [index](buffer, buffer, buffer, buffer)

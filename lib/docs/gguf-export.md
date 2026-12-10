@@ -401,6 +401,33 @@ providers; changing a target name alone does not supply them. GGUF extraction,
 model configuration, text selection and numerical policy remain shared.
 
 
+## Adaptive sparse table placement
+
+Pooled Qwen4Exp packages can load their packed PLE table into the device
+parameter bank or read selected rows from the original GGUF shard. The same
+package supplies both execution graphs. Set `definition.options.table_placement`
+in the Serve model JSON to `auto`, `resident`, or `file`. The default
+`auto` uses the pool's reported byte budget at registration. It reserves KV
+capacity before selecting the table placement. Explicit placement overrides
+that choice, and resource admission still enforces the actual pool limit.
+File mode requires a pooled text model. Keep every original GGUF shard
+available for the lifetime of the model.
+
+For another architecture, reuse `lib/programs/tables/placement.loom` for the
+budget decision and `file_backed_rows{,_device}.loom` for indirect reads and
+row caching. Supply the immutable tensor's key and exact packed row layout,
+the row ID producer, and the row decoder. Emit the file branch's preparation
+stages without any parameter binding to the full table. Run the producer before
+the independent prefix and join the read fence at the first consumer. Publish
+cache entries after the consumer completes.
+
+Check both branches of the same package. Reflect the reachable banks to verify
+that file mode omits the full table. Check exact greedy token and feedback
+parity, exercise invalid reads, and measure cold and repeated requests with
+the same prompt and context. Record device pool commitment and host peak
+memory separately. Report the context actually exercised alongside the
+configured and admitted context limits.
+
 ## Token compatibility conventions
 
 `lib/loomify/token_conventions.cc` owns the known token conventions that model

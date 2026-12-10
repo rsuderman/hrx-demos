@@ -13,6 +13,7 @@ exports_files([
     "weights.loom",
     "model_config.loom",
     "greedy.loom",
+    "greedy_defaults.loom",
     "request_check.loom",
     "control_interface.loom",
     "ordinary_control.loom",
@@ -27,6 +28,14 @@ exports_files([
 
 loom_merge(
     name = "greedy",
+    srcs = [
+        ":greedy_sampling",
+        "greedy_defaults.loom",
+    ],
+)
+
+loom_merge(
+    name = "greedy_sampling",
     srcs = [
         "greedy.loom",
         "request_check.loom",
@@ -86,6 +95,7 @@ _PRODUCTS = {
     "//lib/platforms/amdgpu/gfx11:gdn_chunked_implementation": "kGfx11ChunkedGdn",
     "//lib/platforms/amdgpu/gfx11:targets": "kGfx11Targets",
     ":greedy": "kGreedy",
+    ":greedy_sampling": "kGreedySampling",
     ":weights.loom": "kWeights",
 }
 

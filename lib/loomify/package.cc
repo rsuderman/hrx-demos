@@ -376,9 +376,12 @@ bool GgufConfiguration::WritePackage(loomc_context_t *context,
   for (const auto &root : text.roots)
     control_roots.push_back(root.c_str());
   loomc_module_t *raw_control = nullptr;
+  const auto *sampling = std::string_view(files.family) == "qwen4exp"
+                             ? resources::kGreedySampling
+                             : resources::kGreedy;
   std::vector<std::string> control_products{
       (library_root / files.execution).string(),
-      (library_root / resources::kGreedy).string()};
+      (library_root / sampling).string()};
   for (const auto &product : text.helper_requirements) {
     const auto path = (library_root / product).string();
     if (std::find(control_products.begin(), control_products.end(), path) ==

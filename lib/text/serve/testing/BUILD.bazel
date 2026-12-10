@@ -58,6 +58,7 @@ cc_test(
     data = [
         "//lib/text/testing/fixtures:chat_templates",
         "//lib/serving:greedy.loom",
+        "//lib/serving:greedy_defaults.loom",
         "//lib/serving:request_check.loom",
         "//lib/text/common:identity.loom",
         "//lib/text/common:jinja.loom",
