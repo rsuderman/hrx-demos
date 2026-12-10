@@ -662,14 +662,12 @@ cc_test(
 cc_test(
     name = "qwen2_configuration_test",
     size = "small",
+    timeout = "moderate",
     srcs = ["//lib/loomify/testing:qwen2_configuration_test.cc"],
     copts = _CXXOPTS,
     data = [
         "//lib/architectures/qwen2:implementation",
         "//lib/architectures/qwen2:implementation_text",
-        "//lib/platforms/amdgpu/gfx11:targets.loom",
-        "//lib/platforms/amdgpu/gfx11:attention_decode_implementation",
-        "//lib/platforms/amdgpu/gfx11/projection:implementation",
     ],
     linkstatic = True,
     deps = [
@@ -677,6 +675,8 @@ cc_test(
         ":configuration_fixture",
         ":configuration",
         ":native_linking",
+        ":platforms",
+        ":schedule_router",
         "//lib/loomify/testing:qwen2_fixture",
         "//tools/model:model_descriptor",
         "@googletest//:gtest",

@@ -14,10 +14,13 @@
 #include <memory>
 #ifndef LOOMIFY_QWEN2_REAL_ASSETS
 #include "lib/loomify/linking.h"
+#include "lib/loomify/platforms.h"
+#include "lib/loomify/schedule_router.h"
 #include "loomc/source.h"
 #include "loomc/target/amdgpu.h"
 #include <filesystem>
 #include <sstream>
+#include <vector>
 #endif
 namespace hrx::loomify_gguf {
 namespace {
@@ -88,6 +91,7 @@ TEST(Qwen2ModelRoot, ActualHeadControlsPhysicalParameterEncodingAndPolicy) {
       environment(raw_environment, loomc_target_environment_release);
   loomc_context_target_options_t target{};
   target.type = LOOMC_STRUCTURE_TYPE_CONTEXT_TARGET_OPTIONS;
+  target.structure_size = sizeof(target);
   target.target_environment = environment.get();
   loomc_context_options_t options{};
   options.next = &target;
@@ -105,6 +109,9 @@ TEST(Qwen2ModelRoot, ActualHeadControlsPhysicalParameterEncodingAndPolicy) {
   const char *workspace_name = std::getenv("TEST_WORKSPACE");
   ASSERT_TRUE(srcdir && workspace_name);
   const auto root = std::filesystem::path(srcdir) / workspace_name;
+  const auto *platform = SelectPlatform("amdgpu:gfx11-generic");
+  ASSERT_NE(platform, nullptr);
+  ASSERT_NE(platform->mma_product, nullptr);
   for (const auto &head : kHeadCases) {
     SCOPED_TRACE(head.embedding_tag);
     SCOPED_TRACE(head.output_tag);
@@ -126,23 +133,18 @@ TEST(Qwen2ModelRoot, ActualHeadControlsPhysicalParameterEncodingAndPolicy) {
           "config.def @qwen2.publication.end_turn_id = 4 : i32\n";
       for (bool bytecode : {false, true}) {
         SCOPED_TRACE(bytecode);
-        const auto product =
+        const auto implementation =
             root / "lib/architectures/qwen2" /
             (bytecode ? "implementation.loombc" : "implementation_text.loom");
+        std::vector<std::string> products{
+            implementation.string(), (root / platform->targets).string(),
+            (root / platform->mma_product).string()};
+        for (const auto *provider :
+             SelectArchitectureProducts(descriptor.family, *platform))
+          products.push_back((root / provider).string());
         loomc_module_t *raw_module = nullptr;
         ASSERT_TRUE(LinkConfiguredProducts(
-            context.get(), workspace.get(), configuration,
-            {product.string(),
-             (root /
-              "lib/platforms/amdgpu/gfx11/attention_h128_implementation.loombc")
-                 .string(),
-             (root /
-              "lib/platforms/amdgpu/gfx11/attention_decode_implementation.loombc")
-                 .string(),
-             (root / "lib/platforms/amdgpu/gfx11/targets.loom").string(),
-             (root /
-              "lib/platforms/amdgpu/gfx11/projection/implementation.loombc")
-                 .string()},
+            context.get(), workspace.get(), configuration, products,
             {"generated.qwen2_epoch"}, true, &raw_module, &error))
             << error;
         std::unique_ptr<loomc_module_t, decltype(&loomc_module_release)> module(
