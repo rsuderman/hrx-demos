@@ -13,6 +13,8 @@ template.decl @llm.platform.projection.scaled_f16.product_store(%reject_invalid:
 
 template.decl @llm.platform.regular_projection(%tag: index, %C: index, %P: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer)
 
+config.decl @llm.platform.projection.m128_block32_prefill : index
+
 kernel.def target(@llm.platform.target.wave32) @llm.platform.regular_projection.codec0(%P: index, %N: index) {
   %one = index.constant 1 : index
   %tile = index.constant 64 : index
@@ -707,17 +709,51 @@ template.def<@llm.platform.regular_projection> priority(20) @llm_platform_regula
   template.return
 }
 
-template.def<@llm.platform.regular_projection> priority(20) @llm_platform_regular_codec6_full_m128(%tag: index, %C: index, %P: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%tag, 6), eq(%C, %P), eq(%P, 256), range(%N, 128, 32768), multiple_of(%N, 128), range(%K, 64, 32768), multiple_of(%K, 64)] {
-  %full_rows, %fallback_rows = func.call readonly @llm.platform.projection.full_count_rows(%P, %count) : (index, buffer) -> (index, index)
-  kernel.launch @llm.platform.regular_projection.codec6_m128[%full_rows, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
-  kernel.launch @llm.platform.regular_projection.codec6[%fallback_rows, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+template.def<@llm.platform.regular_projection> priority(20) @llm_platform_regular_codec6_full_m128(%tag: index, %C: index, %P: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%tag, 6), eq(%C, %P), range(%P, 256, 512), multiple_of(%P, 256), range(%N, 128, 32768), multiple_of(%N, 128), range(%K, 64, 32768), multiple_of(%K, 64)] {
+  %zero = index.constant 0 : index
+  %existing_rows = index.constant 256 : index
+  %tuned = config.get @llm.platform.projection.m128_block32_prefill : index
+  %use_tuned = index.cmp ne, %tuned, %zero : index
+  %min_width = index.constant 1024 : index
+  %min_columns = index.constant 4096 : index
+  %wide_input = index.cmp uge, %K, %min_width : index
+  %wide_output = index.cmp uge, %N, %min_columns : index
+  %large = scalar.andi %wide_input, %wide_output : i1
+  %use_tuned_shape = scalar.andi %use_tuned, %large : i1
+  %use_existing = index.cmp eq, %P, %existing_rows : index
+  %use_m128 = scalar.ori %use_existing, %use_tuned_shape : i1
+  %regular_rows = scf.if %use_m128 -> (index) {
+    %full_rows, %fallback_rows = func.call readonly @llm.platform.projection.full_count_rows(%P, %count) : (index, buffer) -> (index, index)
+    kernel.launch @llm.platform.regular_projection.codec6_m128[%full_rows, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+    scf.yield %fallback_rows : index
+  } else {
+    scf.yield %P : index
+  }
+  kernel.launch @llm.platform.regular_projection.codec6[%regular_rows, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
   template.return
 }
 
-template.def<@llm.platform.regular_projection> priority(20) @llm_platform_regular_codec8_full_m128(%tag: index, %C: index, %P: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%tag, 8), eq(%C, %P), eq(%P, 256), range(%N, 128, 32768), multiple_of(%N, 128), range(%K, 64, 32768), multiple_of(%K, 64)] {
-  %full_rows, %fallback_rows = func.call readonly @llm.platform.projection.full_count_rows(%P, %count) : (index, buffer) -> (index, index)
-  kernel.launch @llm.platform.regular_projection.codec8_m128[%full_rows, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
-  kernel.launch @llm.platform.regular_projection.codec8[%fallback_rows, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+template.def<@llm.platform.regular_projection> priority(20) @llm_platform_regular_codec8_full_m128(%tag: index, %C: index, %P: index, %K: index, %N: index, %B: index, %count: buffer, %input: buffer, %scales: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%tag, 8), eq(%C, %P), range(%P, 256, 512), multiple_of(%P, 256), range(%N, 128, 32768), multiple_of(%N, 128), range(%K, 64, 32768), multiple_of(%K, 64)] {
+  %zero = index.constant 0 : index
+  %existing_rows = index.constant 256 : index
+  %tuned = config.get @llm.platform.projection.m128_block32_prefill : index
+  %use_tuned = index.cmp ne, %tuned, %zero : index
+  %min_width = index.constant 1024 : index
+  %min_columns = index.constant 4096 : index
+  %wide_input = index.cmp uge, %K, %min_width : index
+  %wide_output = index.cmp uge, %N, %min_columns : index
+  %large = scalar.andi %wide_input, %wide_output : i1
+  %use_tuned_shape = scalar.andi %use_tuned, %large : i1
+  %use_existing = index.cmp eq, %P, %existing_rows : index
+  %use_m128 = scalar.ori %use_existing, %use_tuned_shape : i1
+  %regular_rows = scf.if %use_m128 -> (index) {
+    %full_rows, %fallback_rows = func.call readonly @llm.platform.projection.full_count_rows(%P, %count) : (index, buffer) -> (index, index)
+    kernel.launch @llm.platform.regular_projection.codec8_m128[%full_rows, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
+    scf.yield %fallback_rows : index
+  } else {
+    scf.yield %P : index
+  }
+  kernel.launch @llm.platform.regular_projection.codec8[%regular_rows, %N](%C, %P, %K, %N, %count, %input, %scales, %weight, %output) : [index, index](index, index, index, index, buffer, buffer, buffer, view<[%B]xi8>, buffer)
   template.return
 }
 

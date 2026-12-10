@@ -65,12 +65,16 @@ TEST(ScheduleRouter, RetainsTheOrderedEarlyBindings) {
   full.insert(full.begin() + 7,
               {"llm.platform.projection.checked_gated_prefill",
                "llm.platform.projection.donor_q4_prefill_shapes",
-               "llm.platform.projection.m256"});
+               "llm.platform.projection.m256",
+               "llm.platform.projection.m128_block32_prefill"});
   full.insert(full.end(), {"llm.platform.attention.direct_flash2",
                            "llm.platform.attention.llama_short_split",
                            "llm.platform.attention.llama_direct_value_cache",
                            "llm.platform.attention.llama_fused_rope"});
   EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx1151"), 512}), full);
+  EXPECT_EQ(Keys({*SelectPlatform("amdgpu:gfx11-generic"), 512}),
+            (std::vector<std::string_view>{
+                "llm.platform.attention.wide_split_rows"}));
 }
 
 TEST(ScheduleRouter, SelectsDirectF32ProjectionForTheQualifiedProfile) {
