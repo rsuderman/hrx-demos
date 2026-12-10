@@ -112,6 +112,54 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.weighted_topk_residu
   kernel.return
 }
 
+// Preserve the scalar slot order and fused rounding independently for each
+// channel in the vector.
+func.def readonly inline @llm.routing.weighted_topk_values8(%rows: index, %top: index, %row: index, %ch: index, %products: buffer, %weights: buffer) -> (vector<8xf32>) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %zero_vector = vector.splatf 0.0 : vector<8xf32>
+  %expert = buffer.view %products[%origin] : buffer -> view<[%rows]x[%top]x2048xf32>
+  %routing = buffer.view %weights[%origin] : buffer -> view<[%rows]x[%top]xf32>
+  %combined = scf.for %slot0 = [%zero to %top step %one](%acc = %zero_vector : vector<8xf32>) -> (vector<8xf32>) unroll {
+    %slot = index.assume %slot0 [lt(%slot0, %top)] : index
+    %x = vector.load %expert[%row, %slot, %ch] : view<[%rows]x[%top]x2048xf32> -> vector<8xf32>
+    %w = view.load %routing[%row, %slot] : view<[%rows]x[%top]xf32> -> f32
+    %wides = vector.splat %w : vector<8xf32>
+    %sum = vector.fmaf %wides, %x, %acc : vector<8xf32>
+    scf.yield %sum : vector<8xf32>
+  }
+  func.return %combined : vector<8xf32>
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.routing.weighted_top8_2048(%rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows_arg: index, %count: buffer, %products: buffer, %weights: buffer, %out: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 128, 512)] : index
+  %row0 = kernel.workgroup.id<x> : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %thread0 = kernel.workitem.id<x> : index
+  %thread = index.assume %thread0 [range(%thread0, 0, 255)] : index
+  %one = index.constant 1 : index
+  %eight = index.constant 8 : index
+  %origin = index.constant 0 : offset
+  %channel = index.mul %thread, %eight : index
+  %ch = index.assume %channel [range(%channel, 0, 2040)] : index
+  %active = func.call @llm.experts.active(%rows, %one, %row, %count) : (index, index, index, buffer) -> (i1)
+  %sum = scf.if %active -> (vector<8xf32>) {
+    %value = func.call readonly @llm.routing.weighted_topk_values8(%rows, %eight, %row, %ch, %products, %weights) : (index, index, index, index, buffer, buffer) -> (vector<8xf32>)
+    scf.yield %value : vector<8xf32>
+  } else {
+    %zero_vector = vector.splatf 0.0 : vector<8xf32>
+    scf.yield %zero_vector : vector<8xf32>
+  }
+  %output = buffer.view %out[%origin] : buffer -> view<[%rows]x2048xf32>
+  vector.store %sum, %output[%row, %ch] : vector<8xf32>, view<[%rows]x2048xf32>
+  kernel.return
+}
+
 // One workgroup owns the complete residual row so the next RMS reads the
 // reduction results directly. The seed can alias the residual output.
 template.decl @ggml.quantize_q8_1_x4.cohort_values_policy(%slot_count0: index, %slot0: index, %native_estimate: i1, %mmq_estimate: i1, %publish_output: i1, %participates: i1, %group_count0: index, %group0: index, %lane0: index, %input_values: vector<4xf32>, %output: buffer)
@@ -136,16 +184,7 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.weighted_next_norm(%
   %zero_vector = vector.splatf 0.0 : vector<8xf32>
   %valid = func.call @llm.experts.active(%rows, %one, %row, %count) : (index, index, index, buffer) -> (i1)
   %next = scf.if %valid -> (vector<8xf32>) {
-    %expert = buffer.view %products[%origin] : buffer -> view<[%rows]x[%top]x2048xf32>
-    %routing = buffer.view %weights[%origin] : buffer -> view<[%rows]x[%top]xf32>
-    %combined = scf.for %slot0 = [%zero to %top step %one](%acc = %zero_vector : vector<8xf32>) -> (vector<8xf32>) unroll {
-      %slot = index.assume %slot0 [lt(%slot0, %top)] : index
-      %x = vector.load %expert[%row, %slot, %ch] : view<[%rows]x[%top]x2048xf32> -> vector<8xf32>
-      %w = view.load %routing[%row, %slot] : view<[%rows]x[%top]xf32> -> f32
-      %wides = vector.splat %w : vector<8xf32>
-      %sum = vector.fmaf %wides, %x, %acc : vector<8xf32>
-      scf.yield %sum : vector<8xf32>
-    }
+    %combined = func.call readonly @llm.routing.weighted_topk_values8(%rows, %top, %row, %ch, %products, %weights) : (index, index, index, index, buffer, buffer) -> (vector<8xf32>)
     %input = buffer.view %seed[%origin] : buffer -> view<[%rows]x2048xf32>
     %old = vector.load %input[%row, %ch] : view<[%rows]x2048xf32> -> vector<8xf32>
     %updated = vector.addf<nnan|ninf|nsz> %old, %combined : vector<8xf32>

@@ -45,10 +45,24 @@ kernel.decl @loomify.qwen35moe.combine(%rows: index) launch(%count: buffer, %log
 
 template.decl @llm.ffn.project_shared_router(%rows: index, %hidden: index, %layer: index, %parameters: buffer, %count: buffer, %input: buffer, %output: buffer)
 
-template.def<@llm.ffn.project_shared_router> @llm_ffn_project_shared_router_f32(%rows: index, %hidden: index, %layer: index, %parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
+template.decl @llm.ffn.project_f32_shared_router(%rows: index, %hidden: index, %count: buffer, %input: buffer, %router: view<1x[%hidden]xf32>, %output: buffer)
+
+template.def<@llm.ffn.project_f32_shared_router> @llm_ffn_project_f32_shared_router(%rows: index, %hidden: index, %count: buffer, %input: buffer, %router: view<1x[%hidden]xf32>, %output: buffer) {
   %one = index.constant 1 : index
-  %router = command.parameter %parameters, "blk.{}.ffn_gate_inp_shexp.weight"[%layer] : view<1x[%hidden]xf32>
   template.apply<@llm.projection.f32_rows>(%rows, %hidden, %one, %count, %input, %router, %output) : (index, index, index, buffer, buffer, view<1x[%hidden]xf32>, buffer)
+  template.return
+}
+
+kernel.decl @loomify.qwen35moe.shared_gate_h2048() launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+template.def<@llm.ffn.project_f32_shared_router> priority(10) @llm_ffn_project_f32_shared_router_h2048_singleton(%rows: index, %hidden: index, %count: buffer, %input: buffer, %router: view<1x[%hidden]xf32>, %output: buffer) where [eq(%rows, 1), eq(%hidden, 2048)] {
+  kernel.launch @loomify.qwen35moe.shared_gate_h2048(%count, %input, %router, %output) : (buffer, buffer, view<1x[%hidden]xf32>, buffer)
+  template.return
+}
+
+template.def<@llm.ffn.project_shared_router> @llm_ffn_project_shared_router_f32(%rows: index, %hidden: index, %layer: index, %parameters: buffer, %count: buffer, %input: buffer, %output: buffer) {
+  %router = command.parameter %parameters, "blk.{}.ffn_gate_inp_shexp.weight"[%layer] : view<1x[%hidden]xf32>
+  template.apply<@llm.ffn.project_f32_shared_router>(%rows, %hidden, %count, %input, %router, %output) : (index, index, buffer, buffer, view<1x[%hidden]xf32>, buffer)
   template.return
 }
 

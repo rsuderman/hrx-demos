@@ -98,3 +98,103 @@ func.def public inline @llm.routing.project_f32_expert_tail(%tokens: index, %tok
   }
   func.return
 }
+
+// One wave keeps the normal expert partition and shares each F32 weight
+// fragment between two independent token accumulators.
+func.def public inline @llm.routing.project_f32_pair_2048(%token0: index, %token1: index, %input: buffer, %weight: buffer, %logits0: buffer, %logits1: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %wave0 = kernel.subgroup.id : index
+  %wave = index.assume %wave0 [range(%wave0, 0, 7)] : index
+  %lane0 = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 31)] : index
+  %first = index.cmp eq, %lane, %c0 : index
+  %expert_base = index.mul %wave, %c32 : index
+  %x = buffer.view %input[%origin] : buffer -> view<512x64x32xf32>
+  %w = buffer.view %weight[%origin] : buffer -> view<256x64x32xf32>
+  %lg0 = buffer.view %logits0[%origin] : buffer -> view<256xf32>
+  %lg1 = buffer.view %logits1[%origin] : buffer -> view<256xf32>
+  %zero = scalar.constant 0.0 : f32
+  scf.for %j = [%c0 to %c32 step %c2] {
+    %e = index.add %expert_base, %j : index
+    %e1 = index.add %e, %c1 : index
+    %partial00, %partial01, %partial10, %partial11 = scf.for %g = [%lane to %c64 step %c32](%a00 = %zero : f32, %a01 = %zero : f32, %a10 = %zero : f32, %a11 = %zero : f32) -> (f32, f32, f32, f32) {
+      %group = index.assume %g [range(%g, 0, 63)] : index
+      %x0 = vector.load %x[%token0, %group, %c0] : view<512x64x32xf32> -> vector<32xf32>
+      %x1 = vector.load %x[%token1, %group, %c0] : view<512x64x32xf32> -> vector<32xf32>
+      %w0 = vector.load %w[%e, %group, %c0] : view<256x64x32xf32> -> vector<32xf32>
+      %d00 = vector.dotf<reassoc|contract> %w0, %x0, %zero : vector<32xf32>, vector<32xf32>, f32
+      %d10 = vector.dotf<reassoc|contract> %w0, %x1, %zero : vector<32xf32>, vector<32xf32>, f32
+      %w1 = vector.load %w[%e1, %group, %c0] : view<256x64x32xf32> -> vector<32xf32>
+      %d01 = vector.dotf<reassoc|contract> %w1, %x0, %zero : vector<32xf32>, vector<32xf32>, f32
+      %d11 = vector.dotf<reassoc|contract> %w1, %x1, %zero : vector<32xf32>, vector<32xf32>, f32
+      %sum00 = scalar.addf %a00, %d00 : f32
+      %sum01 = scalar.addf %a01, %d01 : f32
+      %sum10 = scalar.addf %a10, %d10 : f32
+      %sum11 = scalar.addf %a11, %d11 : f32
+      scf.yield %sum00, %sum01, %sum10, %sum11 : f32, f32, f32, f32
+    }
+    %logit00 = kernel.subgroup.reduce<addf> %partial00 : f32
+    %logit01 = kernel.subgroup.reduce<addf> %partial01 : f32
+    %logit10 = kernel.subgroup.reduce<addf> %partial10 : f32
+    %logit11 = kernel.subgroup.reduce<addf> %partial11 : f32
+    scf.if %first {
+      view.store %logit00, %lg0[%e] : f32, view<256xf32>
+      view.store %logit01, %lg0[%e1] : f32, view<256xf32>
+      view.store %logit10, %lg1[%e] : f32, view<256xf32>
+      view.store %logit11, %lg1[%e1] : f32, view<256xf32>
+    }
+  }
+  func.return
+}
+
+func.def public inline @llm.routing.clear_pair_token(%token: index, %ids: buffer, %weights: buffer) {
+  %origin = index.constant 0 : offset
+  %eight = index.constant 8 : index
+  %thread = kernel.workitem.id<x> : index
+  %writer = index.cmp ult, %thread, %eight : index
+  scf.if %writer {
+    %slot = index.assume %thread [range(%thread, 0, 7)] : index
+    %iv = buffer.view %ids[%origin] : buffer -> view<512x8xi32>
+    %wv = buffer.view %weights[%origin] : buffer -> view<512x8xf32>
+    %id = scalar.constant 0 : i32
+    %weight = scalar.constant 0.0 : f32
+    view.store %id, %iv[%token, %slot] : i32, view<512x8xi32>
+    view.store %weight, %wv[%token, %slot] : f32, view<512x8xf32>
+  }
+  func.return
+}
+
+func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %count: buffer) -> (i1)
+
+func.def public inline @llm.routing.prefill_pair_tokens(%count: buffer) -> (index, index, i1, i1) {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %tokens = index.constant 512 : index
+  %group0 = kernel.workgroup.id<x> : index
+  %group = index.assume %group0 [range(%group0, 0, 255)] : index
+  %token0 = index.mul %group, %two : index
+  %token1 = index.add %token0, %one : index
+  %active0 = func.call @llm.experts.active(%tokens, %one, %token0, %count) : (index, index, index, buffer) -> (i1)
+  %active1 = func.call @llm.experts.active(%tokens, %one, %token1, %count) : (index, index, index, buffer) -> (i1)
+  func.return %token0, %token1, %active0, %active1 : index, index, i1, i1
+}
+
+// The caller only enters for a live first token. An odd tail uses the
+// original projection and does not load activations for its second token.
+func.def public inline @llm.routing.project_prefill_pair(%token0: index, %token1: index, %active1: i1, %input: buffer, %router: buffer, %lg0: buffer, %lg1: buffer) {
+  scf.if %active1 {
+    func.call @llm.routing.project_f32_pair_2048(%token0, %token1, %input, %router, %lg0, %lg1) : (index, index, buffer, buffer, buffer, buffer)
+  } else {
+    %tokens = index.constant 512 : index
+    %experts = index.constant 256 : index
+    %width = index.constant 2048 : index
+    func.call @llm.routing.project_f32(%tokens, %token0, %experts, %width, %input, %router, %lg0) : (index, index, index, index, buffer, buffer, buffer)
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  func.return
+}

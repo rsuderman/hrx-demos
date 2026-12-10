@@ -114,6 +114,41 @@ template.def<@llm.routing.select_softmax_topk> device @llm_routing_select_softma
   template.return
 }
 
+func.decl @llm.routing.prefill_pair_tokens(%count: buffer) -> (index, index, i1, i1)
+
+func.decl @llm.routing.project_prefill_pair(%token0: index, %token1: index, %active1: i1, %input: buffer, %router: buffer, %lg0: buffer, %lg1: buffer)
+
+func.decl @llm.routing.clear_pair_token(%token: index, %ids: buffer, %weights: buffer)
+
+kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_top8_pair_2048() {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%threads, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %router: buffer, %count: buffer, %ids: buffer, %weights: buffer) {
+  %top = index.constant 8 : index
+  %experts = index.constant 256 : index
+  %tokens = index.constant 512 : index
+  %corrected = scalar.constant false : i1
+  %token0, %token1, %active0, %active1 = func.call @llm.routing.prefill_pair_tokens(%count) : (buffer) -> (index, index, i1, i1)
+  scf.if %active0 {
+    %bytes = index.constant 1024 : offset
+    %lg0 = buffer.alloca<workgroup> align(16) %bytes : buffer
+    %lg1 = buffer.alloca<workgroup> align(16) %bytes : buffer
+    func.call @llm.routing.project_prefill_pair(%token0, %token1, %active1, %input, %router, %lg0, %lg1) : (index, index, i1, buffer, buffer, buffer, buffer)
+    template.apply<@llm.routing.select_softmax_topk>(%tokens, %token0, %experts, %top, %lg0, %router, %corrected, %ids, %weights) : (index, index, index, index, buffer, buffer, i1, buffer, buffer)
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.if %active1 {
+      template.apply<@llm.routing.select_softmax_topk>(%tokens, %token1, %experts, %top, %lg1, %router, %corrected, %ids, %weights) : (index, index, index, index, buffer, buffer, i1, buffer, buffer)
+    } else {
+      func.call @llm.routing.clear_pair_token(%token1, %ids, %weights) : (index, buffer, buffer)
+    }
+  } else {
+    func.call @llm.routing.clear_pair_token(%token0, %ids, %weights) : (index, buffer, buffer)
+    func.call @llm.routing.clear_pair_token(%token1, %ids, %weights) : (index, buffer, buffer)
+  }
+  kernel.return
+}
+
 template.decl @llm.routing.softmax_topk_body(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %x: buffer, %w: buffer, %bias: buffer, %corrected: i1, %count: buffer, %ids: buffer, %wts: buffer)
 
 template.def<@llm.routing.softmax_topk_body> device @llm_routing_softmax_topk_body(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %x: buffer, %w: buffer, %bias: buffer, %corrected: i1, %count: buffer, %ids: buffer, %wts: buffer) {
