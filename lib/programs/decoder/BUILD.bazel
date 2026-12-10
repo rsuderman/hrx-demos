@@ -10,6 +10,8 @@ exports_files([
     "ffn.loom",
     "scaled_ffn.loom",
     "postnorm_layer.loom",
+    "centered_parallel_layer.loom",
+    "plain_swiglu.loom",
     "routed_ffn.loom",
     "dense_ffn.loom",
     "attention_workspace.loom",

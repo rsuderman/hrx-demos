@@ -462,7 +462,9 @@ std::set<std::string> DecoderLayerRoles(const model::ArchitectureSpec &spec) {
   const bool routed = spec.ffn == model::FeedForward::kRouted;
   std::set<std::string> roles{"attention_output", "ffn_down"};
   if (!layout.norm.post_only)
-    roles.insert({"input_norm", layout.norm.post_role});
+    roles.insert("input_norm");
+  if (!layout.norm.post_only && !layout.norm.centered_shared_input)
+    roles.insert(layout.norm.post_role);
   if (hybrid)
     roles.insert({"convolution", "convolution_input", "convolution_output"});
   if (layout.qkv_role)
@@ -584,9 +586,10 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
       spec.rope_schedule.layers == model::LayerRope::kFixedPartial;
   const bool scout =
       spec.routing.dispatch == model::RoutingDispatch::kPreweightedTop1;
-  if (spec.checkpoint_scales || spec.attention.projection_norm || scout ||
-      backbone == "qwen2" || backbone == "qwen3" || backbone == "mistral3" ||
-      fixed_partial || backbone == "smollm3" || backbone == "qwen3moe") {
+  if (spec.checkpoint_scales || spec.attention.projection_norm ||
+      layout.norm.centered_shared_input || scout || backbone == "qwen2" ||
+      backbone == "qwen3" || backbone == "mistral3" || fixed_partial ||
+      backbone == "smollm3" || backbone == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
     const uint64_t mode = scout                      ? 5
                           : fixed_partial            ? 4
@@ -882,6 +885,9 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   auto &nc = layers.convolution_count;
   const auto local_window = m.layers.front().attention_window;
   const auto &l = m.layers[i];
+  if (layout.norm.centered_shared_input && l.query_heads * H != E)
+    return Fail(error,
+                "centered parallel decoder requires model-width queries");
   const auto F = l.feed_forward_width;
   const auto alignment = layout.fused_ffn && layout.norm.sandwich ? 32 : 256;
   if (l.index != i || (!direct_softmax && l.recurrent_ordinal) ||
@@ -891,10 +897,12 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
     if (!roles.count(binding.role))
       return Fail(error,
                   "unexpected decoder layer tensor role: " + binding.role);
-  if (!layout.norm.post_only)
-    for (const char *role : {"input_norm", layout.norm.post_role})
-      if (!p.Tensor(l.tensors, role, E, 1, {0}, i))
-        return false;
+  if (!layout.norm.post_only &&
+      !p.Tensor(l.tensors, "input_norm", E, 1, {0}, i))
+    return false;
+  if (!layout.norm.post_only && !layout.norm.centered_shared_input &&
+      !p.Tensor(l.tensors, layout.norm.post_role, E, 1, {0}, i))
+    return false;
   if (layout.norm.HasPostBranchNorms())
     for (const char *role : {"attention_post_norm", "ffn_post_norm"})
       if (!p.Tensor(l.tensors, role, E, 1, {0}, i))
@@ -1078,7 +1086,7 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
   if (independent)
     layers.windows.push_back({l.attention_window, enabled ? H / 2 : 0});
   if (spec.rope_schedule.disabled_every || variable_rope ||
-      spec.checkpoint_scales)
+      spec.checkpoint_scales || layout.norm.centered_shared_input)
     layers.rotary.push_back(
         {l.attention_window, enabled ? rw : 0,
          enabled ? float(-2 * std::log(l.rope_base) / rw) : 0});

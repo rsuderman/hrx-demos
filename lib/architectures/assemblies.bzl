@@ -36,13 +36,47 @@ _PROJECTION_NORMALIZED_DECODER = [
     "//lib/kernels/publication:epoch_two_stops.loom",
 ]
 
+_CENTERED_PARALLEL_DECODER = [
+    "//lib/programs/decoder:model.loom",
+    "//lib/programs/decoder:layer.loom",
+    "//lib/programs/decoder:centered_parallel_layer.loom",
+    "//lib/programs/decoder:plain_swiglu.loom",
+    "//lib/programs/decoder:prepare_qkv_rotary.loom",
+    "//lib/programs/decoder:implementation_sources",
+    "//lib/kernels/normalization:layernorm_row.loom",
+    "//lib/programs/output:configured_norm.loom",
+    "//lib/programs/output:last_greedy.loom",
+    "//lib/kernels/embedding:ordinary_f32_sources",
+    "//lib/kernels/publication:epoch_two_stops.loom",
+]
+
 ASSEMBLIES = [
+    ordinary_assembly(
+        family = "command-r",
+        resource_stem = "CommandR",
+        unsupported = "Command R requires the centered parallel H128 text decoder",
+        architecture_srcs = _CENTERED_PARALLEL_DECODER,
+        implementation_srcs = _ORDINARY_DENSE_DEPS,
+    ),
+    ordinary_assembly(
+        family = "cohere2",
+        resource_stem = "Cohere2",
+        unsupported = "Cohere2 requires the centered parallel H128 text decoder with periodic sliding windows",
+        architecture_srcs = _CENTERED_PARALLEL_DECODER + [
+            "//lib/architectures/cohere2:sliding_window.loom",
+            "//lib/programs/attention:decode_window_scalar.loom",
+            "//lib/programs/attention:decode_gated_scalar.loom",
+            "//lib/kernels/attention:factored_rows.loom",
+        ],
+        implementation_srcs = _ORDINARY_DENSE_DEPS,
+    ),
     ordinary_assembly(
         family = "olmo2",
         resource_stem = "Olmo2",
         unsupported = "OLMo2 requires the causal post-normalized text decoder",
         architecture_srcs = _PROJECTION_NORMALIZED_DECODER + [
             "//lib/programs/decoder:postnorm_layer.loom",
+            "//lib/programs/decoder:plain_swiglu.loom",
         ],
         implementation_srcs = _ORDINARY_DENSE_DEPS,
     ),

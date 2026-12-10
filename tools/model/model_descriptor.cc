@@ -58,7 +58,10 @@ void ReadModelDimensions(const Loader &l, ModelDescriptor &m) {
     l.Fail("block_count exceeds structural layer limit512");
   m.embedding_width = l.Int("embedding_length");
   m.training_context = l.Int("context_length");
-  m.rms_epsilon = l.Real("attention.layer_norm_rms_epsilon");
+  const auto *spec = FindArchitectureSpec(m.family);
+  m.rms_epsilon = l.Real(spec && spec->layout.norm.centered_shared_input
+                             ? "attention.layer_norm_epsilon"
+                             : "attention.layer_norm_rms_epsilon");
 }
 void ReadDecoderShape(const Loader &l, ModelDescriptor &m, bool allow_zero_kv,
                       uint64_t auxiliary, const char *ffn_key,

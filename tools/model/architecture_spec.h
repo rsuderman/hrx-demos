@@ -26,6 +26,7 @@ enum class WindowPattern {
 struct WindowSchedule {
   WindowPattern pattern = WindowPattern::kNone;
   uint32_t period = 0;
+  bool use_default = false;
 };
 enum class LayerRope {
   kGlobal,
@@ -52,6 +53,7 @@ struct NormSpec {
   // Absent uses source metadata; present is the authored numerical policy.
   std::optional<double> epsilon;
   bool post_only = false;
+  bool centered_shared_input = false;
 
   bool HasPostBranchNorms() const { return sandwich || post_only; }
 };

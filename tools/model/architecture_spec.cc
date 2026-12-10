@@ -213,6 +213,25 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
         s.untied_output_required = true;
         return s;
       }(),
+      [] {
+        ArchitectureSpec s{
+            "command-r",       "command-r", {}, DecoderRotary::kAdjacent,
+            TextVision::kNone, 10000};
+        s.layout.norm.centered_shared_input = true;
+        s.tied_output_required = true;
+        return s;
+      }(),
+      [] {
+        ArchitectureSpec s{
+            "cohere2",         "cohere2", {}, DecoderRotary::kAdjacent,
+            TextVision::kNone, 50000};
+        s.layout.norm.centered_shared_input = true;
+        s.tied_output_required = true;
+        s.window = {WindowPattern::kRopeEnabled, 4, true};
+        s.rope_schedule = {LayerRope::kGlobal, 4};
+        s.required_window = true;
+        return s;
+      }(),
       PaddedDecoder(),
       Gemma3nDecoder(),
       {"gpt-oss",
@@ -574,7 +593,8 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
   for (auto &d : m.layers) {
     if (!layout.norm.post_only) {
       l.Bind(m, d.tensors, "input_norm", {m.embedding_width}, d.index);
-      if (attention.geometry != AttentionGeometry::kLowRank)
+      if (attention.geometry != AttentionGeometry::kLowRank &&
+          !layout.norm.centered_shared_input)
         l.Bind(m, d.tensors, layout.norm.post_role, {m.embedding_width},
                d.index);
     }
@@ -602,6 +622,8 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
     d.attention_ordinal = attention_count++;
     const auto head = d.key_head_width ? d.key_head_width : m.key_head_width;
     const auto q = Product(head, d.query_heads);
+    if (layout.norm.centered_shared_input && q != m.embedding_width)
+      l.Fail("centered parallel decoder requires model-width queries");
     if (attention.geometry == AttentionGeometry::kLowRank) {
       const auto qa = m.low_rank_attention->query_rank,
                  kv = m.low_rank_attention->kv_rank;
@@ -871,6 +893,16 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
           t.name.find("rope_factors") != std::string::npos)
         l.Fail("unsupported decoder rotary factor tensor: " + t.name);
   }
+  if (spec.layout.norm.centered_shared_input) {
+    const auto logit_multiplier = l.Real(
+        "logit_scale",
+        m.family == "cohere2" ? std::nullopt : std::optional<double>(0), false);
+    if (logit_multiplier < 0 ||
+        (m.family == "command-r" && m.layers.size() >= 64) ||
+        l.Real("rope.freq_base_swa", m.rope.base, false) != m.rope.base ||
+        FindTensor(l.catalog, "rope_freqs.weight"))
+      l.Fail("unsupported centered parallel decoder profile");
+  }
   if (spec.checkpoint_scales) {
     if (l.Int("expert_count", 0, false) || l.Int("expert_used_count", 0, false))
       l.Fail("unsupported expert metadata in dense Granite");
@@ -936,7 +968,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
                             : nullptr;
   const bool array = pattern && pattern->source_type == 9;
   if ((window_map || periodic || independent) &&
-      ((!pattern && !scout) || ((window_map || independent) && !array) ||
+      ((!pattern && !scout && !spec.window.use_default) ||
+       ((window_map || independent) && !array) ||
        (array && (pattern->element_type != 7 || pattern->elements_omitted ||
                   pattern->element_count != m.layers.size() ||
                   pattern->elements.size() != m.layers.size())) ||
@@ -1046,7 +1079,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
       if (!bound)
         l.Fail("unsupported hybrid decoder tensor: " + t.name);
     }
-    if ((spec.layout.norm.sandwich || spec.attention.projection_norm) &&
+    if ((spec.layout.norm.sandwich || spec.attention.projection_norm ||
+         spec.layout.norm.centered_shared_input) &&
         !spec.attention.qkv_bias && t.name.find(".bias") != std::string::npos)
       l.Fail("unsupported decoder bias tensor: " + t.name);
     if (spec.layout.qkv_role && spec.layout.gate == AttentionGate::kPerHead &&

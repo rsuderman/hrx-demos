@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["layernorm_row.loom"])
+
 exports_files(glob(["*.loom"]))
 
 filegroup(

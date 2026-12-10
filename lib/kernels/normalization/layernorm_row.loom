@@ -1,0 +1,84 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+
+template.decl @llm.normalization.centered_row(%width: index, %capacity: index, %row: index, %epsilon: f32, %input: buffer, %gamma: buffer, %output_origin: offset, %output: buffer)
+
+template.def<@llm.normalization.centered_row> device @llm_normalization_centered_row(%width: index, %capacity: index, %row: index, %epsilon: f32, %input: buffer, %gamma: buffer, %output_origin: offset, %output: buffer) {
+  %lane = kernel.workitem.id<x> : index
+  %step = index.constant 256 : index
+  %zero = scalar.constant 0.0 : f32
+  %origin = index.constant 0 : offset
+  %input_view = buffer.view %input[%origin] : buffer -> view<[%capacity]x[%width]xf32>
+  %gamma_view = buffer.view %gamma[%origin] : buffer -> view<[%width]xf32>
+  %output_view = buffer.view %output[%output_origin] : buffer -> view<[%width]xf32>
+  %n32 = index.cast %width : index to i32
+  %n = scalar.uitofp %n32 : i32 to f32
+  %partial_sum = scf.for %col = [%lane to %width step %step](%sum = %zero : f32) -> (f32) {
+    %v = view.load %input_view[%row, %col] : view<[%capacity]x[%width]xf32> -> f32
+    %next = scalar.addf %sum, %v : f32
+    scf.yield %next : f32
+  }
+  %sum = kernel.workgroup.reduce<addf> %partial_sum : f32
+  %mean = scalar.divf %sum, %n : f32
+  %partial_variance = scf.for %col = [%lane to %width step %step](%sum = %zero : f32) -> (f32) {
+    %v = view.load %input_view[%row, %col] : view<[%capacity]x[%width]xf32> -> f32
+    %centered = scalar.subf %v, %mean : f32
+    %square = scalar.mulf %centered, %centered : f32
+    %next = scalar.addf %sum, %square : f32
+    scf.yield %next : f32
+  }
+  %total_variance = kernel.workgroup.reduce<addf> %partial_variance : f32
+  %variance = scalar.divf %total_variance, %n : f32
+  %biased = scalar.addf %variance, %epsilon : f32
+  %inverse = scalar.rsqrtf %biased : f32
+  scf.for %col = [%lane to %width step %step] {
+    %v = view.load %input_view[%row, %col] : view<[%capacity]x[%width]xf32> -> f32
+    %g = view.load %gamma_view[%col] : view<[%width]xf32> -> f32
+    %centered = scalar.subf %v, %mean : f32
+    %normalized = scalar.mulf %centered, %inverse : f32
+    %weighted = scalar.mulf %normalized, %g : f32
+    view.store %weighted, %output_view[%col] : f32, view<[%width]xf32>
+  }
+  template.return
+}
+
+// Each workgroup writes either one active input row or the compact final row.
+kernel.def @llm.normalization.layernorm_f32(%grid_rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%grid_rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%capacity_arg: index, %width_arg: index, %begin: index, %control_origin: offset, %epsilon: f32, %last_only: i1, %control: buffer, %input: buffer, %gamma: buffer, %output: buffer) {
+  %capacity = index.assume %capacity_arg [range(%capacity_arg, 1, 512)] : index
+  %width = index.assume %width_arg [range(%width_arg, 1, 32768)] : index
+  %row = kernel.workgroup.id<x> : index
+  %word = index.constant 4 : offset
+  %zero32 = scalar.constant 0 : i32
+  %one = index.constant 1 : index
+  %words = buffer.view %control[%control_origin] : buffer -> view<3xi32>
+  %count32 = view.load %words[0] : view<3xi32> -> i32
+  %positive = scalar.cmpi sgt, %count32, %zero32 : i32
+  %count = index.cast %count32 : i32 to index
+  %end = index.add %begin, %count : index
+  %bounded = index.cmp ule, %end, %capacity : index
+  %active = index.cmp ult, %row, %count : index
+  %selected = scalar.ori %last_only, %active : i1
+  %valid_count = scalar.andi %positive, %bounded : i1
+  %valid = scalar.andi %valid_count, %selected : i1
+  %row_bytes = index.scale %width, %word : index, offset -> offset
+  %output_origin = index.scale %row, %row_bytes : index, offset -> offset
+  scf.if %valid {
+    %last = index.sub %end, %one : index
+    %input_row = scf.select %last_only, %last, %row : index
+    %bounded_row = index.assume %input_row [range(%input_row, 0, 511), lt(%input_row, %capacity)] : index
+    template.apply<@llm.normalization.centered_row>(%width, %capacity, %bounded_row, %epsilon, %input, %gamma, %output_origin, %output) : (index, index, index, f32, buffer, buffer, offset, buffer)
+  } else {
+    %out = buffer.view %output[%output_origin] : buffer -> view<[%width]xf32>
+    %lane = kernel.workitem.id<x> : index
+    %step = index.constant 256 : index
+    %zero = scalar.constant 0.0 : f32
+    scf.for %col = [%lane to %width step %step] {
+      view.store %zero, %out[%col] : f32, view<[%width]xf32>
+    }
+  }
+  kernel.return
+}
