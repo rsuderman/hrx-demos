@@ -4,6 +4,8 @@
 // active-row guards, mapped cache addressing and precision-policy selection.
 template.decl @llm.projection.policy_qkv(%profile: index, %rows: index, %hidden: index, %q_size: index, %kv: index, %q_tag: index, %k_tag: index, %v_tag: index, %q_bytes: index, %k_bytes: index, %v_bytes: index, %count: buffer, %normalized: buffer, %q_weight: view<[%q_bytes]xi8>, %k_weight: view<[%k_bytes]xi8>, %v_weight: view<[%v_bytes]xi8>, %q: buffer, %k: buffer, %v: buffer)
 
+template.decl @llm.projection.bulk_prepared(%policy: index, %rows: index, %capacity: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %fixed_count: i32, %count_origin: offset, %count: buffer, %input: buffer, %packed: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
 template.decl @llm.projection.policy_rows(%profile: index, %rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
 
 func.decl pure @loomify.config.layer_attention(%layer: index) -> (index, index, index, index, index, index, index, index)
@@ -26,13 +28,13 @@ kernel.decl @llama32_unit_rope_factors() launch(%factors: buffer)
 
 command.def @loomify.llama.attention(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %no = scalar.constant false : i1
-  command.launch @loomify.llama.attention_body[%layer, %phase, %rows, %control_origin, %no](%parameters, %normalized, %residual, %count, %control, %map, %cache) : [index, index, index, offset, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @loomify.llama.attention_body[%layer, %phase, %rows, %control_origin, %no, %no](%parameters, %normalized, %residual, %count, %control, %map, %cache) : [index, index, index, offset, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.decl @loomify.llama.ffn_post_add(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %residual: buffer, %count: buffer, %control: buffer, %addend: buffer)
 
-command.def @loomify.llama.attention_body(%layer: index, %phase: index, %rows: index, %control_origin: offset, %continuation: i1) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+command.def @loomify.llama.attention_body(%layer: index, %phase: index, %rows: index, %control_origin: offset, %continuation: i1, %packed_input: i1) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %q_heads = config.get @loomify.model.query_heads : index
   %head_size = config.get @loomify.model.head_size : index
@@ -149,7 +151,14 @@ command.def @loomify.llama.attention_body(%layer: index, %phase: index, %rows: i
     scf.if %promoted {
       template.apply<@llm.projection.matrix_qkv>(%rows, %hidden, %q_size, %kv, %q_tag, %k_tag, %v_tag, %q_bytes, %k_bytes, %v_bytes, %count, %normalized, %q_weight, %k_weight, %v_weight, %q, %k, %v) : (index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%q_bytes]xi8>, view<[%k_bytes]xi8>, view<[%v_bytes]xi8>, buffer, buffer, buffer)
     } else {
-      template.apply<@llm.projection.policy_qkv>(%zero, %rows, %hidden, %q_size, %kv, %q_tag, %k_tag, %v_tag, %q_bytes, %k_bytes, %v_bytes, %count, %normalized, %q_weight, %k_weight, %v_weight, %q, %k, %v) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%q_bytes]xi8>, view<[%k_bytes]xi8>, view<[%v_bytes]xi8>, buffer, buffer, buffer)
+      scf.if %packed_input {
+        %dynamic = scalar.constant -1 : i32
+        template.apply<@llm.projection.bulk_prepared>(%zero, %rows, %rows, %hidden, %q_size, %q_tag, %q_bytes, %dynamic, %origin, %count, %normalized, %normalized, %q_weight, %q) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%q_bytes]xi8>, buffer)
+        template.apply<@llm.projection.bulk_prepared>(%zero, %rows, %rows, %hidden, %kv, %k_tag, %k_bytes, %dynamic, %origin, %count, %normalized, %normalized, %k_weight, %k) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%k_bytes]xi8>, buffer)
+        template.apply<@llm.projection.bulk_prepared>(%zero, %rows, %rows, %hidden, %kv, %v_tag, %v_bytes, %dynamic, %origin, %count, %normalized, %normalized, %v_weight, %v) : (index, index, index, index, index, index, index, i32, offset, buffer, buffer, buffer, view<[%v_bytes]xi8>, buffer)
+      } else {
+        template.apply<@llm.projection.policy_qkv>(%zero, %rows, %hidden, %q_size, %kv, %q_tag, %k_tag, %v_tag, %q_bytes, %k_bytes, %v_bytes, %count, %normalized, %q_weight, %k_weight, %v_weight, %q, %k, %v) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%q_bytes]xi8>, view<[%k_bytes]xi8>, view<[%v_bytes]xi8>, buffer, buffer, buffer)
+      }
     }
   }
   scf.if %fused {

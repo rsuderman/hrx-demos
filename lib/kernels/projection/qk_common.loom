@@ -59,11 +59,9 @@ func.def inline @ggml_qk_header(%weight: buffer, %block_byte_base: offset, %grou
   func.return %d, %dmin, %scale, %minimum : f32, f32, i32, i32
 }
 
-// The first 16 bytes of a Q4_K or Q5_K block contain two half
-// multipliers and three words of packed scale/minimum fields.
-template.decl @ggml.qk.packed_scale_min(%header: vector<4xi32>, %group: index) -> (f32, f32)
-
-template.def<@ggml.qk.packed_scale_min> device @ggml_qk_packed_scale_min(%header: vector<4xi32>, %group: index) -> (f32, f32) {
+// Decode the integer factors separately so MMVQ can retain its integer dot
+// scaling and the original floating-point products.
+func.def inline @ggml_qk_packed_header(%header: vector<4xi32>, %group: index) -> (f32, f32, i32, i32) {
   %four = index.constant 4 : index
   %eight = index.constant 8 : index
   %two_bits = scalar.constant 2 : i32
@@ -103,6 +101,15 @@ template.def<@ggml.qk.packed_scale_min> device @ggml_qk_packed_scale_min(%header
   %minimum_half = vector.extract %halves[1] : vector<8xf16> -> f16
   %d = scalar.extf %scale_half : f16 to f32
   %dmin = scalar.extf %minimum_half : f16 to f32
+  func.return %d, %dmin, %scale, %minimum : f32, f32, i32, i32
+}
+
+// The first 16 bytes of a Q4_K or Q5_K block contain two half
+// multipliers and three words of packed scale/minimum fields.
+template.decl @ggml.qk.packed_scale_min(%header: vector<4xi32>, %group: index) -> (f32, f32)
+
+template.def<@ggml.qk.packed_scale_min> device @ggml_qk_packed_scale_min(%header: vector<4xi32>, %group: index) -> (f32, f32) {
+  %d, %dmin, %scale, %minimum = func.call @ggml_qk_packed_header(%header, %group) : (vector<4xi32>, index) -> (f32, f32, i32, i32)
   %scale_f32 = scalar.uitofp %scale : i32 to f32
   %minimum_f32 = scalar.uitofp %minimum : i32 to f32
   %d_scale = scalar.mulf %d, %scale_f32 : f32

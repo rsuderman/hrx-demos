@@ -48,7 +48,7 @@ kernel.decl @llm.platform.attention.llama_h128_scores(%heads: index, %groups: in
 
 kernel.decl @llm.platform.attention.llama_h128_ordered(%heads: index) launch(%capacity: index, %pool: index, %vo: offset, %co: offset, %mo: offset, %control: buffer, %map: buffer, %cache: buffer, %scores: buffer, %output: buffer)
 
-kernel.decl @llm.platform.attention.combine_decode_state(%heads: index) launch(%H: index, %QH: index, %capacity: index, %window: index, %slots: index, %co: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %state: buffer, %sinks: buffer, %out: buffer)
+kernel.decl @llm.platform.attention.combine_decode_state_grouped(%heads: index) launch(%H: index, %QH: index, %capacity: index, %window: index, %slots: index, %co: offset, %so: offset, %oo: offset, %has_sink: i1, %sink_origin: offset, %control: buffer, %state: buffer, %sinks: buffer, %out: buffer)
 
 template.decl @llm.attention.decode_global(%H: index, %QH: index, %KH: index, %layer: index, %capacity: index, %pool: index, %scale: f32, %minimum_visible: index, %grouped_visible: index, %native_fallback: i1, %cache_base: offset, %co: offset, %mo: offset, %query: buffer, %control: buffer, %map: buffer, %cache: buffer, %out: buffer) -> (index)
 
@@ -78,6 +78,6 @@ template.def<@llm.attention.decode_global> @llm_attention_decode_global(%H: inde
     kernel.launch @llm.platform.attention.llama_h128_scores[%ordered_heads, %ordered_tiles](%capacity, %pool, %scale, %ko, %co, %mo, %control, %map, %query, %cache, %scores) : [index, index](index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
     kernel.launch @llm.platform.attention.llama_h128_ordered[%ordered_heads](%capacity, %pool, %vo, %co, %mo, %control, %map, %cache, %scores, %out) : [index](index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   }
-  kernel.launch @llm.platform.attention.combine_decode_state[%combine](%H, %QH, %capacity, %zero, %slots, %co, %zero_offset, %zero_offset, %no, %zero_offset, %control, %state, %query, %out) : [index](index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.platform.attention.combine_decode_state_grouped[%combine](%H, %QH, %capacity, %zero, %slots, %co, %zero_offset, %zero_offset, %no, %zero_offset, %control, %state, %query, %out) : [index](index, index, index, index, index, offset, offset, offset, i1, offset, buffer, buffer, buffer, buffer)
   template.return %native_rows : index
 }

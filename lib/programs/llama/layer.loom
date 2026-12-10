@@ -4,19 +4,53 @@
 // cache planes are the only caller-owned mutable values.
 kernel.decl @llama32_rmsnorm_active_f32(%rows$1: index) launch(%rows$2: index, %begin: index, %origin: offset, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
 
-command.decl @loomify.llama.attention_body(%layer: index, %phase: index, %rows: index, %control_origin: offset, %continuation: i1) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer)
+kernel.decl @llm.rmsnorm.pack_q8_1_x4_singleton(%width: index) launch(%width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+func.decl pure @llm.projection.matrix_shared_input_tag(%tag: index) -> (i1)
+
+func.decl pure @loomify.config.layer_attention(%layer: index) -> (index, index, index, index, index, index, index, index)
+
+command.decl @loomify.llama.attention_body(%layer: index, %phase: index, %rows: index, %control_origin: offset, %continuation: i1, %packed_input: i1) launch(%parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %control: buffer, %map: buffer, %cache: buffer)
 
 command.def @loomify.llama.layer(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %residual: buffer, %control: buffer, %map: buffer, %cache: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
   %zero = index.constant 0 : index
   %origin = index.constant 0 : offset
-  %four = index.constant 4 : offset
-  %elements = index.mul %rows, %hidden : index
-  %bytes = index.scale %elements, %four : index, offset -> offset
-  %normalized = buffer.alloca<global> align(256) %bytes : buffer
-  kernel.launch @llama32_rmsnorm_active_f32[%rows](%rows, %zero, %origin, %count, %residual, %gamma, %normalized) : [index](index, index, offset, buffer, buffer, view<[%hidden]xf32>, buffer)
+  %one = index.constant 1 : index
+  %single = index.cmp eq, %rows, %one : index
+  %block = index.constant 256 : index
+  %maximum = index.constant 8192 : index
+  %remainder = index.rem %hidden, %block : index
+  %aligned = index.cmp eq, %remainder, %zero : index
+  %within = index.cmp ule, %hidden, %maximum : index
+  %width_ok = scalar.andi %aligned, %within : i1
+  %q_tag, %k_tag, %v_tag, %o_tag, %q_bytes, %k_bytes, %v_bytes, %o_bytes = func.call pure @loomify.config.layer_attention(%layer) : (index) -> (index, index, index, index, index, index, index, index)
+  %q_ok = func.call pure @llm.projection.matrix_shared_input_tag(%q_tag) : (index) -> (i1)
+  %k_ok = func.call pure @llm.projection.matrix_shared_input_tag(%k_tag) : (index) -> (i1)
+  %v_ok = func.call pure @llm.projection.matrix_shared_input_tag(%v_tag) : (index) -> (i1)
+  %qk = scalar.andi %q_ok, %k_ok : i1
+  %formats = scalar.andi %qk, %v_ok : i1
+  %shape = scalar.andi %single, %width_ok : i1
+  %packed_input = scalar.andi %shape, %formats : i1
+  %input = scf.if %packed_input -> (buffer) {
+    %packet_width = index.constant 128 : index
+    %packet_bytes = index.constant 144 : offset
+    %groups = index.div %hidden, %packet_width : index
+    %bytes = index.scale %groups, %packet_bytes : index, offset -> offset
+    %packed = buffer.alloca<global> align(256) %bytes : buffer
+    %epsilon = config.get @loomify.model.rms_epsilon : f32
+    kernel.launch @llm.rmsnorm.pack_q8_1_x4_singleton[%hidden](%hidden, %epsilon, %count, %residual, %gamma, %packed) : [index](index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+    scf.yield %packed : buffer
+  } else {
+    %four = index.constant 4 : offset
+    %elements = index.mul %rows, %hidden : index
+    %bytes = index.scale %elements, %four : index, offset -> offset
+    %normalized = buffer.alloca<global> align(256) %bytes : buffer
+    kernel.launch @llama32_rmsnorm_active_f32[%rows](%rows, %zero, %origin, %count, %residual, %gamma, %normalized) : [index](index, index, offset, buffer, buffer, view<[%hidden]xf32>, buffer)
+    scf.yield %normalized : buffer
+  }
   %yes = scalar.constant true : i1
-  command.launch @loomify.llama.attention_body[%layer, %phase, %rows, %control_origin, %yes](%parameters, %normalized, %residual, %count, %control, %map, %cache) : [index, index, index, offset, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @loomify.llama.attention_body[%layer, %phase, %rows, %control_origin, %yes, %packed_input](%parameters, %input, %residual, %count, %control, %map, %cache) : [index, index, index, offset, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

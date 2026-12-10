@@ -2604,12 +2604,19 @@ TEST_P(LinkedConfigTest, SharedSingletonSelectionPreservesLlamaPolicy) {
           text.find("kernel.launch @llm.platform.attention.decode_state[") !=
               std::string::npos,
           expected);
+      const bool native = singleton && descriptor.family != "llama";
       EXPECT_EQ(
           text.find(
               "kernel.launch @llm.platform.attention.combine_decode_state[") !=
               std::string::npos,
-          singleton);
-      const bool native = singleton && descriptor.family != "llama";
+          native);
+      EXPECT_EQ(text.find("kernel.launch @llm.platform.attention."
+                          "combine_decode_state_grouped[") != std::string::npos,
+                expected);
+      EXPECT_EQ(
+          text.find("kernel.launch @llm.rmsnorm.pack_q8_1_x4_singleton[") !=
+              std::string::npos,
+          expected);
       const bool h64 =
           descriptor.family == "qwen2" &&
           descriptor.embedding_width / descriptor.layers.front().query_heads ==

@@ -22,38 +22,12 @@ func.decl @ggml_qk_mmvq_compat_select(%capacity: index, %token: index, %row_orig
 
 func.decl @ggml_qk_mmvq_compat_reduce(%lane_acc: f32) -> (f32)
 
-func.decl @ggml_qk_header(%weight: buffer, %block_byte_base: offset, %group: index) -> (f32, f32, i32, i32)
-
-func.def inline @ggml_q4k_compat_header(%weight: buffer, %block_byte_base: offset, %group: index) -> (f32, f32, i32, i32) {
-  %d, %dmin, %scale, %minimum = func.call @ggml_qk_header(%weight, %block_byte_base, %group) : (buffer, offset, index) -> (f32, f32, i32, i32)
-  func.return %d, %dmin, %scale, %minimum : f32, f32, i32, i32
-}
+func.decl @ggml_qk_packed_header(%header: vector<4xi32>, %group: index) -> (f32, f32, i32, i32)
 
 // Two disjoint four-code words from one 32-value quantization group.
-func.def inline @ggml_q4k_compat_terms(%weight: buffer, %weight_row: offset, %q8_input: buffer, %q8_row: offset, %block: index, %group: index, %word: index) -> (f32, f32, f32, f32) {
-  %c2 = index.constant 2 : index
+func.def inline @ggml_q4k_compat_terms(%header: vector<4xi32>, %packed0: i32, %packed1: i32, %q8_input: buffer, %q8_row: offset, %block: index, %group: index, %word: index) -> (f32, f32, f32, f32) {
   %c4 = index.constant 4 : index
   %c8 = index.constant 8 : index
-  %block_bytes = index.constant 144 : offset
-  %payload_add = index.constant 16 : offset
-  %block_add = index.scale %block, %block_bytes : index, offset -> offset
-  %block_base = index.add %weight_row, %block_add : offset
-  %payload_base = index.add %block_base, %payload_add : offset
-  %codes = buffer.view %weight[%payload_base] : buffer -> view<32xi32>
-  %page = index.div %group, %c2 : index
-  %page_base = index.mul %page, %c8 : index
-  %code0 = index.add %page_base, %word : index
-  %code1 = index.add %code0, %c4 : index
-  %nibble = index.rem %group, %c2 : index
-  %shift_index = index.mul %nibble, %c4 : index
-  %shift = index.cast %shift_index : index to i32
-  %mask = scalar.constant 252645135 : i32
-  %raw0 = view.load %codes[%code0] : view<32xi32> -> i32
-  %raw1 = view.load %codes[%code1] : view<32xi32> -> i32
-  %shifted0 = scalar.shrui %raw0, %shift : i32
-  %shifted1 = scalar.shrui %raw1, %shift : i32
-  %packed0 = scalar.andi %shifted0, %mask : i32
-  %packed1 = scalar.andi %shifted1, %mask : i32
   %word0 = vector.splat %packed0 : vector<1xi32>
   %word1 = vector.splat %packed1 : vector<1xi32>
   %q4_0 = vector.bitcast %word0 : vector<1xi32> to vector<4xi8>
@@ -71,7 +45,7 @@ func.def inline @ggml_q4k_compat_terms(%weight: buffer, %weight_row: offset, %q8
   %sum1 = vector.dot4i<s8s8> %ones, %q8_1, %sum0 : vector<4xi8>, vector<4xi8>, vector<1xi32>
   %dot = vector.extract %dot1[0] : vector<1xi32> -> i32
   %sum = vector.extract %sum1[0] : vector<1xi32> -> i32
-  %d4, %dmin, %scale, %minimum = func.call @ggml_q4k_compat_header(%weight, %block_base, %group) : (buffer, offset, index) -> (f32, f32, i32, i32)
+  %d4, %dmin, %scale, %minimum = func.call @ggml_qk_packed_header(%header, %group) : (vector<4xi32>, index) -> (f32, f32, i32, i32)
   %scaled_dot_i32 = scalar.muli %dot, %scale : i32
   %scaled_sum_i32 = scalar.muli %sum, %minimum : i32
   %scaled_dot = scalar.sitofp %scaled_dot_i32 : i32 to f32
@@ -90,6 +64,7 @@ func.def inline @ggml_q4k_compat_row(%input_size: index, %weight: buffer, %weigh
   %c16 = index.constant 16 : index
   %c256 = index.constant 256 : index
   %zero = scalar.constant 0.0 : f32
+  %zero_index = index.constant 0 : index
   %lane_block = index.div %bounded_lane, %c16 : index
   %local_lane = index.rem %bounded_lane, %c16 : index
   %pair = index.div %local_lane, %c4 : index
@@ -98,8 +73,30 @@ func.def inline @ggml_q4k_compat_row(%input_size: index, %weight: buffer, %weigh
   %word = index.rem %local_lane, %c4 : index
   %block_count = index.div %bounded_input, %c256 : index
   %result = scf.for %block = [%lane_block to %block_count step %c2](%accumulator = %zero : f32) -> (f32) {
-    %p0, %dot0, %m0, %sum0 = func.call @ggml_q4k_compat_terms(%weight, %weight_row_byte_base, %q8_input, %q8_row_byte_base, %block, %group0, %word) : (buffer, offset, buffer, offset, index, index, index) -> (f32, f32, f32, f32)
-    %p1, %dot1, %m1, %sum1 = func.call @ggml_q4k_compat_terms(%weight, %weight_row_byte_base, %q8_input, %q8_row_byte_base, %block, %group1, %word) : (buffer, offset, buffer, offset, index, index, index) -> (f32, f32, f32, f32)
+    %c8 = index.constant 8 : index
+    %block_bytes = index.constant 144 : offset
+    %payload_add = index.constant 16 : offset
+    %block_add = index.scale %block, %block_bytes : index, offset -> offset
+    %base = index.add %weight_row_byte_base, %block_add : offset
+    %header_view = buffer.view %weight[%base] : buffer -> view<4xi32>
+    %header = vector.load %header_view[%zero_index] : view<4xi32> -> vector<4xi32>
+    %payload = index.add %base, %payload_add : offset
+    %codes = buffer.view %weight[%payload] : buffer -> view<32xi32>
+    %page = index.mul %pair, %c8 : index
+    %code0 = index.add %page, %word : index
+    %code1 = index.add %code0, %c4 : index
+    %raw0 = view.load %codes[%code0] : view<32xi32> -> i32
+    %raw1 = view.load %codes[%code1] : view<32xi32> -> i32
+    %mask = scalar.constant 252645135 : i32
+    %shift = scalar.constant 4 : i32
+    %shifted0 = scalar.shrui %raw0, %shift : i32
+    %shifted1 = scalar.shrui %raw1, %shift : i32
+    %low0 = scalar.andi %raw0, %mask : i32
+    %low1 = scalar.andi %raw1, %mask : i32
+    %high0 = scalar.andi %shifted0, %mask : i32
+    %high1 = scalar.andi %shifted1, %mask : i32
+    %p0, %dot0, %m0, %sum0 = func.call @ggml_q4k_compat_terms(%header, %low0, %low1, %q8_input, %q8_row_byte_base, %block, %group0, %word) : (vector<4xi32>, i32, i32, buffer, offset, index, index, index) -> (f32, f32, f32, f32)
+    %p1, %dot1, %m1, %sum1 = func.call @ggml_q4k_compat_terms(%header, %high0, %high1, %q8_input, %q8_row_byte_base, %block, %group1, %word) : (vector<4xi32>, i32, i32, buffer, offset, index, index, index) -> (f32, f32, f32, f32)
     %iteration_result = scf.if %one_row -> (f32) {
       // Retained gfx1151 T1 E7348/E73B4/E73CC/E73D4/E73D8.
       %one_positive0 = scalar.fmaf %p0, %dot0, %accumulator : f32
