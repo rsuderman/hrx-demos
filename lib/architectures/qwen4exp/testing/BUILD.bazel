@@ -45,3 +45,16 @@ loom_test(
     benchmark_smoke = False,
     execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
 )
+
+loom_test(
+    name = "prefix_qsa_test",
+    srcs = [
+        "prefix_checks.loom",
+        "//lib/architectures/qwen4exp:qsa_transaction.loom",
+        "//lib/architectures/qwen4exp:recurrent_packet.loom",
+        "//lib/kernels/attention/qsa:packet.loom",
+    ],
+    args = ["--sanitizer=access"],
+    benchmark_smoke = False,
+    execution_profiles = [AMD_GPU_HARDWARE_PROFILE],
+)

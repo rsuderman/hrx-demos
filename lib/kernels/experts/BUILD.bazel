@@ -47,6 +47,8 @@ filegroup(
         "bf16_q8_bucket.loom",
         "common.loom",
         "formats.loom",
+        "//lib/kernels/projection:bf16_q8.loom",
+        "//lib/kernels/projection:q8_values.loom",
         "//lib/kernels/projection:block32.loom",
         "//lib/kernels/projection:q4k.loom",
         "//lib/kernels/projection:qk_common.loom",

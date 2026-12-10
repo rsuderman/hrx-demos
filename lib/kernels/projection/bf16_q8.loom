@@ -92,3 +92,37 @@ func.def public inline @ggml.q8_0.bf16_batch_partial(%width: index, %group_size:
   }
   func.return %result : vector<[%group_size]xf32>
 }
+
+// Each lane loads a block once and keeps the original per-row block order.
+func.def public inline @ggml.q8_0.bf16_rows_partial(%width: index, %group_size: index, %batch_size: index, %first: index, %end: index, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<[%group_size]xf32>) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %K = index.constant 32 : index
+  %two = index.constant 2 : offset
+  %block_bytes = index.constant 64 : offset
+  %blocks = index.div %width, %K : index
+  %row_bytes = index.scale %width, %two : index, offset -> offset
+  %empty = vector.splatf 0.0 : vector<[%group_size]xf32>
+  %result = scf.for %block = [%lane to %blocks step %stride](%prior = %empty : vector<[%group_size]xf32>) -> (vector<[%group_size]xf32>) {
+    %codes, %scale = func.call @ggml.q8_0.bf16_block(%weight, %weight_origin, %block) : (buffer, offset, index) -> (vector<32xbf16>, f32)
+    %relative = index.scale %block, %block_bytes : index, offset -> offset
+    %updated = scf.for %ordinal = [%zero to %batch_size step %one](%sums = %prior : vector<[%group_size]xf32>) -> (vector<[%group_size]xf32>) unroll schedule(linear) {
+      %token = index.add %first, %ordinal : index
+      %live = index.cmp ult, %token, %end : index
+      %next = scf.if %live -> (vector<[%group_size]xf32>) {
+        %row_origin = index.scale %token, %row_bytes : index, offset -> offset
+        %input_origin = index.add %row_origin, %relative : offset
+        %part = func.call @ggml.q8_0.bf16_block_dot(%input, %input_origin, %codes, %scale) : (buffer, offset, vector<32xbf16>, f32) -> (f32)
+        %sum = vector.extract %sums[%ordinal] : vector<[%group_size]xf32> -> f32
+        %accumulated = scalar.addf %sum, %part : f32
+        %with_row = vector.insert %accumulated into %sums[%ordinal] : f32, vector<[%group_size]xf32>
+        scf.yield %with_row : vector<[%group_size]xf32>
+      } else {
+        scf.yield %sums : vector<[%group_size]xf32>
+      }
+      scf.yield %next : vector<[%group_size]xf32>
+    }
+    scf.yield %updated : vector<[%group_size]xf32>
+  }
+  func.return %result : vector<[%group_size]xf32>
+}

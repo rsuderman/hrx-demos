@@ -40,7 +40,7 @@ func.decl @qwen4exp_qsa_span_publishes(%verification: index, %epoch: buffer, %sp
 
 kernel.decl @qwen4exp_map_tokens() launch(%epoch: buffer, %mapping: buffer)
 
-kernel.decl @qwen4exp_qsa_index_block_transaction() launch(%restore: i1, %layer_origin: offset, %snapshot_origin: offset, %epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer)
+kernel.decl @qwen4exp_qsa_index_block_transaction(%prefix: i1) launch(%restore: i1, %prefix_value: i1, %layer_origin: offset, %snapshot_origin: offset, %epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer)
 
 kernel.decl @qwen38_accept_spans() launch(%mixed_inputs: index, %width: index, %token_capacity: index, %packet_capacity: index, %epoch: buffer, %inputs: buffer, %predictions: buffer, %committed: buffer, %replay: buffer, %results: buffer)
 
@@ -50,7 +50,7 @@ command.decl @qwen4exp_output(%verify: i1) launch(%parameters: buffer, %epoch: b
 
 command.decl @qwen4exp_model_part(%prefill: i1, %file: i1, %prefix: i1, %publish_ids: i1) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_ids: buffer, %payload: buffer, %output_ids: buffer)
 
-kernel.decl @qwen4exp_commit_full_recurrent() launch(%committed: buffer, %replay: buffer, %rows: buffer, %state: buffer)
+kernel.decl @qwen4exp_commit_full_recurrent() launch(%prefix: i1, %committed: buffer, %replay: buffer, %rows: buffer, %state: buffer)
 
 command.def public @qwen4exp_target() launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %rows: buffer, %state: buffer, %input_tokens: buffer, %output_ids: buffer) {
   %prefill = scalar.constant true : i1
@@ -121,19 +121,48 @@ kernel.def @qwen4exp_verify_rows() {
     view.store %selected_writer, %output[1] : i64, view<5xi64>
     view.store %cache, %output[2] : i64, view<5xi64>
     view.store %selected_frontier, %output[3] : i64, view<5xi64>
-    %reserved = scalar.constant 0 : i64
-    view.store %reserved, %output[4] : i64, view<5xi64>
+    %pair = index.constant 2 : index
+    %pair_width = index.cmp eq, %width, %pair : index
+    %one = index.constant 1 : index
+    %singleton = index.cmp eq, %count, %one : index
+    %paired = scalar.andi %pair_width, %singleton : i1
+    %none = scalar.constant 0 : i64
+    %prefix = scf.if %paired -> (i64) {
+      %length = view.load %record[0] : view<6xi32> -> i32
+      %two = scalar.constant 2 : i32
+      %two_tokens = scalar.cmpi eq, %length, %two : i32
+      %P = config.get @qwen4exp.model.packet_capacity : index
+      // An output credit guarantees token zero's acceptance, even on EOS.
+      %options_stride = index.constant 28 : offset
+      %options_bytes = index.scale %P, %options_stride : index, offset -> offset
+      %options_origin = index.add %header, %options_bytes : offset
+      %options = buffer.view %epoch[%options_origin] : buffer -> view<[%P]x2xi32>
+      %credit = view.load %options[%span, 1] : view<[%P]x2xi32> -> i32
+      %zero = scalar.constant 0 : i32
+      %credited = scalar.cmpi sgt, %credit, %zero : i32
+      %speculative = scalar.constant true : i1
+      %speculative_span = scalar.xori %known, %speculative : i1
+      %candidate = scalar.andi %credited, %speculative_span : i1
+      %save = scalar.andi %candidate, %two_tokens : i1
+      %destination = scf.select %save, %writer, %none : i64
+      scf.yield %destination : i64
+    } else {
+      scf.yield %none : i64
+    }
+    view.store %prefix, %output[4] : i64, view<5xi64>
   }
   kernel.return
 }
 
-command.def @qwen4exp_qsa_index_transaction(%restore: i1) launch(%epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer) {
+command.def @qwen4exp_qsa_index_transaction(%restore: i1, %prefix: i1) launch(%epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer) {
   %layer_count = config.get @loomify.model.layer_count : index
   %layer_state64 = config.get @qwen4exp.model.qsa_layer_state_bytes : i64
   %layer_state = index.cast %layer_state64 : i64 to offset
   %T = config.get @loomify.model.token_capacity : index
   %block_bytes = index.constant 256 : offset
-  %snapshot_blocks = index.scale %T, %block_bytes : index, offset -> offset
+  %two = index.constant 2 : index
+  %snapshot_tokens = scf.select %prefix, %two, %T : index
+  %snapshot_blocks = index.scale %snapshot_tokens, %block_bytes : index, offset -> offset
   %tail_bytes = index.constant 768 : offset
   %snapshot_stride = index.add %snapshot_blocks, %tail_bytes : offset
   %zero = index.constant 0 : index
@@ -144,7 +173,7 @@ command.def @qwen4exp_qsa_index_transaction(%restore: i1) launch(%epoch: buffer,
     scf.if %attention {
       %layer_origin = index.scale %ordinal, %layer_state : index, offset -> offset
       %snapshot_origin = index.scale %ordinal, %snapshot_stride : index, offset -> offset
-      kernel.launch @qwen4exp_qsa_index_block_transaction(%restore, %layer_origin, %snapshot_origin, %epoch, %accepted, %mapping, %rows, %state, %snapshot) : (i1, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
+      kernel.launch @qwen4exp_qsa_index_block_transaction[%prefix](%restore, %prefix, %layer_origin, %snapshot_origin, %epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](i1, i1, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer)
     }
   }
   command.return
@@ -234,7 +263,12 @@ kernel.def @qwen4exp_commit_packet_extent() {
     %length = view.load %records[%last, 0] : view<[%P]x6xi32> -> i32
     %begin = view.load %records[%last, 2] : view<[%P]x6xi32> -> i32
     %end = scalar.addi %begin, %length : i32
-    scf.yield %end : i32
+    %empty = scalar.cmpi eq, %length, %zero32 : i32
+    scf.if %empty {
+      view.store %zero32, %header[1] : i32, view<3xi32>
+    }
+    %extent = scf.select %empty, %zero32, %end : i32
+    scf.yield %extent : i32
   } else {
     scf.yield %zero32 : i32
   }
@@ -255,8 +289,12 @@ command.def public @qwen4exp_verify() launch(%parameters: buffer, %residual: buf
   // At most one completed four-token index block can be published per live
   // token. K/V rows beyond the accepted frontier remain unreachable, and a
   // partial replay rebuilds the bounded tail/coordinate record.
+  %width = config.get @qwen4exp.model.verification_width : index
+  %pair = index.constant 2 : index
+  %prefix = index.cmp eq, %width, %pair : index
+  %snapshot_tokens = scf.select %prefix, %pair, %T : index
   %index_block_bytes = index.constant 256 : offset
-  %layer_snapshot_blocks = index.scale %T, %index_block_bytes : index, offset -> offset
+  %layer_snapshot_blocks = index.scale %snapshot_tokens, %index_block_bytes : index, offset -> offset
   %tail_snapshot_bytes = index.constant 768 : offset
   %layer_snapshot_bytes = index.add %layer_snapshot_blocks, %tail_snapshot_bytes : offset
   %snapshot_bytes = index.scale %A, %layer_snapshot_bytes : index, offset -> offset
@@ -269,35 +307,37 @@ command.def public @qwen4exp_verify() launch(%parameters: buffer, %residual: buf
   %descriptor_bytes = index.scale %P, %descriptor_stride : index, offset -> offset
   %header_bytes = index.constant 12 : offset
   %replay_bytes = index.add %header_bytes, %descriptor_bytes : offset
-  %bank_stride = index.constant 36 : offset
-  %bank_payload = index.scale %P, %bank_stride : index, offset -> offset
-  %bank_fixed = index.constant 16 : offset
-  %bank_bytes = index.add %bank_fixed, %bank_payload : offset
   %mapping = buffer.alloca<global> align(256) %mapping_bytes : buffer
   %shadow_rows = buffer.alloca<global> align(256) %row_bytes : buffer
   %snapshot = buffer.alloca<global> align(256) %snapshot_bytes : buffer
   %predictions = buffer.alloca<global> align(256) %prediction_bytes : buffer
   %replay = buffer.alloca<global> align(256) %replay_bytes : buffer
-  %known_replay = buffer.alloca<global> align(256) %bank_bytes : buffer
-  %replay_mapping = buffer.alloca<global> align(256) %mapping_bytes : buffer
   kernel.launch @qwen4exp_map_tokens(%epoch, %mapping) : (buffer, buffer)
   kernel.launch @qwen4exp_verify_rows(%epoch, %rows, %shadow_rows) : (buffer, buffer, buffer)
   %save = scalar.constant false : i1
-  command.launch @qwen4exp_qsa_index_transaction[%save](%epoch, %committed, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_qsa_index_transaction[%save, %prefix](%epoch, %committed, %mapping, %rows, %state, %snapshot) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer)
   %prefill = scalar.constant true : i1
   %file = scalar.constant false : i1
   %suppress = scalar.constant true : i1
   command.launch @qwen4exp_model_part[%prefill, %file, %file, %file](%parameters, %residual, %epoch, %shadow_rows, %state, %input_tokens, %input_tokens, %predictions) : [i1, i1, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.launch @qwen4exp_output[%suppress](%parameters, %epoch, %residual, %predictions) : [i1](buffer, buffer, buffer, buffer)
   %ordinary_inputs = index.constant 0 : index
-  %width = config.get @qwen4exp.model.verification_width : index
   kernel.launch @qwen38_accept_spans(%ordinary_inputs, %width, %T, %P, %epoch, %input_tokens, %predictions, %committed, %replay, %results) : (index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_commit_packet_extent(%committed) : (buffer)
-  kernel.launch @qwen4exp_replay_packet(%replay, %known_replay) : (buffer, buffer)
-  kernel.launch @qwen4exp_commit_full_recurrent(%committed, %known_replay, %rows, %state) : (buffer, buffer, buffer, buffer)
   %restore = scalar.constant true : i1
-  command.launch @qwen4exp_qsa_index_transaction[%restore](%epoch, %committed, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_map_tokens(%known_replay, %replay_mapping) : (buffer, buffer)
-  command.launch @qwen4exp_model_part[%prefill, %file, %file, %file](%parameters, %residual, %known_replay, %rows, %state, %input_tokens, %input_tokens, %predictions) : [i1, i1, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  scf.if %prefix {
+    kernel.launch @qwen4exp_commit_full_recurrent(%prefix, %committed, %replay, %rows, %state) : (i1, buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_qsa_index_transaction[%restore, %prefix](%epoch, %committed, %mapping, %rows, %state, %snapshot) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    %bank_stride = index.constant 36 : offset
+    %bank_payload = index.scale %P, %bank_stride : index, offset -> offset
+    %bank_fixed = index.constant 16 : offset
+    %bank_bytes = index.add %bank_fixed, %bank_payload : offset
+    %known_replay = buffer.alloca<global> align(256) %bank_bytes : buffer
+    kernel.launch @qwen4exp_replay_packet(%replay, %known_replay) : (buffer, buffer)
+    kernel.launch @qwen4exp_commit_full_recurrent(%prefix, %committed, %known_replay, %rows, %state) : (i1, buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_qsa_index_transaction[%restore, %prefix](%epoch, %committed, %mapping, %rows, %state, %snapshot) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer)
+    command.launch @qwen4exp_model_part[%prefill, %file, %file, %file](%parameters, %residual, %known_replay, %rows, %state, %input_tokens, %input_tokens, %predictions) : [i1, i1, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
   command.return
 }

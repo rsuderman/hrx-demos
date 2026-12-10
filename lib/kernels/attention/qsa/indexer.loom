@@ -439,6 +439,47 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_qsa_publish_tail(%neura
   %mixed = index.constant 0 : index
   %remapped = scalar.constant false : i1
   template.apply<@qwen4exp.qsa.qsa_publish_tail.body>(%capacity, %cache_tail, %publish_coordinates, %mixed, %remapped, %capacity, %capacity, %tail_origin, %epoch, %epoch, %tail_origin, %epoch, %rows, %raw, %arena) : (index, i1, i1, index, i1, index, index, offset, buffer, buffer, offset, buffer, buffer, buffer, buffer)
+  // At residue two, the second token completes the block and leaves no
+  // live tail. Retain the first token's raw key for a possible prefix commit.
+  scf.if %cache_tail {
+    %spans = func.call @qwen4exp_qsa_span_count(%epoch) : (buffer) -> (index)
+    %one = index.constant 1 : index
+    %singleton = index.cmp eq, %spans, %one : index
+    scf.if %singleton {
+      %header = index.constant 12 : offset
+      %record = buffer.view %epoch[%header] : buffer -> view<6xi32>
+      %length = view.load %record[0] : view<6xi32> -> i32
+      %position = view.load %record[1] : view<6xi32> -> i32
+      %four = scalar.constant 4 : i32
+      %two = scalar.constant 2 : i32
+      %member = scalar.remui %position, %four : i32
+      %boundary = scalar.cmpi eq, %member, %two : i32
+      %two_rows = scalar.cmpi eq, %length, %two : i32
+      %eligible = scalar.andi %boundary, %two_rows : i1
+      %origin = index.constant 0 : offset
+      %row = buffer.view %rows[%origin] : buffer -> view<5xi64>
+      %prefix = view.load %row[4] : view<5xi64> -> i64
+      %zero64 = scalar.constant 0 : i64
+      %capture = scalar.cmpi sgt, %prefix, %zero64 : i64
+      %save = scalar.andi %eligible, %capture : i1
+      scf.if %save {
+        %position_value = index.cast %position : i32 to index
+        %first = index.assume %position_value [range(%position_value, 0, 262143)] : index
+        %zero = index.constant 0 : index
+        %reader, %writer = func.call @qwen4exp_qsa_row_state(%rows, %zero, %first, %tail_origin, %cache_tail) : (buffer, index, index, offset, i1) -> (offset, offset)
+        %begin_word = view.load %record[2] : view<6xi32> -> i32
+        %begin_value = index.cast %begin_word : i32 to index
+        %begin = index.assume %begin_value [range(%begin_value, 0, 32767), lt(%begin_value, %capacity)] : index
+        %raw_keys = buffer.view %raw[%origin] : buffer -> view<[%capacity]x128xbf16>
+        %tail = buffer.view %arena[%writer] : buffer -> view<3x128xbf16>
+        %lane = kernel.subgroup.lane.id : index
+        %chunk = index.constant 4 : index
+        %channel = index.mul %lane, %chunk : index
+        %key = vector.load %raw_keys[%begin, %channel] : view<[%capacity]x128xbf16> -> vector<4xbf16>
+        vector.store %key, %tail[2, %channel] : vector<4xbf16>, view<3x128xbf16>
+      }
+    }
+  }
   kernel.return
 }
 

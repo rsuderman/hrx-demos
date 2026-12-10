@@ -18,6 +18,8 @@ func.decl @qwen4exp_span_count(%epoch: buffer) -> (index)
 
 func.decl pure @qwen4exp_span_workers(%capacity: index) -> (index)
 
+func.decl readonly @qwen4exp_prefix_state(%epoch: buffer, %rows: buffer, %span: index, %layer_origin: offset) -> (i1, offset)
+
 func.decl @qwen4exp_span_state(%epoch: buffer, %rows: buffer, %span: index, %layer_origin: offset, %capacity: index) -> (index, index, i1, offset, offset)
 
 // The signed square root uses sign(0)=0 before sigmoid. Copying the sign of
@@ -155,6 +157,7 @@ template.def<@qwen4exp.ple_convolve.body> device @qwen4exp_ple_convolve_body(%ca
   %span_count = func.call @qwen4exp_span_count(%span) : (buffer) -> (index)
   scf.for %slot = [%first_span to %span_count step %span_stride] {
     %begin, %end, %fresh, %reader, %writer = func.call @qwen4exp_span_state(%span, %origins, %slot, %history_origin, %capacity) : (buffer, buffer, index, offset, index) -> (index, index, i1, offset, offset)
+    %capture, %prefix = func.call readonly @qwen4exp_prefix_state(%span, %origins, %slot, %history_origin) : (buffer, buffer, index, offset) -> (i1, offset)
     %origin = index.constant 0 : offset
     %c0 = index.constant 0 : index
     %c1 = index.constant 1 : index
@@ -271,6 +274,20 @@ template.def<@qwen4exp.ple_convolve.body> device @qwen4exp_ple_convolve_body(%ca
       %result = vector.addf %residual_values, %combined_rounded : vector<4xf32>
       %result_packed = vector.fptrunc %result : vector<4xf32> to vector<4xbf16>
       vector.store %result_packed, %output_view[%token, %channel] : vector<4xbf16>, view<[%capacity]x[%wide]xbf16>
+      %first_token = index.cmp eq, %token, %begin : index
+      %save = scalar.andi %capture, %first_token : i1
+      scf.if %save {
+        %saved = buffer.view %history[%prefix] : buffer -> view<9x[%wide]xbf16>
+        vector.store %old1, %saved[0, %channel] : vector<4xbf16>, view<9x[%wide]xbf16>
+        vector.store %old2, %saved[1, %channel] : vector<4xbf16>, view<9x[%wide]xbf16>
+        vector.store %old3, %saved[2, %channel] : vector<4xbf16>, view<9x[%wide]xbf16>
+        vector.store %old4, %saved[3, %channel] : vector<4xbf16>, view<9x[%wide]xbf16>
+        vector.store %old5, %saved[4, %channel] : vector<4xbf16>, view<9x[%wide]xbf16>
+        vector.store %old6, %saved[5, %channel] : vector<4xbf16>, view<9x[%wide]xbf16>
+        vector.store %old7, %saved[6, %channel] : vector<4xbf16>, view<9x[%wide]xbf16>
+        vector.store %old8, %saved[7, %channel] : vector<4xbf16>, view<9x[%wide]xbf16>
+        vector.store %packed3, %saved[8, %channel] : vector<4xbf16>, view<9x[%wide]xbf16>
+      }
       scf.yield %old1, %old2, %old3, %old4, %old5, %old6, %old7, %old8, %packed3 : vector<4xbf16>, vector<4xbf16>, vector<4xbf16>, vector<4xbf16>, vector<4xbf16>, vector<4xbf16>, vector<4xbf16>, vector<4xbf16>, vector<4xbf16>
     }
     vector.store %final0, %history_output[0, %channel] : vector<4xbf16>, view<9x[%wide]xbf16>

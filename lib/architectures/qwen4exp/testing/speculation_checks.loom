@@ -93,13 +93,13 @@ kernel.def @qwen38_mtp_proposal_advance(%round: index) {
   kernel.return
 }
 
-kernel.decl @qwen4exp_qsa_index_block_transaction() launch(%restore: i1, %layer_origin: offset, %snapshot_origin: offset, %epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer)
+kernel.decl @qwen4exp_qsa_index_block_transaction(%prefix: i1) launch(%restore: i1, %prefix_value: i1, %layer_origin: offset, %snapshot_origin: offset, %epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer)
 
-command.decl @qwen4exp_qsa_index_transaction(%restore: i1) launch(%epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer)
+command.decl @qwen4exp_qsa_index_transaction(%restore: i1, %prefix: i1) launch(%epoch: buffer, %accepted: buffer, %mapping: buffer, %rows: buffer, %state: buffer, %snapshot: buffer)
 
 kernel.decl @qwen4exp_replay_packet() launch(%replay: buffer, %known: buffer)
 
-kernel.decl @qwen4exp_commit_full_recurrent() launch(%committed: buffer, %replay: buffer, %rows: buffer, %state: buffer)
+kernel.decl @qwen4exp_commit_full_recurrent() launch(%prefix: i1, %committed: buffer, %replay: buffer, %rows: buffer, %state: buffer)
 
 kernel.decl @qwen4exp_copy_predictor_cache() launch(%source: buffer, %target: buffer)
 
@@ -134,7 +134,8 @@ kernel.def @qwen4exp_recurrent_transaction_fixture() {
 command.def public @qwen4exp_recurrent_full_accept() launch(%committed: buffer, %replay: buffer, %rows: buffer, %state: buffer) {
   %zero = scalar.constant 0 : i32
   kernel.launch @qwen4exp_recurrent_transaction_fixture(%zero, %committed, %replay, %rows) : (i32, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_commit_full_recurrent(%committed, %replay, %rows, %state) : (buffer, buffer, buffer, buffer)
+  %legacy = scalar.constant false : i1
+  kernel.launch @qwen4exp_commit_full_recurrent(%legacy, %committed, %replay, %rows, %state) : (i1, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -149,7 +150,8 @@ func.def @qwen4exp_recurrent_full_accept_reference(%committed: buffer, %replay: 
 command.def public @qwen4exp_recurrent_partial_accept() launch(%committed: buffer, %replay: buffer, %rows: buffer, %state: buffer) {
   %one = scalar.constant 1 : i32
   kernel.launch @qwen4exp_recurrent_transaction_fixture(%one, %committed, %replay, %rows) : (i32, buffer, buffer, buffer)
-  kernel.launch @qwen4exp_commit_full_recurrent(%committed, %replay, %rows, %state) : (buffer, buffer, buffer, buffer)
+  %legacy = scalar.constant false : i1
+  kernel.launch @qwen4exp_commit_full_recurrent(%legacy, %committed, %replay, %rows, %state) : (i1, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -238,10 +240,10 @@ command.def public @qwen4exp_index_roundtrip() launch(%epoch: buffer, %accepted:
   %one32 = scalar.constant 1 : i32
   kernel.launch @qwen4exp_speculation_fixture(%one32, %epoch, %accepted, %mapping, %rows) : (i32, buffer, buffer, buffer, buffer)
   %save = scalar.constant false : i1
-  command.launch @qwen4exp_qsa_index_transaction[%save](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_qsa_index_transaction[%save, %save](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_clobber_index_blocks(%state) : (buffer)
   %restore = scalar.constant true : i1
-  command.launch @qwen4exp_qsa_index_transaction[%restore](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_qsa_index_transaction[%restore, %save](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -253,10 +255,10 @@ command.def public @qwen4exp_index_zero_accept() launch(%epoch: buffer, %accepte
   %zero32 = scalar.constant 0 : i32
   kernel.launch @qwen4exp_speculation_fixture(%zero32, %epoch, %accepted, %mapping, %rows) : (i32, buffer, buffer, buffer, buffer)
   %save = scalar.constant false : i1
-  command.launch @qwen4exp_qsa_index_transaction[%save](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_qsa_index_transaction[%save, %save](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_clobber_index_blocks(%state) : (buffer)
   %restore = scalar.constant true : i1
-  command.launch @qwen4exp_qsa_index_transaction[%restore](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_qsa_index_transaction[%restore, %save](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -309,10 +311,10 @@ command.def public @qwen4exp_index_full_accept() launch(%epoch: buffer, %accepte
   %two32 = scalar.constant 2 : i32
   kernel.launch @qwen4exp_speculation_fixture(%two32, %epoch, %accepted, %mapping, %rows) : (i32, buffer, buffer, buffer, buffer)
   %save = scalar.constant false : i1
-  command.launch @qwen4exp_qsa_index_transaction[%save](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_qsa_index_transaction[%save, %save](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @qwen4exp_clobber_index_blocks(%state) : (buffer)
   %restore = scalar.constant true : i1
-  command.launch @qwen4exp_qsa_index_transaction[%restore](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.launch @qwen4exp_qsa_index_transaction[%restore, %save](%epoch, %accepted, %mapping, %rows, %state, %snapshot) : [i1, i1](buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 

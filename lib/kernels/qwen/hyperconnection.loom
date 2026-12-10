@@ -13,6 +13,8 @@ func.decl @qwen4exp_token_count(%epoch: buffer, %capacity: index) -> (index)
 
 func.decl pure @qwen4exp_token_workers(%capacity: index, %groups: index, %units: index) -> (index)
 
+func.decl @ggml.q8_0.bf16_rows_partial(%width: index, %group_size: index, %batch_size: index, %first: index, %end: index, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<[%group_size]xf32>)
+
 func.decl @ggml.q8_0.bf16_batch_partial(%width: index, %group_size: index, %batch_size: index, %first: index, %end: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<[%group_size]xf32>)
 
 func.decl @ggml.q8_0.bf16_partial(%width: index, %input_origin: offset, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32)
@@ -160,7 +162,7 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_down(%active_rows: i
   %c1 = index.constant 1 : index
   %leader = index.cmp eq, %lane, %c0 : index
   scf.for %base = [%first to %end step %stride] {
-    %part = func.call @ggml.q8_0.bf16_batch_partial(%width, %batch, %batch, %base, %end, %row, %lane, %wave_size, %input, %weight) : (index, index, index, index, index, index, index, index, buffer, buffer) -> (vector<[%batch]xf32>)
+    %part = func.call @qwen4exp_hc_partial(%width, %batch, %batch, %base, %end, %row, %lane, %wave_size, %input, %weight) : (index, index, index, index, index, index, index, index, buffer, buffer) -> (vector<[%batch]xf32>)
     %sums = kernel.subgroup.reduce<addf> %part : vector<[%batch]xf32>
     scf.if %leader {
       scf.for %ordinal = [%c0 to %batch step %c1] unroll schedule(linear) {
@@ -230,7 +232,7 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_up_mix(%neural_enabl
     %stream = index.div %lane, %cluster : index
     %cluster_lane = index.rem %lane, %cluster : index
     %row = index.madd %stream, %width, %feature : index
-    %partial = func.call @ggml.q8_0.bf16_batch_partial(%rank, %c4, %batch_size, %first, %end, %row, %cluster_lane, %cluster, %lowrank, %weight) : (index, index, index, index, index, index, index, index, buffer, buffer) -> (vector<[%c4]xf32>)
+    %partial = func.call @qwen4exp_hc_partial(%rank, %c4, %batch_size, %first, %end, %row, %cluster_lane, %cluster, %lowrank, %weight) : (index, index, index, index, index, index, index, index, buffer, buffer) -> (vector<[%c4]xf32>)
     %dots = kernel.subgroup.reduce<addf> %partial {cluster_size = 8} : vector<[%c4]xf32>
     %c1 = scalar.constant 1.0 : f32
     %quarter = scalar.constant 0.25 : f32
@@ -498,4 +500,25 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_hc_inject(%active_rows:
     }
   }
   kernel.return
+}
+
+func.def inline @qwen4exp_hc_partial(%width: index, %group: index, %batch: index, %first: index, %end: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<[%group]xf32>) {
+  %two = index.constant 2 : index
+  %eight = index.constant 8 : index
+  %short = index.cmp ule, %end, %eight : index
+  %multiple = index.cmp uge, %end, %two : index
+  %paired = scalar.andi %short, %multiple : i1
+  %dot = scf.if %paired -> (vector<[%group]xf32>) {
+    %K = index.constant 32 : index
+    %packed = index.constant 34 : offset
+    %blocks = index.div %width, %K : index
+    %bytes = index.scale %blocks, %packed : index, offset -> offset
+    %weight_origin = index.scale %row, %bytes : index, offset -> offset
+    %dot = func.call @ggml.q8_0.bf16_rows_partial(%width, %group, %batch, %first, %end, %weight_origin, %lane, %stride, %input, %weight) : (index, index, index, index, index, offset, index, index, buffer, buffer) -> (vector<[%group]xf32>)
+    scf.yield %dot : vector<[%group]xf32>
+  } else {
+    %dot = func.call @ggml.q8_0.bf16_batch_partial(%width, %group, %batch, %first, %end, %row, %lane, %stride, %input, %weight) : (index, index, index, index, index, index, index, index, buffer, buffer) -> (vector<[%group]xf32>)
+    scf.yield %dot : vector<[%group]xf32>
+  }
+  func.return %dot : vector<[%group]xf32>
 }

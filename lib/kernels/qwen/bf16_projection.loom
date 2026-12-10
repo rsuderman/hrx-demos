@@ -10,6 +10,8 @@ func.decl pure @qwen4exp_token_workers(%capacity: index, %groups: index, %units:
 
 func.decl @ggml.q8_0.bf16_partial(%width: index, %input_origin: offset, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32)
 
+func.decl @ggml.q8_0.bf16_rows_partial(%width: index, %group_size: index, %batch_size: index, %first: index, %end: index, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<[%group_size]xf32>)
+
 kernel.def target(@llm.platform.target.wave32) @qwen4exp_q8_project(%rows: index, %columns: index) {
   %four = index.constant 4 : index
   %tail = index.constant 3 : index
@@ -45,15 +47,43 @@ kernel.def target(@llm.platform.target.wave32) @qwen4exp_q8_project(%rows: index
     %stride = kernel.workgroup.count<y> : index
     %o = index.constant 0 : offset
     %out = buffer.view %output[%o] : buffer -> view<[%T]x[%N]xbf16>
-    scf.for %token = [%first to %end step %stride] {
-      %io = index.scale %token, %input_bytes : index, offset -> offset
-      %partial = func.call @ggml.q8_0.bf16_partial(%K, %io, %wo, %lane, %step, %input, %weight) : (index, offset, offset, index, index, buffer, buffer) -> (f32)
-      %sum = kernel.subgroup.reduce<addf> %partial : f32
-      %z = index.constant 0 : index
-      %leader = index.cmp eq, %lane, %z : index
-      scf.if %leader {
-        %packed = scalar.fptrunc %sum : f32 to bf16
-        view.store %packed, %out[%token, %row] : bf16, view<[%T]x[%N]xbf16>
+    %pair = index.constant 2 : index
+    %eight = index.constant 8 : index
+    %short = index.cmp ule, %end, %eight : index
+    %multiple = index.cmp uge, %end, %pair : index
+    %paired = scalar.andi %short, %multiple : i1
+    scf.if %paired {
+      %start = index.mul %first, %pair : index
+      %skip = index.mul %stride, %pair : index
+      %zero = index.constant 0 : index
+      %one = index.constant 1 : index
+      %leader = index.cmp eq, %lane, %zero : index
+      scf.for %base = [%start to %end step %skip] {
+        %partial = func.call @ggml.q8_0.bf16_rows_partial(%K, %pair, %pair, %base, %end, %wo, %lane, %step, %input, %weight) : (index, index, index, index, index, offset, index, index, buffer, buffer) -> (vector<[%pair]xf32>)
+        %sums = kernel.subgroup.reduce<addf> %partial : vector<[%pair]xf32>
+        scf.if %leader {
+          scf.for %i = [%zero to %pair step %one] unroll {
+            %token = index.add %base, %i : index
+            %live = index.cmp ult, %token, %end : index
+            scf.if %live {
+              %sum = vector.extract %sums[%i] : vector<[%pair]xf32> -> f32
+              %packed = scalar.fptrunc %sum : f32 to bf16
+              view.store %packed, %out[%token, %row] : bf16, view<[%T]x[%N]xbf16>
+            }
+          }
+        }
+      }
+    } else {
+      scf.for %token = [%first to %end step %stride] {
+        %io = index.scale %token, %input_bytes : index, offset -> offset
+        %partial = func.call @ggml.q8_0.bf16_partial(%K, %io, %wo, %lane, %step, %input, %weight) : (index, offset, offset, index, index, buffer, buffer) -> (f32)
+        %sum = kernel.subgroup.reduce<addf> %partial : f32
+        %z = index.constant 0 : index
+        %leader = index.cmp eq, %lane, %z : index
+        scf.if %leader {
+          %packed = scalar.fptrunc %sum : f32 to bf16
+          view.store %packed, %out[%token, %row] : bf16, view<[%T]x[%N]xbf16>
+        }
       }
     }
   }

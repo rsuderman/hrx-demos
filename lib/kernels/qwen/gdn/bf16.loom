@@ -16,6 +16,8 @@ func.decl @qwen4exp_span_count(%epoch: buffer) -> (index)
 
 func.decl pure @qwen4exp_span_workers(%capacity: index) -> (index)
 
+func.decl readonly @qwen4exp_prefix_state(%epoch: buffer, %rows: buffer, %span: index, %layer_origin: offset) -> (i1, offset)
+
 func.decl @qwen4exp_span_state(%epoch: buffer, %rows: buffer, %span: index, %layer_origin: offset, %capacity: index) -> (index, index, i1, offset, offset)
 
 // Each wave owns 128 channels and carries three packed-input histories over
@@ -29,6 +31,7 @@ template.def<@qwen4exp.gdn_convolve.body> device @qwen4exp_gdn_convolve_body(%ca
   %span_count = func.call @qwen4exp_span_count(%span) : (buffer) -> (index)
   scf.for %span_index = [%first_span to %span_count step %span_stride] {
     %begin, %end, %fresh, %reader, %writer = func.call @qwen4exp_span_state(%span, %origins, %span_index, %layer_origin, %capacity) : (buffer, buffer, index, offset, index) -> (index, index, i1, offset, offset)
+    %capture, %prefix = func.call readonly @qwen4exp_prefix_state(%span, %origins, %span_index, %layer_origin) : (buffer, buffer, index, offset) -> (i1, offset)
     %origin = index.constant 0 : offset
     %c0_index = index.constant 0 : index
     %c1 = index.constant 1 : index
@@ -93,6 +96,16 @@ template.def<@qwen4exp.gdn_convolve.body> device @qwen4exp_gdn_convolve_body(%ca
           %inverse = scalar.rsqrtf<afn> %biased : f32
           view.store %inverse, %norm_view[%token, %head] : f32, view<[%capacity]x32xf32>
         }
+      }
+      %first_token = index.cmp eq, %token, %begin : index
+      %save = scalar.andi %capture, %first_token : i1
+      scf.if %save {
+        %saved = buffer.view %history[%prefix] : buffer -> view<3x[%conv_width]xbf16>
+        %row0 = vector.fptrunc %history1 : vector<4xf32> to vector<4xbf16>
+        %row1 = vector.fptrunc %history2 : vector<4xf32> to vector<4xbf16>
+        vector.store %row0, %saved[0, %channel] : vector<4xbf16>, view<3x[%conv_width]xbf16>
+        vector.store %row1, %saved[1, %channel] : vector<4xbf16>, view<3x[%conv_width]xbf16>
+        vector.store %stored, %saved[2, %channel] : vector<4xbf16>, view<3x[%conv_width]xbf16>
       }
       scf.yield %history1, %history2, %current : vector<4xf32>, vector<4xf32>, vector<4xf32>
     }
@@ -169,6 +182,7 @@ template.def<@qwen4exp.gdn_recur.body> device @qwen4exp_gdn_recur_body(%capacity
   %span_count = func.call @qwen4exp_span_count(%span) : (buffer) -> (index)
   scf.for %span_index = [%first_span to %span_count step %span_stride] {
     %begin, %end, %fresh, %reader, %writer = func.call @qwen4exp_span_state(%span, %origins, %span_index, %layer_origin, %capacity) : (buffer, buffer, index, offset, index) -> (index, index, i1, offset, offset)
+    %capture, %prefix = func.call readonly @qwen4exp_prefix_state(%span, %origins, %span_index, %layer_origin) : (buffer, buffer, index, offset) -> (i1, offset)
     %c0_index = index.constant 0 : index
     %c1_index = index.constant 1 : index
     %c4 = index.constant 4 : index
@@ -241,6 +255,12 @@ template.def<@qwen4exp.gdn_recur.body> device @qwen4exp_gdn_recur_body(%capacity
       scf.if %leader {
         %packed_output = scalar.fptrunc %output_value : f32 to bf16
         view.store %packed_output, %output_view[%token, %value_column] : bf16, view<[%capacity]x[%inner]xbf16>
+      }
+      %first_token = index.cmp eq, %token, %begin : index
+      %save = scalar.andi %capture, %first_token : i1
+      scf.if %save {
+        %saved = buffer.view %state[%prefix] : buffer -> view<[%value_heads]x128x128xf32>
+        vector.store %next, %saved[%head, %column, %key_begin] : vector<32xf32>, view<[%value_heads]x128x128xf32>
       }
       scf.yield %next : vector<32xf32>
     }

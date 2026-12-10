@@ -79,6 +79,8 @@ func.decl @qwen4exp_span_count(%epoch: buffer) -> (index)
 
 func.decl pure @qwen4exp_span_workers(%capacity: index) -> (index)
 
+func.decl readonly @qwen4exp_prefix_state(%epoch: buffer, %rows: buffer, %span: index, %layer_origin: offset) -> (i1, offset)
+
 func.decl @qwen4exp_span_state(%epoch: buffer, %rows: buffer, %span: index, %origin: offset, %capacity: index) -> (index, index, i1, offset, offset)
 
 kernel.def @qwen4exp_ple_hash(%span_capacity: index) {
@@ -102,6 +104,7 @@ kernel.def @qwen4exp_ple_hash(%span_capacity: index) {
   %ids = buffer.view %output[%zero] : buffer -> view<[%capacity]x16xi32>
   scf.for %span = [%first to %count step %stride] {
     %begin, %end, %fresh, %reader, %writer = func.call @qwen4exp_span_state(%epoch, %origins, %span, %history_origin, %capacity) : (buffer, buffer, index, offset, index) -> (index, index, i1, offset, offset)
+    %capture, %prefix = func.call readonly @qwen4exp_prefix_state(%epoch, %origins, %span, %history_origin) : (buffer, buffer, index, offset) -> (i1, offset)
     %read = buffer.view %history[%reader] : buffer -> view<2xi32>
     %write = buffer.view %history[%writer] : buffer -> view<2xi32>
     %initial0, %initial1 = scf.if %fresh -> (i32, i32) {
@@ -220,6 +223,13 @@ kernel.def @qwen4exp_ple_hash(%span_capacity: index) {
       %part15 = scalar.trunci %within15 : i64 to i32
       %row15 = scalar.addi %part15, %offset15 : i32
       view.store %row15, %ids[%token, 15] : i32, view<[%capacity]x16xi32>
+      %first_token = index.cmp eq, %token, %begin : index
+      %save = scalar.andi %capture, %first_token : i1
+      scf.if %save {
+        %saved = buffer.view %history[%prefix] : buffer -> view<2xi32>
+        view.store %previous, %saved[0] : i32, view<2xi32>
+        view.store %current, %saved[1] : i32, view<2xi32>
+      }
       scf.yield %previous, %current : i32, i32
     }
     view.store %last0, %write[0] : i32, view<2xi32>

@@ -16,7 +16,7 @@ kernel.def @qwen4exp_commit_full_recurrent() {
   %groups = index.div %rounded, %threads : index
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%committed: buffer, %replay: buffer, %rows: buffer, %state: buffer) {
+} launch(%prefix: i1, %committed: buffer, %replay: buffer, %rows: buffer, %state: buffer) {
   %origin = index.constant 0 : offset
   %committed_header = buffer.view %committed[%origin] : buffer -> view<3xi32>
   %replay_header = buffer.view %replay[%origin] : buffer -> view<3xi32>
@@ -24,8 +24,24 @@ kernel.def @qwen4exp_commit_full_recurrent() {
   %replay_spans = view.load %replay_header[1] : view<3xi32> -> i32
   %zero32 = scalar.constant 0 : i32
   %has_acceptance = scalar.cmpi ne, %accepted_spans, %zero32 : i32
-  %no_replay = scalar.cmpi eq, %replay_spans, %zero32 : i32
-  %promote = scalar.andi %has_acceptance, %no_replay : i1
+  %full = scf.if %prefix -> (i1) {
+    %speculative = scalar.cmpi sgt, %replay_spans, %zero32 : i32
+    %full_speculative = scf.if %speculative -> (i1) {
+      %origin = index.constant 12 : offset
+      %record = buffer.view %replay[%origin] : buffer -> view<6xi32>
+      %length = view.load %record[0] : view<6xi32> -> i32
+      %two = scalar.constant 2 : i32
+      %complete = scalar.cmpi eq, %length, %two : i32
+      scf.yield %complete : i1
+    } else {
+      scf.yield %speculative : i1
+    }
+    scf.yield %full_speculative : i1
+  } else {
+    %no_replay = scalar.cmpi eq, %replay_spans, %zero32 : i32
+    scf.yield %no_replay : i1
+  }
+  %promote = scalar.andi %has_acceptance, %full : i1
   scf.if %promote {
     %record_origin = index.constant 12 : offset
     %record = buffer.view %committed[%record_origin] : buffer -> view<6xi32>
