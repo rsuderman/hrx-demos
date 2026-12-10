@@ -1,0 +1,44 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Copy one field out of a group-major projection into token-major rows.
+func.decl @llm.decoder.active_row(%row: index, %rows: index, %count: buffer) -> (i1)
+
+kernel.def @llm.gdn.gather_projection_field(%rows0: index, %groups0: index, %field_width0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %groups = index.assume %groups0 [range(%groups0, 1, 64)] : index
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%group_stride: index, %field_begin: index, %field_width0: index, %destination_width: index, %destination_begin: index, %count: buffer, %packed: buffer, %output: buffer) {
+  %rows = kernel.workgroup.count<y> : index
+  %row = kernel.workgroup.id<y> : index
+  %groups = kernel.workgroup.count<x> : index
+  %group = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %step = index.constant 128 : index
+  %zero_offset = index.constant 0 : offset
+  %source_width = index.mul %groups, %group_stride : index
+  %field_width = index.assume %field_width0 [range(%field_width0, 1, 1024)] : index
+  %source_group = index.mul %group, %group_stride : index
+  %source_begin = index.add %source_group, %field_begin : index
+  %output_group = index.mul %group, %field_width : index
+  %output_begin = index.add %output_group, %destination_begin : index
+  %source_view = buffer.view %packed[%zero_offset] : buffer -> view<[%rows]x[%source_width]xf32>
+  %output_view = buffer.view %output[%zero_offset] : buffer -> view<[%rows]x[%destination_width]xf32>
+  %active = func.call @llm.decoder.active_row(%row, %rows, %count) : (index, index, buffer) -> (i1)
+  scf.for %column = [%lane to %field_width step %step] {
+    %value = scf.if %active -> (f32) {
+      %source0 = index.add %source_begin, %column : index
+      %source = index.assume %source0 [range(%source0, 0, 147455), lt(%source0, %source_width)] : index
+      %x = view.load %source_view[%row, %source] : view<[%rows]x[%source_width]xf32> -> f32
+      scf.yield %x : f32
+    } else {
+      %zero = scalar.constant 0.0 : f32
+      scf.yield %zero : f32
+    }
+    %destination0 = index.add %output_begin, %column : index
+    %destination = index.assume %destination0 [range(%destination0, 0, 147455), lt(%destination0, %destination_width)] : index
+    view.store %value, %output_view[%row, %destination] : f32, view<[%rows]x[%destination_width]xf32>
+  }
+  kernel.return
+}

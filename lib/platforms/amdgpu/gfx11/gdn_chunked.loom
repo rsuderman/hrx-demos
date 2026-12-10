@@ -6,7 +6,7 @@ config.decl @qwen.model.gdn_head_size : index
 
 config.decl @qwen.model.gdn_value_heads : index
 
-config.decl @qwen.model.gdn_key_heads : index
+func.decl @qwen38_gdn_key_head_for_value_head(%value_head: index) -> (index)
 
 config.decl @qwen.model.gdn_qkv_size : index
 
@@ -120,7 +120,6 @@ template.def<@llm.gdn.chunked_recurrence.body> device @gdn_chunked_recurrence_bo
   %sq2 = config.get @qwen.model.gdn_qkv_size : index
   %sq3 = index.constant 0 : index
   %sb1 = index.constant 1 : index
-  %neqk1 = config.get @qwen.model.gdn_key_heads : index
   %rq3 = index.constant 1 : index
   %s_v = index.assume %s_v0 [range(%s_v0, 128, 128)] : index
   %n_heads = index.assume %n_heads0 [range(%n_heads0, 1, 4096)] : index
@@ -150,7 +149,7 @@ template.def<@llm.gdn.chunked_recurrence.body> device @gdn_chunked_recurrence_bo
   %wcol0 = index.add %bb, %wo : index
   %wcol = index.assume %wcol0 [range(%wcol0, 0, 127)] : index
 
-  %iq1 = index.rem %h_idx, %neqk1 : index
+  %iq1 = func.call @qwen38_gdn_key_head_for_value_head(%h_idx) : (index) -> (index)
   %iq3 = index.div %seq, %rq3 : index
 
   %q_view = buffer.view %qkv[%q_origin] : buffer -> view<1073741824xf32>

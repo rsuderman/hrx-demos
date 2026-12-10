@@ -42,3 +42,12 @@ filegroup(
         "//lib/serving:qwen_speculation",
     ],
 )
+
+filegroup(
+    name = "grouped_gdn_sources",
+    srcs = [
+        "gdn_grouped.loom",
+        "//lib/kernels/qwen/gdn:grouped_projections.loom",
+        "//lib/kernels/qwen/gdn:repeated_heads.loom",
+    ],
+)

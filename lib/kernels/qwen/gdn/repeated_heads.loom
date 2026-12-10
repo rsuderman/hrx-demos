@@ -1,0 +1,9 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+template.decl @llm.gdn.key_head(%value: index, %keys: index, %values: index) -> (index)
+
+template.def<@llm.gdn.key_head> device priority(10) @llm_gdn_repeat_interleaved_key_head(%value: index, %keys: index, %values: index) -> (index) {
+  %repeat = index.div %values, %keys : index
+  %key = index.div %value, %repeat : index
+  template.return %key : index
+}

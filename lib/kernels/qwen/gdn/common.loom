@@ -5,8 +5,18 @@
 
 config.decl @qwen.model.gdn_key_heads : index
 
+config.decl @qwen.model.gdn_value_heads : index
+
+template.decl @llm.gdn.key_head(%value: index, %keys: index, %values: index) -> (index)
+
+template.def<@llm.gdn.key_head> device @llm_gdn_tiled_key_head(%value: index, %keys: index, %values: index) -> (index) {
+  %key = index.rem %value, %keys : index
+  template.return %key : index
+}
+
 func.def public inline @qwen38_gdn_key_head_for_value_head(%value_head: index) -> (index) {
-  %key_head_count = config.get @qwen.model.gdn_key_heads : index
-  %key_head = index.rem %value_head, %key_head_count : index
-  func.return %key_head : index
+  %keys = config.get @qwen.model.gdn_key_heads : index
+  %values = config.get @qwen.model.gdn_value_heads : index
+  %key = template.apply<@llm.gdn.key_head>(%value_head, %keys, %values) : (index, index, index) -> (index)
+  func.return %key : index
 }
