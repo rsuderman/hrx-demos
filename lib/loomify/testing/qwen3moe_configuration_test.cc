@@ -224,6 +224,23 @@ TEST(ClassicMoeConfiguration, PreservesCheckpointExpertGeometry) {
               std::string::npos);
     testing::CheckPlatformMaterialization(descriptor);
     if (!shared_gate) {
+      auto normalized_catalog = catalog;
+      normalized_catalog.architecture = "bailingmoe";
+      for (auto &entry : normalized_catalog.metadata)
+        if (entry.key.rfind("deepseek.", 0) == 0)
+          entry.key.replace(0, 8, "bailingmoe");
+      EXPECT_FALSE(
+          model::LoadModelDescriptor(normalized_catalog, &descriptor, &error));
+      EXPECT_NE(error.find("normalization"), std::string::npos) << error;
+      normalized_catalog.metadata.push_back(
+          {"bailingmoe.expert_weights_norm", 7, false});
+      EXPECT_FALSE(
+          model::LoadModelDescriptor(normalized_catalog, &descriptor, &error));
+      EXPECT_NE(error.find("normalization"), std::string::npos) << error;
+      normalized_catalog.metadata.back().scalar = true;
+      ASSERT_TRUE(
+          model::LoadModelDescriptor(normalized_catalog, &descriptor, &error))
+          << error;
       catalog.tensors.erase(std::remove_if(catalog.tensors.begin(),
                                            catalog.tensors.end(),
                                            [](const auto &t) {

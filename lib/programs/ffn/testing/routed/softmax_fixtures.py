@@ -29,7 +29,8 @@ def packed(values, code="f"):
 
 
 def emit(h, raw, destination, mode, C, facts=None, layer=0):
-    D, X, T = 2880, 32, 4
+    corrected = mode == "probability_corrected"
+    D, X, T = (2560, 64, 6) if corrected else (2880, 32, 4)
     out = h.Emit(model_width=D, experts=X, fanout=T)
     args = ["count", "input", "router", "bias", "ids", "weights"]
     out.add(
@@ -38,6 +39,10 @@ def emit(h, raw, destination, mode, C, facts=None, layer=0):
     out.add(
         "template.decl @llm.routing.softmax_bias_top4(%C:index,%D:index,%X:index,%T:index,%count:view<3xi32>,%input:view<[%C]x[%D]xf32>,%router:view<[%X]x[%D]xf32>,%bias:view<[%X]xf32>,%ids:view<[%C]x[%T]xi32>,%weights:view<[%C]x[%T]xf32>)"
     )
+    if corrected:
+        out.add(
+            "kernel.decl @llm.routing.softmax_bias_topk(%C:index,%X:index,%D:index,%T:index) launch(%C:index,%X:index,%D:index,%T:index,%input:buffer,%router:buffer,%bias:buffer,%count:buffer,%ids:buffer,%weights:buffer)"
+        )
     actual = mode == "actual"
     receipt = {"mode": mode, "C": C, "layer": layer, "margins": []}
     if actual:
@@ -82,6 +87,16 @@ def emit(h, raw, destination, mode, C, facts=None, layer=0):
                 else [h.F((e % 3 - 1) / 64) if pattern == 1 else 0.0 for e in range(X)]
             )
             inputs, logits, ids, weights, chunks = [], [], [], [], []
+            if corrected:
+                b = (
+                    [-3.2e38] * X
+                    if pattern == 0
+                    else [0.5 if e == X - 1 else 0.0 for e in range(X)]
+                )
+                matrix = [
+                    [(X - e) / 16 if k == 0 else 0.0 for k in range(D)]
+                    for e in range(X)
+                ]
             if mode == "projected":
                 matrix = [
                     [
@@ -122,6 +137,8 @@ def emit(h, raw, destination, mode, C, facts=None, layer=0):
                             )
                             for k in range(D)
                         ]
+                    elif corrected:
+                        x = [1.0] + [0.0] * (D - 1)
                     else:
                         x = [0.0] * D
                         x[(0, 1024, 2879)[row % 3]] = h.F(1 + row % 3 / 8)
@@ -130,7 +147,15 @@ def emit(h, raw, destination, mode, C, facts=None, layer=0):
                         for wrow in matrix
                     ]
                     inputs += x if 0 <= row < A <= C else [float("nan")] * D
-                scores = [h.F(v + correction) for v, correction in zip(z, b)]
+                if corrected:
+                    exponentials = [math.exp(v - max(z)) for v in z]
+                    total = math.fsum(exponentials)
+                    scores = [
+                        h.F(v / total + correction)
+                        for v, correction in zip(exponentials, b)
+                    ]
+                else:
+                    scores = [h.F(v + correction) for v, correction in zip(z, b)]
                 ordered = sorted(range(X), key=lambda e: (-scores[e], e))
                 selected = ordered[:T]
                 if actual:
@@ -149,8 +174,11 @@ def emit(h, raw, destination, mode, C, facts=None, layer=0):
                     ]
                     assert min(margins) > 0, (layer, row, margins)
                     receipt["margins"].append(min(margins))
-                maximum = max(scores)
-                numerator = [math.exp(float(scores[e]) - maximum) for e in selected]
+                weight_logits = z if corrected else scores
+                maximum = max(weight_logits[e] for e in selected)
+                numerator = [
+                    math.exp(float(weight_logits[e]) - maximum) for e in selected
+                ]
                 expected = [h.F(v / math.fsum(numerator)) for v in numerator]
                 active = 0 <= row < A <= C
                 ids += selected if active else [0] * T
@@ -176,6 +204,11 @@ def emit(h, raw, destination, mode, C, facts=None, layer=0):
             body = f"  %C=index.constant {C}:index\n"
             if mode == "fixed":
                 body += "  kernel.launch @routed.fixed_softmax4[%C](%C,%input,%router,%count,%bias,%ids,%weights):[index](index,buffer,buffer,buffer,buffer,buffer,buffer)"
+            elif corrected:
+                body += f"""  %D=index.constant {D}:index
+  %X=index.constant {X}:index
+  %T=index.constant {T}:index
+  kernel.launch @llm.routing.softmax_bias_topk[%C,%X,%D,%T](%C,%X,%D,%T,%input,%router,%bias,%count,%ids,%weights):[index,index,index,index](index,index,index,index,buffer,buffer,buffer,buffer,buffer,buffer)"""
             else:
                 body += f"""  %D=index.constant {D}:index
   %X=index.constant {X}:index

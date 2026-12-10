@@ -222,9 +222,55 @@ constexpr ArchitectureSpec ClassicSharedMoe(const char *family, bool gated) {
   s.routing = {RoutingScore::kSoftmax, gated ? RoutingDispatch::kGatedShared
                                              : RoutingDispatch::kRmsRouted};
   s.routing.use_full_softmax_probabilities = true;
+  s.routing.shared_decoder = true;
   s.routing.shared_width_from_count = !gated;
   s.shared_experts = true;
   s.untied_output_required = gated;
+  return s;
+}
+constexpr ArchitectureSpec ErnieDecoder() {
+  ArchitectureSpec s{
+      "ernie4_5",        "ernie4_5", {}, DecoderRotary::kAdjacent,
+      TextVision::kNone, 10000};
+  s.mixer.layer_adjacent_rope = true;
+  s.mixer.require_all_tensors = true;
+  s.publication = SourcePublication::kEos;
+  return s;
+}
+constexpr ArchitectureSpec BailingDecoder() {
+  auto s = ClassicSharedMoe("bailingmoe", false);
+  s.routing.use_full_softmax_probabilities = false;
+  s.mixer.layer_adjacent_rope = true;
+  s.mixer.require_all_tensors = true;
+  return s;
+}
+constexpr ArchitectureSpec ErnieMoeDecoder() {
+  auto s = ClassicSharedMoe("ernie4_5-moe", false);
+  s.routing.score = RoutingScore::kSoftmax;
+  s.routing.dispatch = RoutingDispatch::kCorrectedTop8;
+  s.routing.corrected_scale = 1;
+  s.routing.use_full_softmax_probabilities = false;
+  s.routing.shared_width_from_count = false;
+  s.expert_correction_role = "expert_correction_bias";
+  s.mixer.layer_adjacent_rope = true;
+  s.mixer.require_all_tensors = true;
+  return s;
+}
+constexpr ArchitectureSpec DotsDecoder() {
+  ArchitectureSpec s{"dots1",
+                     "dots1",
+                     kHeadNormalizedAttention,
+                     DecoderRotary::kPlain,
+                     TextVision::kNone,
+                     10000};
+  s.publication = SourcePublication::kEos;
+  s.ffn = FeedForward::kRouted;
+  s.routing = {RoutingScore::kSigmoid, RoutingDispatch::kCorrectedTop8};
+  s.routing.shared_decoder = true;
+  s.routing.shared_width_from_count = true;
+  s.shared_experts = true;
+  s.expert_correction_role = "expert_correction_bias";
+  s.mixer.require_all_tensors = true;
   return s;
 }
 constexpr ArchitectureSpec GatedDeltaDecoder(const char *family, bool routed) {
@@ -586,6 +632,10 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
       }(),
       ClassicSharedMoe("qwen2moe", true),
       ClassicSharedMoe("deepseek", false),
+      ErnieDecoder(),
+      BailingDecoder(),
+      ErnieMoeDecoder(),
+      DotsDecoder(),
       GatedDeltaDecoder("qwen35", false),
       GatedDeltaDecoder("qwen35moe", true),
       Qwen3NextDecoder(),
@@ -908,7 +958,8 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
                 ? std::nullopt
                 : std::optional<uint64_t>(0),
             false);
-  if (corrected && spec.shared_experts && e.shared_expert_count != 1)
+  if (corrected && spec.shared_experts && !spec.routing.shared_decoder &&
+      e.shared_expert_count != 1)
     l.Fail("unsupported corrected sigmoid shared/dense structure");
   if (e.experts_per_token > e.expert_count ||
       e.leading_dense_layers >= m.layers.size() ||
@@ -934,12 +985,18 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
     l.Fail("unsupported decoder routing policy");
   const auto *field = l.Field("expert_weights_norm");
   const auto *normalized = field ? std::get_if<bool>(&field->scalar) : nullptr;
-  if (((sigmoid && !corrected4 && !preweighted && spec.shared_experts) &&
-       !field) ||
+  const bool explicit_normalization =
+      (sigmoid && !corrected4 && !preweighted && spec.shared_experts) ||
+      (spec.routing.shared_decoder && !gated && !corrected &&
+       !spec.routing.use_full_softmax_probabilities);
+  if ((explicit_normalization && !field) ||
       (field && (field->source_type != 7 || !normalized ||
                  *normalized == (selected || preweighted ||
                                  spec.routing.use_full_softmax_probabilities))))
     l.Fail("unsupported selected expert normalization policy");
+  if (spec.routing.shared_decoder && corrected && !sigmoid &&
+      l.Int("interleave_moe_layer_step", 1, false) != 1)
+    l.Fail("unsupported interleaved dense and routed expert schedule");
   if (preweighted && (e.expert_count != 16 || e.experts_per_token != 1 ||
                       e.shared_expert_count != 1 || e.leading_dense_layers ||
                       l.Int("interleave_moe_layer_step", 1, false) != 1))
@@ -1034,7 +1091,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   const bool gated = spec.mixer.gated_delta;
   if (spec.window.pattern == WindowPattern::kNone && !mixed)
     l.Unsupported("attention.sliding_window");
-  if (spec.rope_schedule.layers == LayerRope::kFixedPartial)
+  if (spec.rope_schedule.layers == LayerRope::kFixedPartial ||
+      spec.mixer.layer_adjacent_rope)
     l.Unsupported("rope.dimension_sections");
   if (spec.ffn == FeedForward::kRouted || spec.checkpoint_scales)
     ReadDecoderGeometry(l, m, taps != 0, gated || spec.auxiliary_tail,
@@ -1102,6 +1160,9 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
         l, m, spec.vision == TextVision::kInterleavedSections);
   if (!spec.attention.head_norm && !spec.attention.projection_norm && !mixed)
     RejectHeadNorms(l, spec.family);
+  if (spec.mixer.layer_adjacent_rope &&
+      FindTensor(l.catalog, "rope_freqs.weight"))
+    l.Fail("layer rotary decoder requires implicit frequencies");
   if (spec.rotary == DecoderRotary::kTemperature) {
     m.attention_temperature_scale =
         l.Real("attention.temperature_scale", 0, false);

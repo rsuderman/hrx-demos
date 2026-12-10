@@ -74,8 +74,7 @@ _FACTORED_NEOX_DECODER = [
     "//lib/programs/output:last_greedy.loom",
 ]
 
-_FULL_SOFTMAX_SHARED_PROGRAMS = [
-    "//lib/architectures/olmo:router.loom",
+_SHARED_ROUTED_PROGRAMS = [
     "//lib/programs/decoder:model.loom",
     "//lib/programs/decoder:layer.loom",
     "//lib/programs/decoder:implementation_sources",
@@ -91,6 +90,8 @@ _FULL_SOFTMAX_SHARED_PROGRAMS = [
     "//lib/kernels/embedding:ordinary_f32_sources",
     "//lib/kernels/publication:epoch_two_stops.loom",
 ]
+
+_FULL_SOFTMAX_SHARED_PROGRAMS = _SHARED_ROUTED_PROGRAMS + ["//lib/architectures/olmo:router.loom"]
 
 _LEGACY_GEMMA_PROGRAMS = [
     "//lib/programs/projection:matrix_sources",
@@ -233,6 +234,48 @@ ASSEMBLIES = [
         resource_stem = "InternLm2",
         unsupported = "InternLM2 requires the adjacent rotary text decoder with untied output",
         execution_backbone = "llama",
+    ),
+    ordinary_assembly(
+        family = "ernie4_5",
+        resource_stem = "Ernie45",
+        unsupported = "ERNIE 4.5 requires the full adjacent rotary text decoder",
+        architecture_srcs = [
+            "//lib/programs/decoder:model.loom",
+            "//lib/programs/decoder:layer.loom",
+            "//lib/programs/decoder:ffn.loom",
+            "//lib/programs/decoder:implementation_sources",
+            "//lib/programs/decoder:prepare_qkv_rotary.loom",
+            "//lib/programs/ffn:matrix_swiglu_sources",
+            "//lib/programs/output:configured_norm.loom",
+            "//lib/programs/output:last_greedy.loom",
+            "//lib/kernels/embedding:ordinary_f32_sources",
+            "//lib/kernels/publication:epoch_two_stops.loom",
+        ],
+        implementation_srcs = _ORDINARY_DENSE_DEPS,
+    ),
+    ordinary_assembly(
+        family = "bailingmoe",
+        resource_stem = "BailingMoe",
+        unsupported = "BailingMoE requires adjacent rotary with normalized softmax routing and shared experts",
+        architecture_srcs = _SHARED_ROUTED_PROGRAMS + ["//lib/programs/decoder:prepare_qkv_rotary.loom"],
+        implementation_srcs = _ORDINARY_ROUTED_DEPS,
+    ),
+    ordinary_assembly(
+        family = "ernie4_5-moe",
+        resource_stem = "Ernie45Moe",
+        unsupported = "ERNIE 4.5 MoE requires adjacent rotary and bias-corrected softmax routing",
+        architecture_srcs = _SHARED_ROUTED_PROGRAMS + [
+            "//lib/programs/decoder:prepare_qkv_rotary.loom",
+            "//lib/architectures/ernie4_5-moe:router.loom",
+        ],
+        implementation_srcs = _ORDINARY_ROUTED_DEPS,
+    ),
+    ordinary_assembly(
+        family = "dots1",
+        resource_stem = "Dots1",
+        unsupported = "Dots1 requires full NeoX rotary and bias-corrected sigmoid routing",
+        architecture_srcs = _SHARED_ROUTED_PROGRAMS + ["//lib/programs/decoder:prepare_qkv.loom"],
+        implementation_srcs = _ORDINARY_ROUTED_DEPS,
     ),
     ordinary_assembly(
         family = "qwen2moe",

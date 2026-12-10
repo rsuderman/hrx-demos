@@ -16,6 +16,26 @@ kernel.decl @loomify.qwen35moe.combine(%rows: index) launch(%count: buffer, %log
 
 template.decl @llm.ffn.direct_routed(%rows: index, %hidden: index, %width: index, %experts: index, %top: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %router: view<[%experts]x[%hidden]xf32>, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
 
+template.decl @llm.ffn.corrected_routed(%layer: index, %rows: index, %scale: f32, %hidden: index, %parameters: buffer, %count: buffer, %normal: buffer, %result: buffer)
+
+config.decl @loomify.model.hidden_size : index
+
+config.decl @loomify.model.rms_epsilon : f32
+
+config.decl @loomify.model.leading_dense_layers : index
+
+config.decl @loomify.model.expert_width : index
+
+config.decl @loomify.model.expert_count : index
+
+config.decl @loomify.model.experts_per_token : index
+
+config.decl @loomify.model.shared_expert_gate : index
+
+config.decl @loomify.model.corrected_shared_router : index
+
+config.decl @loomify.model.shared_router_scale : f32
+
 template.decl @llm.ffn.corrected_shared_products(%prefill: i1, %rows: index, %hidden: index, %width: index, %gt: index, %ut: index, %dt: index, %gb: index, %ub: index, %db: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %down: view<[%db]xi8>, %output: buffer)
 
 template.decl @llm.projection.f32_rows(%rows: index, %input_width: index, %output_width: index, %count: buffer, %input: buffer, %weight: view<[%output_width]x[%input_width]xf32>, %output: buffer)
@@ -44,15 +64,22 @@ command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) lau
     %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
     template.apply<@llm.ffn.corrected_shared_products>(%prefill, %rows, %hidden, %width, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %gate, %up, %down, %result) : (i1, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
   } else {
-    %width = config.get @loomify.model.expert_width : index
-    %experts = config.get @loomify.model.expert_count : index
-    %top = config.get @loomify.model.experts_per_token : index
-    %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_experts(%layer) : (index) -> (index, index, index, index, index, index)
-    %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<[%experts]x[%hidden]xf32>
-    %gate = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<[%gb]xi8>
-    %up = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<[%ub]xi8>
-    %down = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%db]xi8>
-    template.apply<@llm.ffn.direct_routed>(%rows, %hidden, %width, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %router, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%experts]x[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+    %corrected_config = config.get @loomify.model.corrected_shared_router : index
+    %corrected = index.cmp ne, %corrected_config, %zero : index
+    scf.if %corrected {
+      %scale = config.get @loomify.model.shared_router_scale : f32
+      template.apply<@llm.ffn.corrected_routed>(%layer, %rows, %scale, %hidden, %parameters, %count, %normal, %result) : (index, index, f32, index, buffer, buffer, buffer, buffer)
+    } else {
+      %width = config.get @loomify.model.expert_width : index
+      %experts = config.get @loomify.model.expert_count : index
+      %top = config.get @loomify.model.experts_per_token : index
+      %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_experts(%layer) : (index) -> (index, index, index, index, index, index)
+      %router = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<[%experts]x[%hidden]xf32>
+      %gate = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<[%gb]xi8>
+      %up = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<[%ub]xi8>
+      %down = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<[%db]xi8>
+      template.apply<@llm.ffn.direct_routed>(%rows, %hidden, %width, %experts, %top, %gt, %ut, %dt, %gb, %ub, %db, %count, %normal, %router, %gate, %up, %down, %result) : (index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%experts]x[%hidden]xf32>, view<[%gb]xi8>, view<[%ub]xi8>, view<[%db]xi8>, buffer)
+    }
     %shared_width, %sgt, %sut, %sdt, %sgb, %sub, %sdb = func.call pure @loomify.config.layer_shared_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
     %shared_gate = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<[%sgb]xi8>
     %shared_up = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<[%sub]xi8>

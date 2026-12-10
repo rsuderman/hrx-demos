@@ -22,9 +22,9 @@ template.def<@llm.routing.renormalize_selected> device @llm_routing_renormalize_
   template.return %yes : i1
 }
 
-template.decl @llm.routing.select_softmax_topk(%tokens: index, %token: index, %cE: index, %topk: index, %lg: buffer, %ids: buffer, %wts: buffer)
+template.decl @llm.routing.select_softmax_topk(%tokens: index, %token: index, %cE: index, %topk: index, %lg: buffer, %bias: buffer, %corrected: i1, %ids: buffer, %wts: buffer)
 
-template.def<@llm.routing.select_softmax_topk> device @llm_routing_select_softmax_topk(%tokens: index, %token: index, %cE: index, %topk: index, %lg: buffer, %ids: buffer, %wts: buffer) {
+template.def<@llm.routing.select_softmax_topk> device @llm_routing_select_softmax_topk(%tokens: index, %token: index, %cE: index, %topk: index, %lg: buffer, %bias: buffer, %corrected: i1, %ids: buffer, %wts: buffer) {
   %zero = index.constant 0 : offset
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
@@ -33,7 +33,10 @@ template.def<@llm.routing.select_softmax_topk> device @llm_routing_select_softma
   %t0 = kernel.workitem.id<x> : index
   %tb = index.assume %t0 [range(%t0, 0, 255)] : index
   %in_range = index.cmp ult, %tb, %cE : index
-  %removed = scalar.constant -3.0000000000000001e+38 : f32
+  %plain_removed = scalar.constant -3.0000000000000001e+38 : f32
+  // A finite correction bias can rank an expert below the plain sentinel.
+  %biased_removed = scalar.constant -inf : f32
+  %removed = scf.select %corrected, %biased_removed, %plain_removed : f32
   // Donor used the ranking sentinel as padding for max(logits), which can
   // dominate finite logits below -3e38. Only padding uses F32 lowest here;
   // normalized probability ranking/removal retains the donor sentinel.
@@ -53,13 +56,26 @@ template.def<@llm.routing.select_softmax_topk> device @llm_routing_select_softma
   %lex_in = scf.select %in_range, %lex, %zero_f : f32
   %lden = kernel.workgroup.reduce<addf> %lex_in : f32
   %prob = scalar.divf %lex_in, %lden : f32
-  %score0 = scf.select %in_range, %prob, %removed : f32
+  %rank = scf.if %corrected -> (f32) {
+    %score = scf.if %in_range -> (f32) {
+      %bias_view = buffer.view %bias[%zero] : buffer -> view<[%cE]xf32>
+      %delta = view.load %bias_view[%tb] : view<[%cE]xf32> -> f32
+      %adjusted = scalar.addf %prob, %delta : f32
+      scf.yield %adjusted : f32
+    } else {
+      scf.yield %removed : f32
+    }
+    scf.yield %score : f32
+  } else {
+    %plain_score = scf.select %in_range, %prob, %removed : f32
+    scf.yield %plain_score : f32
+  }
   %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]x[%topk]xi32>
   %wts_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x[%topk]xf32>
   %t32 = index.cast %tb : index to i32
   %big_id = scalar.constant 1000000 : i32
   %minus1 = scalar.constant -1 : i32
-  %rest, %total, %my_w, %my_k = scf.for %round = [%c0 to %topk step %c1](%sc = %score0 : f32, %sum = %zero_f : f32, %mw = %zero_f : f32, %mk = %minus1 : i32) -> (f32, f32, f32, i32) {
+  %rest, %total, %my_w, %my_k = scf.for %round = [%c0 to %topk step %c1](%sc = %rank : f32, %sum = %zero_f : f32, %mw = %zero_f : f32, %mk = %minus1 : i32) -> (f32, f32, f32, i32) {
     %best = kernel.workgroup.reduce<maxnumf> %sc : f32
     %is_best = scalar.cmpf oeq, %sc, %best : f32
     %cand = scf.select %is_best, %t32, %big_id : i32
@@ -98,11 +114,9 @@ template.def<@llm.routing.select_softmax_topk> device @llm_routing_select_softma
   template.return
 }
 
-kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_topk(%tokens: index, %experts: index, %width: index, %topk: index) {
-  %c1 = index.constant 1 : index
-  %c256 = index.constant 256 : index
-  kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
-} launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer) {
+template.decl @llm.routing.softmax_topk_body(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %x: buffer, %w: buffer, %bias: buffer, %corrected: i1, %count: buffer, %ids: buffer, %wts: buffer)
+
+template.def<@llm.routing.softmax_topk_body> device @llm_routing_softmax_topk_body(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %x: buffer, %w: buffer, %bias: buffer, %corrected: i1, %count: buffer, %ids: buffer, %wts: buffer) {
   %width = index.assume %width_arg [range(%width_arg, 2048, 4096), multiple_of(%width_arg, 256)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 512)] : index
   %topk = index.assume %topk_arg [range(%topk_arg, 4, 8), multiple_of(%topk_arg, 2)] : index
@@ -127,7 +141,7 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_topk(%tokens
     }
 
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-    template.apply<@llm.routing.select_softmax_topk>(%tokens, %token, %cE, %topk, %lg, %ids, %wts) : (index, index, index, index, buffer, buffer, buffer)
+    template.apply<@llm.routing.select_softmax_topk>(%tokens, %token, %cE, %topk, %lg, %bias, %corrected, %ids, %wts) : (index, index, index, index, buffer, buffer, i1, buffer, buffer)
   } else {
     %tid_inactive = kernel.workitem.id<x> : index
     %writer_inactive = index.cmp ult, %tid_inactive, %topk : index
@@ -141,6 +155,26 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_topk(%tokens
       view.store %zf_inactive, %wt_inactive[%token, %tid_inactive] : f32, view<[%tokens]x[%topk]xf32>
     }
   }
+  template.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_topk(%tokens: index, %experts: index, %width: index, %topk: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %x: buffer, %w: buffer, %count: buffer, %ids: buffer, %wts: buffer) {
+  %corrected = scalar.constant false : i1
+  template.apply<@llm.routing.softmax_topk_body>(%tokens_arg, %experts_arg, %width_arg, %topk_arg, %x, %w, %w, %corrected, %count, %ids, %wts) : (index, index, index, index, buffer, buffer, buffer, i1, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_bias_topk(%tokens: index, %experts: index, %width: index, %topk: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%tokens_arg: index, %experts_arg: index, %width_arg: index, %topk_arg: index, %x: buffer, %w: buffer, %bias: buffer, %count: buffer, %ids: buffer, %wts: buffer) {
+  %corrected = scalar.constant true : i1
+  template.apply<@llm.routing.softmax_topk_body>(%tokens_arg, %experts_arg, %width_arg, %topk_arg, %x, %w, %bias, %corrected, %count, %ids, %wts) : (index, index, index, index, buffer, buffer, buffer, i1, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -204,7 +238,8 @@ kernel.def target(@llm.platform.target.wave32) @llm.routing.softmax_top8_paralle
     %complete = scalar.cmpi eq, %previous, %last : i32
     scf.if %complete {
       kernel.barrier<global> scope(workgroup) ordering(acquire)
-      template.apply<@llm.routing.select_softmax_topk>(%one, %zero, %expert_count, %topk, %logits, %ids, %weights) : (index, index, index, index, buffer, buffer, buffer)
+      %corrected = scalar.constant false : i1
+      template.apply<@llm.routing.select_softmax_topk>(%one, %zero, %expert_count, %topk, %logits, %logits, %corrected, %ids, %weights) : (index, index, index, index, buffer, buffer, i1, buffer, buffer)
       kernel.barrier<global> scope(workgroup) ordering(release)
       scf.if %leader {
         %reset = scalar.constant -32 : i32

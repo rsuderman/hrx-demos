@@ -630,6 +630,7 @@ cc_test(
     testonly = True,
     srcs = [
         "//lib/kernels/projection:f32_rows.loom",
+        "//lib/kernels/routing:softmax_top8.loom",
         "softmax.loom",
         "//lib/platforms/amdgpu/gfx11:targets.loom",
         "//lib/programs/ffn:routed_selection_sources",
@@ -653,6 +654,7 @@ cc_test(
 ) for mode in [
     "fixed",
     "projected",
+    "probability_corrected",
 ] for capacity in [
     1,
     17,
@@ -998,6 +1000,7 @@ _BATCHES = [
         ["softmax_" + mode + "_c" + str(c) for mode in [
             "fixed",
             "projected",
+            "probability_corrected",
         ] for c in [
             1,
             17,

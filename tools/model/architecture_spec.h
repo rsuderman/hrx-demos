@@ -110,6 +110,7 @@ struct RoutingSpec {
   bool allow_trivial_groups = false;
   bool shared_width_from_count = false;
   bool use_full_softmax_probabilities = false;
+  bool shared_decoder = false;
   bool width_from_feed_forward = false;
   bool swiglu_limits = false;
   const AllowedFormats &ExpertFormats() const;
@@ -133,6 +134,7 @@ struct DecoderGeometry {
 struct DecoderMixer {
   uint32_t shortconv_taps = 0;
   bool required_frequencies = false;
+  bool layer_adjacent_rope = false;
   bool require_all_tensors = false;
   bool decision_policy = false;
   bool gated_delta = false;
