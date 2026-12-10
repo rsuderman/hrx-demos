@@ -47,6 +47,7 @@ filegroup(
     srcs = [
         "matrix_swiglu.loom",
         "//lib/kernels/normalization:post_add_f32_singleton.loom",
+        "//lib/kernels/normalization:post_add_q8.loom",
         "//lib/kernels/projection:rmsnorm_scaled_f16.loom",
     ],
 )

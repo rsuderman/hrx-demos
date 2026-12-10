@@ -3662,12 +3662,13 @@ TEST_P(LinkedConfigTest, Qwen2GroupedDecodeRequiresTunedGqa7Geometry) {
     uint64_t hidden;
     uint64_t context;
     bool grouped;
+    bool split_norm;
   };
   for (const auto &route : {
-           Route{"amdgpu:gfx1151", 3584, 2048, true},
-           Route{"amdgpu:gfx11-generic", 3584, 2048, false},
-           Route{"amdgpu:gfx1151", 4096, 2048, false},
-           Route{"amdgpu:gfx1151", 3584, 256, false},
+           Route{"amdgpu:gfx1151", 3584, 2048, true, true},
+           Route{"amdgpu:gfx11-generic", 3584, 2048, false, false},
+           Route{"amdgpu:gfx1151", 4096, 2048, false, true},
+           Route{"amdgpu:gfx1151", 3584, 256, false, true},
        }) {
     SCOPED_TRACE(std::string(route.platform) + "/" +
                  std::to_string(route.hidden) + "/" +
@@ -3693,6 +3694,23 @@ TEST_P(LinkedConfigTest, Qwen2GroupedDecodeRequiresTunedGqa7Geometry) {
         << error;
     Module module(raw, loomc_module_release);
     const auto text = Text(module.get());
+    const auto start = text.find("@generated.qwen2_decode_epoch(");
+    ASSERT_NE(start, std::string::npos);
+    const auto end = text.find("\n}", start);
+    ASSERT_NE(end, std::string::npos);
+    const std::string_view decode(text.data() + start, end - start);
+    EXPECT_EQ(decode.find("kernel.launch @llm.rmsnorm.decoder_split_q8[") !=
+                  std::string::npos,
+              route.split_norm);
+    if (route.split_norm) {
+      EXPECT_EQ(decode.find("kernel.launch @llm.platform.projection."
+                            "pack_split_q8_pair["),
+                std::string::npos);
+      EXPECT_NE(decode.find("blk.{}.attn_q.bias"), std::string::npos);
+      EXPECT_NE(decode.find("blk.{}.attn_k.bias"), std::string::npos);
+      EXPECT_NE(decode.find("blk.{}.attn_v.bias"), std::string::npos);
+    }
+
     EXPECT_EQ(
         text.find("kernel.launch @llm.platform.attention.decode_state[") !=
             std::string::npos,

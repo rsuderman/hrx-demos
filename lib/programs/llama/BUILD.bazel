@@ -16,7 +16,6 @@ filegroup(
     name = "implementation_sources",
     srcs = _PROGRAM_SOURCES + [
         "//lib/serving:model_config.loom",
-        "//lib/kernels/normalization:post_add_q8.loom",
         "//lib/programs/output:configured_norm.loom",
         "//lib/programs/output:last_greedy.loom",
     ],

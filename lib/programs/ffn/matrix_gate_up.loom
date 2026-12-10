@@ -196,9 +196,17 @@ template.decl @llm.projection.regular_pair(%C: index, %K: index, %N: index, %gt:
 
 func.decl pure @llm.platform.projection.split_q8_pair_eligible(%C: index, %K: index, %N: index, %gt: index, %ut: index) -> (i1)
 
-template.decl @llm.platform.projection.split_q8_gate_up_activation(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+template.decl @llm.platform.projection.split_q8_gate_up_input(%C: index, %K: index, %N: index, %gt: index, %ut: index, %GB: index, %UB: index, %policy: index, %geglu: i1, %clear: i1, %count: buffer, %prepared: i1, %input: buffer, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: buffer)
+
+template.decl @llm.projection.gated_dense_input(%prepared: i1, %arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer)
 
 template.def<@llm.projection.gated_dense> @llm_projection_gated_dense(%arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer) where [range(%arithmetic, 0, 1), range(%capacity, 1, 512)] {
+  %prepared = scalar.constant false : i1
+  template.apply<@llm.projection.gated_dense_input>(%prepared, %arithmetic, %capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %count, %input, %gate_weight, %up_weight, %output) : (i1, index, index, index, index, index, index, index, index, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.projection.gated_dense_input> @llm_projection_gated_dense_input(%prepared: i1, %arithmetic: index, %capacity: index, %input_width: index, %output_width: index, %gate_tag: index, %up_tag: index, %gate_bytes: index, %up_bytes: index, %count: buffer, %input: buffer, %gate_weight: view<[%gate_bytes]xi8>, %up_weight: view<[%up_bytes]xi8>, %output: buffer) where [range(%arithmetic, 0, 1), range(%capacity, 1, 512)] {
   %one = index.constant 1 : index
   %allowed = index.cmp eq, %arithmetic, %one : index
   %split_shape = func.call pure @llm.platform.projection.split_q8_pair_eligible(%capacity, %input_width, %output_width, %gate_tag, %up_tag) : (index, index, index, index, index) -> (i1)
@@ -211,7 +219,7 @@ template.def<@llm.projection.gated_dense> @llm_projection_gated_dense(%arithmeti
     %raw_prefix = index.constant 0 : index
     %swiglu = scalar.constant false : i1
     %clear = scalar.cmpi eq, %both_q4, %swiglu : i1
-    template.apply<@llm.platform.projection.split_q8_gate_up_activation>(%capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %raw_prefix, %swiglu, %clear, %count, %input, %gate_weight, %up_weight, %output) : (index, index, index, index, index, index, index, index, i1, i1, buffer, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
+    template.apply<@llm.platform.projection.split_q8_gate_up_input>(%capacity, %input_width, %output_width, %gate_tag, %up_tag, %gate_bytes, %up_bytes, %raw_prefix, %swiglu, %clear, %count, %prepared, %input, %gate_weight, %up_weight, %output) : (index, index, index, index, index, index, index, index, i1, i1, buffer, i1, buffer, view<[%gate_bytes]xi8>, view<[%up_bytes]xi8>, buffer)
   } else {
     %eligible = func.call pure @llm.projection.regular_pair_eligible(%capacity, %input_width, %output_width, %gate_tag, %up_tag) : (index, index, index, index, index) -> (i1)
     %allowed = index.cmp eq, %arithmetic, %one : index

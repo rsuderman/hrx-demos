@@ -6,20 +6,37 @@ command.decl @loomify.decoder.attention(%layer: index, %phase: index, %rows: ind
 
 command.decl @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer)
 
+template.decl @llm.decoder.attention_input_f32(%rows: index, %hidden: index, %epsilon: f32, %count: buffer, %residual: buffer, %gamma: view<[%hidden]xf32>) -> (buffer)
+
+template.def<@llm.decoder.attention_input_f32> @llm_decoder_attention_input_f32(%rows: index, %hidden: index, %epsilon: f32, %count: buffer, %residual: buffer, %gamma: view<[%hidden]xf32>) -> (buffer) {
+  %word = index.constant 4 : offset
+  %elements = index.mul %rows, %hidden : index
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %normalized = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normalized) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  template.return %normalized : buffer
+}
+
+template.decl @llm.decoder.attention_input(%layer: index, %rows: index, %hidden: index, %epsilon: f32, %count: buffer, %residual: buffer, %gamma: view<[%hidden]xf32>) -> (i1, buffer)
+
+template.def<@llm.decoder.attention_input> @llm_decoder_attention_input_default(%layer: index, %rows: index, %hidden: index, %epsilon: f32, %count: buffer, %residual: buffer, %gamma: view<[%hidden]xf32>) -> (i1, buffer) {
+  %no = scalar.constant false : i1
+  %input = template.apply<@llm.decoder.attention_input_f32>(%rows, %hidden, %epsilon, %count, %residual, %gamma) : (index, index, f32, buffer, buffer, view<[%hidden]xf32>) -> (buffer)
+  template.return %no, %input : i1, buffer
+}
+
 command.def @loomify.decoder.layer(%layer: index, %phase: index, %rows: index, %control_origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %hidden = config.get @loomify.model.hidden_size : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
-  %word = index.constant 4 : offset
   %gamma = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<[%hidden]xf32>
-  %normalized_elements = index.mul %rows, %hidden : index
-  %normalized_bytes = index.scale %normalized_elements, %word : index, offset -> offset
-  %normalized = buffer.alloca<global> align(256) %normalized_bytes : buffer
-  kernel.launch @llm.decoder.rmsnorm_active[%rows, %hidden](%rows, %hidden, %epsilon, %count, %residual, %gamma, %normalized) : [index, index](index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
-  template.apply<@llm.decoder.attention_ffn>(%layer, %phase, %rows, %control_origin, %parameters, %normalized, %residual, %count, %epoch, %map, %cache) : (index, index, index, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  %packed, %input = template.apply<@llm.decoder.attention_input>(%layer, %rows, %hidden, %epsilon, %count, %residual, %gamma) : (index, index, index, f32, buffer, buffer, view<[%hidden]xf32>) -> (i1, buffer)
+  template.apply<@llm.decoder.attention_ffn_input>(%layer, %phase, %rows, %control_origin, %packed, %parameters, %input, %residual, %count, %epoch, %map, %cache) : (index, index, index, offset, i1, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
 template.decl @llm.decoder.attention_ffn(%layer: index, %phase: index, %rows: index, %control_origin: offset, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+template.decl @llm.decoder.attention_ffn_input(%layer: index, %phase: index, %rows: index, %control_origin: offset, %packed: i1, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
 
 template.decl @llm.decoder.attention_ffn_separate(%layer: index, %phase: index, %rows: index, %control_origin: offset, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
 
@@ -31,5 +48,10 @@ template.def<@llm.decoder.attention_ffn_separate> @llm_decoder_attention_ffn_sep
 
 template.def<@llm.decoder.attention_ffn> @llm_decoder_attention_ffn_default(%layer: index, %phase: index, %rows: index, %control_origin: offset, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
   template.apply<@llm.decoder.attention_ffn_separate>(%layer, %phase, %rows, %control_origin, %parameters, %normalized, %residual, %count, %epoch, %map, %cache) : (index, index, index, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+template.def<@llm.decoder.attention_ffn_input> @llm_decoder_attention_ffn_input_default(%layer: index, %phase: index, %rows: index, %control_origin: offset, %packed: i1, %parameters: buffer, %normalized: buffer, %residual: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer) {
+  template.apply<@llm.decoder.attention_ffn>(%layer, %phase, %rows, %control_origin, %parameters, %normalized, %residual, %count, %epoch, %map, %cache) : (index, index, index, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   template.return
 }

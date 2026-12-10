@@ -75,3 +75,50 @@ kernel.def @llm.rmsnorm.post_add_split_q8(%width: index) {
   }
   kernel.return
 }
+
+// Fuse the strict decoder RMS and packet producer after a projection that
+// already accumulated into residual. No additional residual write is needed.
+kernel.def @llm.rmsnorm.decoder_split_q8(%width: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%width_arg: index, %epsilon: f32, %count: buffer, %residual: buffer, %gamma: buffer, %packed: buffer) {
+  %width = index.assume %width_arg [range(%width_arg, 256, 4096), multiple_of(%width_arg, 256)] : index
+  %one = index.constant 1 : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %block = index.constant 32 : index
+  %strict = index.constant 2 : index
+  %groups = index.div %width, %block : index
+  %lane = kernel.workitem.id<x> : index
+  %writer = index.cmp ult, %lane, %groups : index
+  %live = func.call @llm.platform.projection.split_q8_pair_active(%zero, %one, %strict, %count) : (index, index, index, buffer) -> (i1)
+  %zeros = vector.splatf 0.0 : vector<32xf32>
+  %values = scf.if %live -> (vector<32xf32>) {
+    %row = buffer.view %residual[%origin] : buffer -> view<[%one]x[%width]xf32>
+    %width32 = index.cast %width : index to i32
+    %divisor = scalar.uitofp %width32 : i32 to f32
+    %inverse = template.apply<@llm.rmsnorm.row_inverse>(%width, %divisor, %one, %zero, %epsilon, %row) : (index, f32, index, index, f32, view<[%one]x[%width]xf32>) -> (f32)
+    %normalized = scf.if %writer -> (vector<32xf32>) {
+      %group = index.assume %lane [lt(%lane, %groups)] : index
+      %input = buffer.view %residual[%origin] : buffer -> view<[%groups]x32xf32>
+      %weights = buffer.view %gamma[%origin] : buffer -> view<[%groups]x32xf32>
+      %value = vector.load %input[%group, %zero] : view<[%groups]x32xf32> -> vector<32xf32>
+      %weight = vector.load %weights[%group, %zero] : view<[%groups]x32xf32> -> vector<32xf32>
+      %scale = vector.splat %inverse : vector<32xf32>
+      %unit = vector.mulf<nnan|ninf|nsz> %value, %scale : vector<32xf32>
+      %weighted = vector.mulf<nnan|ninf|nsz> %unit, %weight : vector<32xf32>
+      scf.yield %weighted : vector<32xf32>
+    } else {
+      scf.yield %zeros : vector<32xf32>
+    }
+    scf.yield %normalized : vector<32xf32>
+  } else {
+    scf.yield %zeros : vector<32xf32>
+  }
+  scf.if %writer {
+    %group = index.assume %lane [lt(%lane, %groups)] : index
+    func.call @llm.quantization.split_q8.pack_values(%one, %width, %zero, %group, %values, %packed) : (index, index, index, index, vector<32xf32>, buffer)
+  }
+  kernel.return
+}

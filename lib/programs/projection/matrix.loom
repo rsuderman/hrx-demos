@@ -637,7 +637,50 @@ func.def pure inline @llm.projection.singleton_qkv_split_shape(%capacity: index,
   func.return %eligible : i1
 }
 
+func.def public pure inline @llm.projection.singleton_qkv_split_eligible(%capacity: index, %input_width: index, %query_width: index, %kv_width: index, %query_tag: index, %key_tag: index, %value_tag: index, %query_bytes: index, %key_bytes: index, %value_bytes: index) -> (i1) {
+  %singleton = config.get @llm.platform.projection.singleton_qkv : index
+  %one = index.constant 1 : index
+  %q4 = index.constant 12 : index
+  %q6 = index.constant 14 : index
+  %block = index.constant 256 : index
+  %q4_block_bytes = index.constant 144 : index
+  %q6_block_bytes = index.constant 210 : index
+  %target_ok = index.cmp eq, %singleton, %one : index
+  %q4_query = index.cmp eq, %query_tag, %q4 : index
+  %q4_key = index.cmp eq, %key_tag, %q4 : index
+  %q4_value = index.cmp eq, %value_tag, %q4 : index
+  %q6_value = index.cmp eq, %value_tag, %q6 : index
+  %blocks = index.div %input_width, %block : index
+  %q4_row_bytes = index.mul %blocks, %q4_block_bytes : index
+  %q6_row_bytes = index.mul %blocks, %q6_block_bytes : index
+  %query_extent = index.mul %query_width, %q4_row_bytes : index
+  %key_extent = index.mul %kv_width, %q4_row_bytes : index
+  %value_row_bytes = scf.select %q6_value, %q6_row_bytes, %q4_row_bytes : index
+  %value_extent = index.mul %kv_width, %value_row_bytes : index
+  %query_ok = index.cmp eq, %query_bytes, %query_extent : index
+  %key_ok = index.cmp eq, %key_bytes, %key_extent : index
+  %value_ok = index.cmp eq, %value_bytes, %value_extent : index
+  %qk_type = scalar.andi %q4_query, %q4_key : i1
+  %qk_size = scalar.andi %query_ok, %key_ok : i1
+  %sizes = scalar.andi %qk_size, %value_ok : i1
+  %split_value = scalar.ori %q4_value, %q6_value : i1
+  %split_types = scalar.andi %qk_type, %split_value : i1
+  %split_storage = scalar.andi %split_types, %sizes : i1
+  %split_shape = func.call pure @llm.projection.singleton_qkv_split_shape(%capacity, %input_width, %query_width, %kv_width) : (index, index, index, index) -> (i1)
+  %split_target = scalar.andi %target_ok, %split_shape : i1
+  %split_qkv = scalar.andi %split_target, %split_storage : i1
+  func.return %split_qkv : i1
+}
+
+template.decl @llm.projection.matrix_qkv_input(%prepacked: i1, %capacity: index, %input_width: index, %query_width: index, %kv_width: index, %query_tag: index, %key_tag: index, %value_tag: index, %query_bytes: index, %key_bytes: index, %value_bytes: index, %count: buffer, %input: buffer, %query_weight: view<[%query_bytes]xi8>, %key_weight: view<[%key_bytes]xi8>, %value_weight: view<[%value_bytes]xi8>, %query: buffer, %key: buffer, %value: buffer)
+
 template.def<@llm.projection.matrix_qkv> @llm_projection_matrix_qkv_regular(%capacity: index, %input_width: index, %query_width: index, %kv_width: index, %query_tag: index, %key_tag: index, %value_tag: index, %query_bytes: index, %key_bytes: index, %value_bytes: index, %count: buffer, %input: buffer, %query_weight: view<[%query_bytes]xi8>, %key_weight: view<[%key_bytes]xi8>, %value_weight: view<[%value_bytes]xi8>, %query: buffer, %key: buffer, %value: buffer) where [range(%capacity, 1, 512)] {
+  %prepacked = scalar.constant false : i1
+  template.apply<@llm.projection.matrix_qkv_input>(%prepacked, %capacity, %input_width, %query_width, %kv_width, %query_tag, %key_tag, %value_tag, %query_bytes, %key_bytes, %value_bytes, %count, %input, %query_weight, %key_weight, %value_weight, %query, %key, %value) : (i1, index, index, index, index, index, index, index, index, index, index, buffer, buffer, view<[%query_bytes]xi8>, view<[%key_bytes]xi8>, view<[%value_bytes]xi8>, buffer, buffer, buffer)
+  template.return
+}
+
+template.def<@llm.projection.matrix_qkv_input> @llm_projection_matrix_qkv_input(%prepacked: i1, %capacity: index, %input_width: index, %query_width: index, %kv_width: index, %query_tag: index, %key_tag: index, %value_tag: index, %query_bytes: index, %key_bytes: index, %value_bytes: index, %count: buffer, %input: buffer, %query_weight: view<[%query_bytes]xi8>, %key_weight: view<[%key_bytes]xi8>, %value_weight: view<[%value_bytes]xi8>, %query: buffer, %key: buffer, %value: buffer) where [range(%capacity, 1, 512)] {
   %singleton = config.get @llm.platform.projection.singleton_qkv : index
   %one = index.constant 1 : index
   %k1536 = index.constant 1536 : index
@@ -686,12 +729,7 @@ template.def<@llm.projection.matrix_qkv> @llm_projection_matrix_qkv_regular(%cap
   %schedule = scalar.andi %target_ok, %single : i1
   %geometry = scalar.andi %input_ok, %schedule : i1
   %fused = scalar.andi %storage, %geometry : i1
-  %split_value = scalar.ori %q4_value, %q6_value : i1
-  %split_types = scalar.andi %qk_type, %split_value : i1
-  %split_storage = scalar.andi %split_types, %sizes : i1
-  %split_shape = func.call pure @llm.projection.singleton_qkv_split_shape(%capacity, %input_width, %query_width, %kv_width) : (index, index, index, index) -> (i1)
-  %split_target = scalar.andi %target_ok, %split_shape : i1
-  %split_qkv = scalar.andi %split_target, %split_storage : i1
+  %split_qkv = func.call pure @llm.projection.singleton_qkv_split_eligible(%capacity, %input_width, %query_width, %kv_width, %query_tag, %key_tag, %value_tag, %query_bytes, %key_bytes, %value_bytes) : (index, index, index, index, index, index, index, index, index, index) -> (i1)
   scf.if %fused {
     %packet_bytes = index.constant 1920 : offset
     %packet = buffer.alloca<global> align(256) %packet_bytes : buffer
@@ -700,15 +738,20 @@ template.def<@llm.projection.matrix_qkv> @llm_projection_matrix_qkv_regular(%cap
     kernel.launch @llm.projection.singleton_qkv_k1536[%query_width, %kv_width, %kv_width, %one](%query_width, %kv_width, %kv_width, %one, %overwrite, %packet, %query_weight, %key_weight, %value_weight, %query, %key, %value, %q6_value, %count) : [index, index, index, index](index, index, index, index, i32, buffer, view<[%query_bytes]xi8>, view<[%key_bytes]xi8>, view<[%value_bytes]xi8>, buffer, buffer, buffer, i1, buffer)
   } else {
     scf.if %split_qkv {
-      %group = index.constant 32 : index
-      %packet = index.constant 40 : offset
-      %groups = index.div %input_width, %group : index
-      %packed_bytes = index.scale %groups, %packet : index, offset -> offset
-      %packed = buffer.alloca<global> align(256) %packed_bytes : buffer
       %overwrite = scalar.constant 0 : i32
       %dynamic = scalar.constant -1 : i32
       %strict = scalar.constant true : i1
-      kernel.launch @llm.platform.projection.pack_split_q8_singleton[%input_width](%input_width, %dynamic, %strict, %count, %input, %packed) : [index](index, i32, i1, buffer, buffer, buffer)
+      %packed = scf.if %prepacked -> (buffer) {
+        scf.yield %input : buffer
+      } else {
+        %group = index.constant 32 : index
+        %packet = index.constant 40 : offset
+        %groups = index.div %input_width, %group : index
+        %packed_bytes = index.scale %groups, %packet : index, offset -> offset
+        %storage = buffer.alloca<global> align(256) %packed_bytes : buffer
+        kernel.launch @llm.platform.projection.pack_split_q8_singleton[%input_width](%input_width, %dynamic, %strict, %count, %input, %storage) : [index](index, i32, i1, buffer, buffer, buffer)
+        scf.yield %storage : buffer
+      }
       template.apply<@llm.platform.projection.split_q8_packed_project>(%query_tag, %input_width, %query_width, %query_bytes, %overwrite, %dynamic, %strict, %count, %packed, %query_weight, %query) : (index, index, index, index, i32, i32, i1, buffer, buffer, view<[%query_bytes]xi8>, buffer)
       template.apply<@llm.platform.projection.split_q8_packed_project>(%key_tag, %input_width, %kv_width, %key_bytes, %overwrite, %dynamic, %strict, %count, %packed, %key_weight, %key) : (index, index, index, index, i32, i32, i1, buffer, buffer, view<[%key_bytes]xi8>, buffer)
       template.apply<@llm.platform.projection.split_q8_packed_project>(%value_tag, %input_width, %kv_width, %value_bytes, %overwrite, %dynamic, %strict, %count, %packed, %value_weight, %value) : (index, index, index, index, i32, i32, i1, buffer, buffer, view<[%value_bytes]xi8>, buffer)
