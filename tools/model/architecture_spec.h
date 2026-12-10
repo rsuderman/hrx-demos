@@ -12,6 +12,7 @@ struct AttentionSpec {
   AttentionGeometry geometry = AttentionGeometry::kOrdinary;
   bool qkv_bias = false;
   bool head_norm = false;
+  bool projection_norm = false;
 };
 enum class DecoderRotary { kPlain, kYarn, kTemperature, kLongRope, kAdjacent };
 enum class WindowPattern {
@@ -50,6 +51,9 @@ struct NormSpec {
   const char *output_suffix = nullptr;
   // Absent uses source metadata; present is the authored numerical policy.
   std::optional<double> epsilon;
+  bool post_only = false;
+
+  bool HasPostBranchNorms() const { return sandwich || post_only; }
 };
 struct DecoderLayout {
   const char *qkv_role = nullptr;
@@ -93,6 +97,8 @@ struct RoutingSpec {
   double corrected_scale = 2.5;
   bool allow_trivial_groups = false;
   bool shared_width_from_count = false;
+  bool use_full_softmax_probabilities = false;
+  bool width_from_feed_forward = false;
   const AllowedFormats &ExpertFormats() const;
 };
 

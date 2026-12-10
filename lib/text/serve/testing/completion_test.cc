@@ -793,6 +793,36 @@ TEST_F(CompletionTest,
   EXPECT_EQ(Render(valid), "0");
 }
 
+TEST_F(CompletionTest, LoopGenerationAndTerminalWhitespaceKeepExactReflow) {
+  constexpr std::string_view source =
+      "{% for m in messages %}{% if m.role == 'assistant' %}"
+      "{% if not loop.last %}{{ '<assistant>' + m.content + '</turn>' + '\n' }}"
+      "{% else %}{{ '<assistant>' + m.content + '</turn>' }}{% endif %}"
+      "{% else %}{{ '<user>' + m.content + '</turn>' }}{% endif %}"
+      "{% if loop.last and add_generation_prompt %}{{ '<assistant>' }}"
+      "{% endif %}{% endfor %}";
+  ASSERT_NO_FATAL_FAILURE(PrepareReflow(source));
+  EXPECT_EQ(
+      Render(
+          R"({"messages":[{"role":"user","content":"Hi"}],"add_generation_prompt":true})"),
+      "0");
+  EXPECT_EQ(
+      Render(
+          R"({"messages":[{"role":"assistant","content":"Prior"}],"add_generation_prompt":false})"),
+      "8");
+}
+
+TEST_F(CompletionTest, LoopGenerationPreservesThePriorMessageTrailingBytes) {
+  constexpr std::string_view source =
+      "{% for m in messages %}"
+      "{{ '<' + m.role + '>' + m.content + '</turn>' }}"
+      "{% if loop.last and add_generation_prompt %}{{ '<assistant>' }}"
+      "{% endif %} \n{% endfor %}";
+  ASSERT_NO_FATAL_FAILURE(Prepare(source, "Hello", "", "", 0));
+  EXPECT_EQ(Render(R"({"messages":[{"role":"user","content":"Hi"}]})"),
+            "<user>Hi</turn> \n<assistant>Hello</turn> \n");
+}
+
 TEST_F(CompletionTest, ReflowBranchOnlyDefinitionsKeepMissingInputFailureLazy) {
   const std::string source =
       "{% if flag %}{% set word='defined' %}{% endif %}{{ word + '!' }}" +

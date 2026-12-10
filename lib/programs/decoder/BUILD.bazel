@@ -9,6 +9,7 @@ exports_files([
     "layer.loom",
     "ffn.loom",
     "scaled_ffn.loom",
+    "postnorm_layer.loom",
     "routed_ffn.loom",
     "dense_ffn.loom",
     "attention_workspace.loom",

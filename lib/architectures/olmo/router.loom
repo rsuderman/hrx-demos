@@ -1,0 +1,8 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+template.decl @llm.routing.renormalize_selected() -> (i1)
+
+template.def<@llm.routing.renormalize_selected> device priority(10) @llm_routing_keep_full_softmax() -> (i1) {
+  %no = scalar.constant false : i1
+  template.return %no : i1
+}

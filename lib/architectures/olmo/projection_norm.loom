@@ -1,0 +1,26 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+template.decl @llm.decoder.prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer)
+
+kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%row_count: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.prepare_plain_qk_h128(%rows: index, %heads: index) launch(%capacity: index, %rope_log_step: f32, %rope_enabled: i1, %adjacent_layout: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %output: buffer)
+
+template.def<@llm.decoder.prepare_qkv> @llm_decoder_prepare_normalized_projections(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer) where [range(%rows, 1, 512)] {
+  %word = index.constant 4 : offset
+  %q_elements = index.mul %rows, %qwidth : index
+  %k_elements = index.mul %rows, %kv : index
+  %q_bytes = index.scale %q_elements, %word : index, offset -> offset
+  %k_bytes = index.scale %k_elements, %word : index, offset -> offset
+  %normalized_q = buffer.alloca<global> align(256) %q_bytes : buffer
+  %normalized_k = buffer.alloca<global> align(256) %k_bytes : buffer
+  %qn = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%qwidth]xf32>
+  %kn = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%kv]xf32>
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %qwidth](%rows, %qwidth, %epsilon, %count, %q, %qn, %normalized_q) : [index, index](index, index, f32, buffer, buffer, view<[%qwidth]xf32>, buffer)
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %kv](%rows, %kv, %epsilon, %count, %k, %kn, %normalized_k) : [index, index](index, index, f32, buffer, buffer, view<[%kv]xf32>, buffer)
+  %enabled = scalar.constant true : i1
+  %adjacent = scalar.constant false : i1
+  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %qh](%capacity, %rope_step, %enabled, %adjacent, %control_origin, %epoch, %normalized_q, %query) : [index, index](index, f32, i1, i1, offset, buffer, buffer, buffer)
+  kernel.launch @llm.decoder.prepare_plain_qk_h128[%rows, %kh](%capacity, %rope_step, %enabled, %adjacent, %control_origin, %epoch, %normalized_k, %key) : [index, index](index, f32, i1, i1, offset, buffer, buffer, buffer)
+  template.return
+}

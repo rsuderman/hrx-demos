@@ -26,7 +26,37 @@ _ORDINARY_ROUTED_DEPS = _ORDINARY_DECODER_BASE_DEPS + [
     "//lib/programs/ffn:rms_routed_sources",
 ] + _ORDINARY_COMMON_TAIL
 
+_PROJECTION_NORMALIZED_DECODER = [
+    "//lib/architectures/olmo:projection_norm.loom",
+    "//lib/programs/decoder:model.loom",
+    "//lib/programs/decoder:implementation_sources",
+    "//lib/programs/output:configured_norm.loom",
+    "//lib/programs/output:last_greedy.loom",
+    "//lib/kernels/embedding:ordinary_f32_sources",
+    "//lib/kernels/publication:epoch_two_stops.loom",
+]
+
 ASSEMBLIES = [
+    ordinary_assembly(
+        family = "olmo2",
+        resource_stem = "Olmo2",
+        unsupported = "OLMo2 requires the causal post-normalized text decoder",
+        architecture_srcs = _PROJECTION_NORMALIZED_DECODER + [
+            "//lib/programs/decoder:postnorm_layer.loom",
+        ],
+        implementation_srcs = _ORDINARY_DENSE_DEPS,
+    ),
+    ordinary_assembly(
+        family = "olmoe",
+        resource_stem = "Olmoe",
+        unsupported = "OLMoE requires the supported full-softmax routed text decoder",
+        architecture_srcs = _PROJECTION_NORMALIZED_DECODER + [
+            "//lib/architectures/olmo:router.loom",
+            "//lib/programs/decoder:layer.loom",
+            "//lib/programs/decoder:routed_ffn.loom",
+        ],
+        implementation_srcs = _ORDINARY_ROUTED_DEPS,
+    ),
     ordinary_assembly(
         family = "inkling2_loop",
         publisher_symbol = "inkling2_loop_publish_epoch_id",

@@ -13,6 +13,13 @@ func.decl @llm.experts.active(%rows: index, %multiplier: index, %row: index, %co
 
 target.decl @llm.platform.target.wave32
 
+template.decl @llm.routing.renormalize_selected() -> (i1)
+
+template.def<@llm.routing.renormalize_selected> device @llm_routing_renormalize_selected() -> (i1) {
+  %yes = scalar.constant true : i1
+  template.return %yes : i1
+}
+
 template.decl @llm.routing.select_softmax_topk(%tokens: index, %token: index, %cE: index, %topk: index, %lg: buffer, %ids: buffer, %wts: buffer)
 
 template.def<@llm.routing.select_softmax_topk> device @llm_routing_select_softmax_topk(%tokens: index, %token: index, %cE: index, %topk: index, %lg: buffer, %ids: buffer, %wts: buffer) {
@@ -77,7 +84,13 @@ template.def<@llm.routing.select_softmax_topk> device @llm_routing_select_softma
   scf.if %writer {
     %kb = scalar.assume %my_k [range(%my_k, 0, 7)] : i32
     %bk = index.cast %kb : i32 to index
-    %wn = func.call @llm.routing.normalize_selected(%my_w, %total) : (f32, f32) -> (f32)
+    %renormalize = template.apply<@llm.routing.renormalize_selected>() : () -> (i1)
+    %wn = scf.if %renormalize -> (f32) {
+      %normalized = func.call @llm.routing.normalize_selected(%my_w, %total) : (f32, f32) -> (f32)
+      scf.yield %normalized : f32
+    } else {
+      scf.yield %my_w : f32
+    }
     view.store %wn, %wts_view[%token, %bk] : f32, view<[%tokens]x[%topk]xf32>
   }
   template.return

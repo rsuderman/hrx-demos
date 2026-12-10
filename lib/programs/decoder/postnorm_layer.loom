@@ -1,0 +1,59 @@
+// Copyright 2026 AMD ROCm Software
+// SPDX-License-Identifier: MIT
+// Apply RMS to each branch result before it joins the residual.
+config.decl @loomify.model.hidden_size : index
+
+config.decl @loomify.model.rms_epsilon : f32
+
+func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
+
+func.decl pure @llm.projection.matrix_output_rows(%capacity: index) -> (index)
+
+kernel.decl @llm.decoder.rmsnorm_active(%rows: index, %width: index) launch(%row_count: index, %width_arg: index, %epsilon: f32, %count: buffer, %input: buffer, %gamma: buffer, %output: buffer)
+
+kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %source: buffer, %residual: buffer)
+
+command.decl @loomify.decoder.attention_body(%layer: index, %phase: index, %rows: index, %origin: offset, %projection_only: i1) launch(%parameters: buffer, %input: buffer, %output: buffer, %count: buffer, %epoch: buffer, %map: buffer, %cache: buffer)
+
+template.decl @llm.projection.matrix(%rows: index, %input_width: index, %output_width: index, %tag: index, %weight_bytes: index, %count: buffer, %input: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.decl @llm.projection.gated_matrix(%rows: index, %input_width: index, %output_width: index, %gt: index, %ut: index, %gb: index, %ub: index, %count: buffer, %input: buffer, %gate: view<[%gb]xi8>, %up: view<[%ub]xi8>, %output: buffer)
+
+template.decl @llm.decoder.rms_residual(%rows: index, %width: index, %epsilon: f32, %count: buffer, %branch: buffer, %gamma: view<[%width]xf32>, %residual: buffer)
+
+template.def<@llm.decoder.rms_residual> @llm_decoder_rms_residual(%rows: index, %width: index, %epsilon: f32, %count: buffer, %branch: buffer, %gamma: view<[%width]xf32>, %residual: buffer) {
+  %word = index.constant 4 : offset
+  %elements = index.mul %rows, %width : index
+  %bytes = index.scale %elements, %word : index, offset -> offset
+  %normalized = buffer.alloca<global> align(256) %bytes : buffer
+  kernel.launch @llm.decoder.rmsnorm_active[%rows, %width](%rows, %width, %epsilon, %count, %branch, %gamma, %normalized) : [index, index](index, index, f32, buffer, buffer, view<[%width]xf32>, buffer)
+  kernel.launch @llm.decoder.residual[%rows, %width](%width, %count, %normalized, %residual) : [index, index](index, buffer, buffer, buffer)
+  template.return
+}
+
+command.def @loomify.decoder.layer(%layer: index, %phase: index, %rows: index, %origin: offset) launch(%parameters: buffer, %residual: buffer, %epoch: buffer, %map: buffer, %cache: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
+  %hidden = config.get @loomify.model.hidden_size : index
+  %epsilon = config.get @loomify.model.rms_epsilon : f32
+  %attention_norm = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden]xf32>
+  %ffn_norm = command.parameter %parameters, "blk.{}.post_ffw_norm.weight"[%layer] : view<[%hidden]xf32>
+  %physical = func.call pure @llm.projection.matrix_output_rows(%rows) : (index) -> (index)
+  %word = index.constant 4 : offset
+  %branch_elements = index.mul %physical, %hidden : index
+  %branch_bytes = index.scale %branch_elements, %word : index, offset -> offset
+  %branch = buffer.alloca<global> align(256) %branch_bytes : buffer
+  %yes = scalar.constant true : i1
+  command.launch @loomify.decoder.attention_body[%layer, %phase, %rows, %origin, %yes](%parameters, %residual, %branch, %count, %epoch, %map, %cache) : [index, index, index, offset, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.apply<@llm.decoder.rms_residual>(%rows, %hidden, %epsilon, %count, %branch, %attention_norm, %residual) : (index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+
+  %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
+  %gate = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
+  %up = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
+  %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
+  %gated_elements = index.mul %physical, %ffn : index
+  %gated_bytes = index.scale %gated_elements, %word : index, offset -> offset
+  %gated = buffer.alloca<global> align(256) %gated_bytes : buffer
+  template.apply<@llm.projection.gated_matrix>(%rows, %hidden, %ffn, %gt, %ut, %gb, %ub, %count, %residual, %gate, %up, %gated) : (index, index, index, index, index, index, index, buffer, buffer, view<[%gb]xi8>, view<[%ub]xi8>, buffer)
+  template.apply<@llm.projection.matrix>(%rows, %ffn, %hidden, %dt, %db, %count, %gated, %down, %branch) : (index, index, index, index, index, buffer, buffer, view<[%db]xi8>, buffer)
+  template.apply<@llm.decoder.rms_residual>(%rows, %hidden, %epsilon, %count, %branch, %ffn_norm, %residual) : (index, index, f32, buffer, buffer, view<[%hidden]xf32>, buffer)
+  command.return
+}

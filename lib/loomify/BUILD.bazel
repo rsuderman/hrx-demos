@@ -146,6 +146,8 @@ iree_cc_library(
         "//lib/architectures/qwen3:__pkg__",
         "//lib/architectures/phi3:__pkg__",
         "//lib/architectures/granite:__pkg__",
+        "//lib/architectures/olmo2:__pkg__",
+        "//lib/architectures/olmoe:__pkg__",
         "//lib/architectures/smollm3:__pkg__",
         "//lib/architectures/mellum:__pkg__",
         "//lib/architectures/muse-glimmer:__pkg__",

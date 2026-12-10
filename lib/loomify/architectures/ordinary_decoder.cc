@@ -239,7 +239,8 @@ bool CheckDecoderRouting(const model::ModelDescriptor &m,
   switch (spec.routing.dispatch) {
   case model::RoutingDispatch::kRmsRouted:
   case model::RoutingDispatch::kEncoded:
-    supported = selected_profile;
+    supported = selected_profile &&
+                (!spec.routing.use_full_softmax_probabilities || X == 64);
     break;
   case model::RoutingDispatch::kDirect:
     supported = selected_profile && yarn;
@@ -459,8 +460,9 @@ std::set<std::string> DecoderLayerRoles(const model::ArchitectureSpec &spec) {
   const bool biased = spec.attention.qkv_bias;
   const bool head_norm = spec.attention.head_norm;
   const bool routed = spec.ffn == model::FeedForward::kRouted;
-  std::set<std::string> roles{"input_norm", layout.norm.post_role,
-                              "attention_output", "ffn_down"};
+  std::set<std::string> roles{"attention_output", "ffn_down"};
+  if (!layout.norm.post_only)
+    roles.insert({"input_norm", layout.norm.post_role});
   if (hybrid)
     roles.insert({"convolution", "convolution_input", "convolution_output"});
   if (layout.qkv_role)
@@ -474,9 +476,9 @@ std::set<std::string> DecoderLayerRoles(const model::ArchitectureSpec &spec) {
     roles.insert("gate_up");
   else
     roles.insert({"ffn_gate", "ffn_up"});
-  if (layout.norm.sandwich)
+  if (layout.norm.HasPostBranchNorms())
     roles.insert({"attention_post_norm", "ffn_post_norm"});
-  if (head_norm)
+  if (head_norm || spec.attention.projection_norm)
     roles.insert({"query_norm", "key_norm"});
   if (biased)
     roles.insert({"query_bias", "key_bias", "value_bias"});
@@ -582,9 +584,9 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
       spec.rope_schedule.layers == model::LayerRope::kFixedPartial;
   const bool scout =
       spec.routing.dispatch == model::RoutingDispatch::kPreweightedTop1;
-  if (spec.checkpoint_scales || scout || backbone == "qwen2" ||
-      backbone == "qwen3" || backbone == "mistral3" || fixed_partial ||
-      backbone == "smollm3" || backbone == "qwen3moe") {
+  if (spec.checkpoint_scales || spec.attention.projection_norm || scout ||
+      backbone == "qwen2" || backbone == "qwen3" || backbone == "mistral3" ||
+      fixed_partial || backbone == "smollm3" || backbone == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
     const uint64_t mode = scout                      ? 5
                           : fixed_partial            ? 4
@@ -889,10 +891,11 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
     if (!roles.count(binding.role))
       return Fail(error,
                   "unexpected decoder layer tensor role: " + binding.role);
-  for (const char *role : {"input_norm", layout.norm.post_role})
-    if (!p.Tensor(l.tensors, role, E, 1, {0}, i))
-      return false;
-  if (layout.norm.sandwich)
+  if (!layout.norm.post_only)
+    for (const char *role : {"input_norm", layout.norm.post_role})
+      if (!p.Tensor(l.tensors, role, E, 1, {0}, i))
+        return false;
+  if (layout.norm.HasPostBranchNorms())
     for (const char *role : {"attention_post_norm", "ffn_post_norm"})
       if (!p.Tensor(l.tensors, role, E, 1, {0}, i))
         return false;
@@ -1010,6 +1013,11 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
     } else if (l.rope_base != m.rope.base)
       return Fail(error, "inconsistent global rotary base");
   }
+  if (spec.attention.projection_norm &&
+      (sizes.query_width != E ||
+       (m.family == "olmoe" && sizes.key_width != E) ||
+       !BindQkNorms(p, l, sizes.query_width, sizes.key_width)))
+    return Fail(error, "unsupported projected query/key normalization");
   if ((head_norm && !BindQkNorms(p, l, H, H)) ||
       (biased && !BindQkvBiases(p, l, sizes.query_width, sizes.key_width,
                                 sizes.value_width)))

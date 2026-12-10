@@ -433,7 +433,8 @@ bool FinalizeTokenPolicy(
     }
     if (!terminal)
       return Fail(error,
-                  "analyzed assistant frame has no native special terminal");
+                  "analyzed assistant frame has no native special terminal: " +
+                      JsonString(frame_suffixes[i]));
     if (policy.terminal.piece.empty())
       policy.terminal = *terminal;
     else if (policy.terminal.id != terminal->id ||

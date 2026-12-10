@@ -187,6 +187,7 @@ struct Path {
   Bindings module_bindings;
   std::map<std::pair<size_t, std::string>, Value> namespace_literals;
   Parts parts;
+  std::string generation_frame_tail;
   std::vector<Expr> guards;
   // Completed-target admission can prove a framing arm unreachable without
   // restricting valid prompt rendering. Keep those facts for inference only.
@@ -1673,6 +1674,8 @@ public:
         // Entry literals belong to this source route. A different request's
         // prefix must never overwrite/freeze the first observed prefix.
         format.generation_prefix = prefix;
+        if (!prefix.empty())
+          format.generation_frame_tail = generation.generation_frame_tail;
         format.startup_mode = mode;
         const size_t selected_id = result.alternatives.size();
         result.alternatives.push_back(std::move(format));
@@ -8693,6 +8696,44 @@ private:
     branch_snapshots_[node.offset] = name;
     return name;
   }
+  std::optional<size_t>
+  LiteralLoopGenerationTail(const std::vector<Node> &body) const {
+    // A literal last-iteration prompt opens a new assistant turn. Keep it
+    // separate from the preceding message's closing frame during analysis.
+    size_t ending = body.size();
+    while (ending && body[ending - 1].kind == Node::Kind::Text &&
+           body[ending - 1].text.find_first_not_of(" \t\r\n") ==
+               std::string::npos)
+      --ending;
+    if (!ending)
+      return std::nullopt;
+    const auto &node = body[ending - 1];
+    const auto &condition = node.expression;
+    if (node.kind != Node::Kind::If || !node.otherwise.empty() ||
+        condition.kind != Expr::Kind::Binary || condition.text != "and" ||
+        condition.args.size() != 2 ||
+        Access(condition.args[0]) != "loop.last" ||
+        condition.args[1].kind != Expr::Kind::Name ||
+        condition.args[1].text != "add_generation_prompt" ||
+        !std::all_of(node.body.begin(), node.body.end(), [](const Node &n) {
+          return n.kind == Node::Kind::Text ||
+                 (n.kind == Node::Kind::Output &&
+                  n.expression.kind == Expr::Kind::String);
+        }))
+      return std::nullopt;
+    bool stable = true;
+    jinja::VisitSyntax(
+        body,
+        [&](const Node &n) {
+          if ((n.kind == Node::Kind::Set || n.kind == Node::Kind::Capture ||
+               n.kind == Node::Kind::For) &&
+              n.text == "add_generation_prompt")
+            stable = false;
+        },
+        [](const Expr &) {});
+    return stable ? std::optional<size_t>(ending - 1) : std::nullopt;
+  }
+
   std::vector<Path> ScanTop(const std::vector<Node> &nodes,
                             std::vector<Path> paths) {
     for (const auto &node : nodes) {
@@ -8956,7 +8997,39 @@ private:
           if (projection_mode_ && node.predicate)
             path.guards.push_back(
                 Resolve(*node.predicate, path, context).expression);
-          auto emitted = Walk(node.body, {std::move(path)}, context);
+          const auto generation_tail =
+              !projection_mode_ && !continuation_mode_ && !node.predicate &&
+                      &nodes == &ast_.body && &node == &nodes.back() &&
+                      paths.size() == 1 && generations_.empty() &&
+                      sequence.root_index_identity
+                  ? LiteralLoopGenerationTail(node.body)
+                  : std::nullopt;
+          std::optional<std::vector<Node>> message_body;
+          if (generation_tail) {
+            auto generation = node.body[*generation_tail];
+            auto prompt_flag = generation.expression.args[1];
+            auto nonempty =
+                MakeBinary(">", Length(Name("messages")), MakeInteger(0));
+            generation.expression =
+                MakeBinary("and", std::move(nonempty), std::move(prompt_flag));
+            std::string frame_tail;
+            for (auto it = node.body.begin() + *generation_tail + 1;
+                 it != node.body.end(); ++it) {
+              frame_tail += it->text;
+              generation.body.push_back(*it);
+            }
+            auto emitted = Walk({std::move(generation)}, {path}, {});
+            for (auto &item : emitted)
+              if (!item.rejected) {
+                if (!item.parts.empty())
+                  item.generation_frame_tail = frame_tail;
+                generations_.push_back(std::move(item));
+              }
+            message_body = node.body;
+            message_body->erase(message_body->begin() + *generation_tail);
+          }
+          auto emitted = Walk(message_body ? *message_body : node.body,
+                              {std::move(path)}, context);
           if (node.predicate && recursive_history_guards_.count(node.offset)) {
             Fail(node.predicate->offset,
                  "filtered message iteration cannot guard recursive history");

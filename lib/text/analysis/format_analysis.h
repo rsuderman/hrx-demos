@@ -169,6 +169,9 @@ struct TextFormatAlternative {
   TextStartupMode startup_mode = TextStartupMode::Content;
   std::string assistant_header;
   std::string generation_prefix;
+  // Unconditional last-loop bytes rendered after the live generation prefix.
+  // Completion moves them back to the preceding message.
+  std::string generation_frame_tail;
   std::string frame_suffix;
   // Literal suffixes of successful canonical exits, including future choices.
   // Unlike frame_suffix, this is not only the common byte suffix.

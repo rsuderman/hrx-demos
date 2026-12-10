@@ -764,6 +764,25 @@ bool TurnLiteralContains(const std::vector<Node> &nodes,
       return true;
   return false;
 }
+bool TurnTrailingWhitespaceRewrite(const Node &node) {
+  if (node.body.size() != 1 || node.otherwise.size() != 1 ||
+      node.body.front().kind != Node::Kind::Output ||
+      node.otherwise.front().kind != Node::Kind::Output)
+    return false;
+  const auto appends_whitespace = [](const Expr &longer, const Expr &shorter) {
+    return longer.kind == Expr::Kind::Binary &&
+           (longer.text == "+" || longer.text == "~") &&
+           longer.args.size() == 2 &&
+           SameExpressionIgnoringLocations(longer.args[0], shorter) &&
+           longer.args[1].kind == Expr::Kind::String &&
+           !longer.args[1].text.empty() &&
+           longer.args[1].text.find_first_not_of(" \t\r\n") ==
+               std::string::npos;
+  };
+  const auto &yes = node.body.front().expression;
+  const auto &no = node.otherwise.front().expression;
+  return appends_whitespace(yes, no) || appends_whitespace(no, yes);
+}
 bool TurnReasoningRewrite(const Node &node,
                           const TextFormatAnalysis &analysis) {
   if (TurnLiveWrite(node.body, analysis) ||
@@ -920,7 +939,8 @@ std::vector<Node> TurnReflowSlice(const std::vector<Node> &nodes,
                         !TurnLiveWrite(node.body, analysis) &&
                         !TurnLiveWrite(node.otherwise, analysis);
       if (!dead && !TurnNodesSame(node.body, node.otherwise) &&
-          (message.empty() || !TurnReasoningRewrite(node, analysis)))
+          (message.empty() || !(TurnReasoningRewrite(node, analysis) ||
+                                TurnTrailingWhitespaceRewrite(node))))
         (*errors)[node.offset] =
             "a401 completion cannot qualify this source history rewrite";
       if (!dead && !TurnNodesSame(node.body, node.otherwise) &&
@@ -1319,6 +1339,8 @@ bool internal::EmitTextTurnControls(
     turns.push_back(recipe->product.entrypoint);
     module.Literal("turn.generation." + std::to_string(id),
                    format.generation_prefix);
+    module.Literal("turn.frame_tail." + std::to_string(id),
+                   format.generation_frame_tail);
     if (format.tools.kind != TextToolKind::None ||
         format.historical_single_call || !format.tools.call_body.empty()) {
       if (factored_singleton) {
@@ -1698,10 +1720,12 @@ func.def public )LOOM" +
         code += indent + "    scf.yield %rendered : buffer\n";
         code += indent + "  }\n";
         code += indent + "  %empty = buffer.constant utf8(\"\") : buffer\n";
+        code += indent + "  %frame_tail = global.load " +
+                SymbolRef{"turn.frame_tail." + n} + " : buffer\n";
         code +=
             indent +
             (LoomText{"  %result = func.call "} + SymbolRef{"text.join8"} +
-             R"LOOM((%prefix, %turn, %empty, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
+             R"LOOM((%prefix, %frame_tail, %turn, %empty, %empty, %empty, %empty, %empty) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (buffer)
 )LOOM");
         code += indent + "  scf.yield %result : buffer\n";
       },

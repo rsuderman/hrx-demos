@@ -192,6 +192,27 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
         s.checkpoint_scales = true;
         return s;
       }(),
+      [] {
+        ArchitectureSpec s{
+            "olmo2",           "olmo2", {}, DecoderRotary::kPlain,
+            TextVision::kNone, 10000};
+        s.attention.projection_norm = true;
+        s.layout.norm.post_only = true;
+        s.untied_output_required = true;
+        return s;
+      }(),
+      [] {
+        ArchitectureSpec s{
+            "olmoe",           "olmoe", {}, DecoderRotary::kPlain,
+            TextVision::kNone, 10000};
+        s.attention.projection_norm = true;
+        s.ffn = FeedForward::kRouted;
+        s.routing = {RoutingScore::kSoftmax, RoutingDispatch::kRmsRouted};
+        s.routing.use_full_softmax_probabilities = true;
+        s.routing.width_from_feed_forward = true;
+        s.untied_output_required = true;
+        return s;
+      }(),
       PaddedDecoder(),
       Gemma3nDecoder(),
       {"gpt-oss",
@@ -519,9 +540,10 @@ const char *DecoderTensorSuffix(std::string_view role, bool layer,
     if (role == "expert_down_bias")
       return "ffn_down_exps.bias";
   }
-  if (spec && spec->layout.norm.sandwich && role == "attention_post_norm")
+  if (spec && spec->layout.norm.HasPostBranchNorms() &&
+      role == "attention_post_norm")
     return "post_attention_norm.weight";
-  if (spec && spec->layout.norm.sandwich && role == "ffn_post_norm")
+  if (spec && spec->layout.norm.HasPostBranchNorms() && role == "ffn_post_norm")
     return "post_ffw_norm.weight";
   if (spec && spec->layout.qkv_role && role == spec->layout.qkv_role)
     return "attn_qkv.weight";
@@ -536,7 +558,9 @@ const char *DecoderTensorSuffix(std::string_view role, bool layer,
     return "attn_k.bias";
   if (attention.qkv_bias && role == "value_bias")
     return "attn_v.bias";
-  return attention.head_norm ? HeadNormTensorSuffix(role) : nullptr;
+  return attention.head_norm || attention.projection_norm
+             ? HeadNormTensorSuffix(role)
+             : nullptr;
 }
 const char *OrdinaryTensorSuffix(std::string_view role, bool layer) {
   return DecoderTensorSuffix(role, layer, kHeadNormalizedAttention);
@@ -548,10 +572,13 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
   const auto taps = spec ? spec->mixer.shortconv_taps : 0;
   uint32_t attention_count = 0, convolution_count = 0, recurrent_count = 0;
   for (auto &d : m.layers) {
-    l.Bind(m, d.tensors, "input_norm", {m.embedding_width}, d.index);
-    if (attention.geometry != AttentionGeometry::kLowRank)
-      l.Bind(m, d.tensors, layout.norm.post_role, {m.embedding_width}, d.index);
-    if (layout.norm.sandwich) {
+    if (!layout.norm.post_only) {
+      l.Bind(m, d.tensors, "input_norm", {m.embedding_width}, d.index);
+      if (attention.geometry != AttentionGeometry::kLowRank)
+        l.Bind(m, d.tensors, layout.norm.post_role, {m.embedding_width},
+               d.index);
+    }
+    if (layout.norm.HasPostBranchNorms()) {
       l.Bind(m, d.tensors, "attention_post_norm", {m.embedding_width}, d.index);
       l.Bind(m, d.tensors, "ffn_post_norm", {m.embedding_width}, d.index);
     }
@@ -617,6 +644,14 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
              d.index);
     if (attention.head_norm)
       BindHeadNorms(l, m, d);
+    if (attention.projection_norm) {
+      const auto kv = Product(head, d.kv_heads);
+      if (q != m.embedding_width ||
+          (m.family == "olmoe" && kv != m.embedding_width))
+        l.Fail("unsupported projected query/key norm geometry");
+      l.Bind(m, d.tensors, "query_norm", {q}, d.index);
+      l.Bind(m, d.tensors, "key_norm", {kv}, d.index);
+    }
     if (attention.qkv_bias) {
       const auto kv = Product(m.key_head_width, d.kv_heads);
       l.Bind(m, d.tensors, "query_bias", {q}, d.index);
@@ -636,7 +671,13 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
   RoutedExpertsDescriptor e;
   e.expert_count = l.Int("expert_count");
   e.experts_per_token = l.Int("expert_used_count");
-  e.feed_forward_width = l.Int("expert_feed_forward_length");
+  e.feed_forward_width = l.Int(spec.routing.width_from_feed_forward
+                                   ? "feed_forward_length"
+                                   : "expert_feed_forward_length");
+  if (spec.routing.width_from_feed_forward &&
+      l.Int("expert_feed_forward_length", e.feed_forward_width, false) !=
+          e.feed_forward_width)
+    l.Fail("conflicting routed feed-forward widths");
   e.shared_feed_forward_width =
       l.Int("expert_shared_feed_forward_length", 0, false);
   const bool corrected =
@@ -687,7 +728,8 @@ void ReadDecoderExperts(const Loader &l, ModelDescriptor &m,
   const auto *normalized = field ? std::get_if<bool>(&field->scalar) : nullptr;
   if (((sigmoid && !corrected4 && !preweighted) && !field) ||
       (field && (field->source_type != 7 || !normalized ||
-                 *normalized == (selected || preweighted))))
+                 *normalized == (selected || preweighted ||
+                                 spec.routing.use_full_softmax_probabilities))))
     l.Fail("unsupported selected expert normalization policy");
   if (preweighted && (e.expert_count != 16 || e.experts_per_token != 1 ||
                       e.shared_expert_count != 1 || e.leading_dense_layers ||
@@ -817,7 +859,7 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   if (spec.vision != TextVision::kNone)
     ReadVisionLanguageTextFacts(
         l, m, spec.vision == TextVision::kInterleavedSections);
-  if (!spec.attention.head_norm && !mixed)
+  if (!spec.attention.head_norm && !spec.attention.projection_norm && !mixed)
     RejectHeadNorms(l, spec.family);
   if (spec.rotary == DecoderRotary::kTemperature) {
     m.attention_temperature_scale =
@@ -1004,8 +1046,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
       if (!bound)
         l.Fail("unsupported hybrid decoder tensor: " + t.name);
     }
-    if (spec.layout.norm.sandwich && !spec.attention.qkv_bias &&
-        t.name.find(".bias") != std::string::npos)
+    if ((spec.layout.norm.sandwich || spec.attention.projection_norm) &&
+        !spec.attention.qkv_bias && t.name.find(".bias") != std::string::npos)
       l.Fail("unsupported decoder bias tensor: " + t.name);
     if (spec.layout.qkv_role && spec.layout.gate == AttentionGate::kPerHead &&
         (t.name.find(".attn_q.weight") != std::string::npos ||
