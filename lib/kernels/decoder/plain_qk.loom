@@ -6,13 +6,9 @@ func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %or
 
 template.decl @llm.attention.rope_neox_value(%head_size: index, %half: index, %rope_size: index, %log_step: f32, %position: i32, %lane: index, %head: buffer) -> (f32)
 
-kernel.def @llm.decoder.prepare_plain_qk_h128(%rows0: index, %heads0: index) {
-  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
-  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
-  %h = index.constant 128 : index
-  %one = index.constant 1 : index
-  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
-} launch(%logical_capacity: index, %rope_log_step: f32, %rotary_width: index, %rope_enabled: i1, %adjacent_layout: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %output: buffer) {
+template.decl @llm.decoder.prepare_plain_qk(%h: index, %logical_capacity: index, %rope_log_step: f32, %rotary_width: index, %rope_enabled: i1, %adjacent_layout: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %output: buffer, %scale: f32)
+
+template.def<@llm.decoder.prepare_plain_qk> device @llm_decoder_prepare_plain_qk(%h: index, %logical_capacity: index, %rope_log_step: f32, %rotary_width: index, %rope_enabled: i1, %adjacent_layout: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %output: buffer, %scale: f32) {
   %head0 = kernel.workgroup.id<x> : index
   %row0 = kernel.workgroup.id<y> : index
   %heads0 = kernel.workgroup.count<x> : index
@@ -21,10 +17,10 @@ kernel.def @llm.decoder.prepare_plain_qk_h128(%rows0: index, %heads0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
   %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %heads)] : index
   %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
-  %h = index.constant 128 : index
-  %half = index.constant 64 : index
+  %two = index.constant 2 : index
+  %half = index.div %h, %two : index
   %lane0 = kernel.workitem.id<x> : index
-  %lane = index.assume %lane0 [range(%lane0, 0, 127)] : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 127), lt(%lane0, %h)] : index
   %capacity = index.assume %logical_capacity [range(%logical_capacity, 1, 262144)] : index
   %valid, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
   %origin = index.constant 0 : offset
@@ -36,33 +32,67 @@ kernel.def @llm.decoder.prepare_plain_qk_h128(%rows0: index, %heads0: index) {
   scf.if %valid {
     %input = buffer.view %projection[%origin] : buffer -> view<[%rows]x[%width]xf32>
     %raw = view.load %input[%row, %element] : view<[%rows]x[%width]xf32> -> f32
-    scf.if %rope_enabled {
-      %scratch_bytes = index.constant 512 : offset
+    %prepared = scf.if %rope_enabled -> (f32) {
+      %word = index.constant 4 : offset
+      %scratch_bytes = index.scale %h, %word : index, offset -> offset
       %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
-      %head_view = buffer.view %scratch[%origin] : buffer -> view<128xf32>
+      %head_view = buffer.view %scratch[%origin] : buffer -> view<[%h]xf32>
       // Adjacent pairs become split-half pairs in scratch. Reuse the shared
       // phase/trig recipe while returning each value to its original lane.
-      %two = index.constant 2 : index
       %pair = index.div %lane, %two : index
       %odd = index.rem %lane, %two : index
       %upper = index.mul %odd, %half : index
       %permuted = index.add %pair, %upper : index
       %mapped = scf.select %adjacent_layout, %permuted, %lane : index
-      %scratch_lane = index.assume %mapped [range(%mapped, 0, 127)] : index
-      view.store %raw, %head_view[%scratch_lane] : f32, view<128xf32>
+      %scratch_lane = index.assume %mapped [range(%mapped, 0, 127), lt(%mapped, %h)] : index
+      view.store %raw, %head_view[%scratch_lane] : f32, view<[%h]xf32>
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
       %position32 = index.cast %position : index to i32
-      %rotary = index.assume %rotary_width [range(%rotary_width, 64, 128), multiple_of(%rotary_width, 64)] : index
+      %rotary = index.assume %rotary_width [range(%rotary_width, 2, 128), le(%rotary_width, %h), multiple_of(%rotary_width, 2)] : index
       %rotary_half = index.div %rotary, %two : index
       %rotated = template.apply<@llm.attention.rope_neox_value>(%h, %rotary_half, %rotary, %rope_log_step, %position32, %scratch_lane, %scratch) : (index, index, index, f32, i32, index, buffer) -> (f32)
-      view.store %rotated, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+      scf.yield %rotated : f32
     } else {
       // Bypass is a load/store, preserving signed zero and the input bits.
-      view.store %raw, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
+      scf.yield %raw : f32
     }
+    %one = scalar.constant 1.0 : f32
+    %scale_query = scalar.cmpf one, %scale, %one : f32
+    %value = scf.if %scale_query -> (f32) {
+      %scaled = scalar.mulf %prepared, %scale : f32
+      scf.yield %scaled : f32
+    } else {
+      scf.yield %prepared : f32
+    }
+    view.store %value, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
   } else {
     %zero = scalar.constant 0.0 : f32
     view.store %zero, %out[%row, %element] : f32, view<[%rows]x[%width]xf32>
   }
+  template.return
+}
+
+kernel.def @llm.decoder.prepare_plain_qk_h128(%rows0: index, %heads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %h = index.constant 128 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%logical_capacity: index, %rope_log_step: f32, %rotary_width: index, %rope_enabled: i1, %adjacent_layout: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %output: buffer) {
+  %h = index.constant 128 : index
+  %scale = scalar.constant 1.0 : f32
+  template.apply<@llm.decoder.prepare_plain_qk>(%h, %logical_capacity, %rope_log_step, %rotary_width, %rope_enabled, %adjacent_layout, %control_origin, %epoch, %projection, %output, %scale) : (index, index, f32, index, i1, i1, offset, buffer, buffer, buffer, f32)
+  kernel.return
+}
+
+kernel.def @llm.decoder.prepare_plain_qk_h80(%rows0: index, %heads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %h = index.constant 80 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%logical_capacity: index, %rope_log_step: f32, %rotary_width: index, %rope_enabled: i1, %adjacent_layout: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %output: buffer, %scale: f32) {
+  %h = index.constant 80 : index
+  template.apply<@llm.decoder.prepare_plain_qk>(%h, %logical_capacity, %rope_log_step, %rotary_width, %rope_enabled, %adjacent_layout, %control_origin, %epoch, %projection, %output, %scale) : (index, index, f32, index, i1, i1, offset, buffer, buffer, buffer, f32)
   kernel.return
 }

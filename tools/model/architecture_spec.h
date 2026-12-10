@@ -13,6 +13,7 @@ struct AttentionSpec {
   bool qkv_bias = false;
   bool head_norm = false;
   bool projection_norm = false;
+  bool query_prescale = false;
 };
 enum class DecoderRotary { kPlain, kYarn, kTemperature, kLongRope, kAdjacent };
 enum class WindowPattern {
@@ -40,6 +41,7 @@ enum class LayerRope {
 struct RopeSchedule {
   LayerRope layers = LayerRope::kGlobal;
   uint32_t disabled_every = 0;
+  uint32_t fixed_width = 64;
 
   constexpr bool VariableQueryHeads() const {
     return layers == LayerRope::kPartial ||
@@ -74,6 +76,7 @@ struct DecoderLayout {
   bool attention_sink = false, output_bias = false;
   FfnActivation ffn_activation = FfnActivation::kSwiGlu;
   bool ffn_bias = false;
+  bool fused_qkv_bias = false, vocabulary_bias = false;
 };
 enum class ArithmeticMode {
   kCompatibleQ8,

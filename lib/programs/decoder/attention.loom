@@ -17,7 +17,11 @@ kernel.decl @llm.decoder.publish_kv_h128(%rows: index, %heads: index) launch(%la
 
 kernel.decl @llm.decoder.publish_kv_h64(%rows: index, %heads: index) launch(%layer: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
 
+kernel.decl @llm.decoder.publish_kv_h80(%rows: index, %heads: index) launch(%layer: index, %layers: index, %capacity: index, %pool: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer)
+
 template.decl @llm.decoder.prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer)
+
+template.decl @llm.attention.decode_native_or_scalar(%H: index, %rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
 template.decl @llm.decoder.attend_h64(%rows: index, %qh: index, %kh: index, %layer: index, %layers: index, %capacity: index, %pool: index, %scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer)
 
@@ -41,10 +45,16 @@ template.def<@llm.decoder.prepare_attention> @llm_decoder_prepare_attention_lega
   %head_size = index.div %qwidth, %qh : index
   %h64 = index.constant 64 : index
   %small_head = index.cmp eq, %head_size, %h64 : index
-  scf.if %small_head {
-    kernel.launch @llm.decoder.publish_kv_h64[%rows, %kh](%layer, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  %h80 = index.constant 80 : index
+  %compact_head = index.cmp eq, %head_size, %h80 : index
+  scf.if %compact_head {
+    kernel.launch @llm.decoder.publish_kv_h80[%rows, %kh](%layer, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   } else {
-    kernel.launch @llm.decoder.publish_kv_h128[%rows, %kh](%layer, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    scf.if %small_head {
+      kernel.launch @llm.decoder.publish_kv_h64[%rows, %kh](%layer, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @llm.decoder.publish_kv_h128[%rows, %kh](%layer, %layers, %capacity, %pool, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %v, %cache) : [index, index](index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    }
   }
   template.return
 }
@@ -84,10 +94,16 @@ template.def<@llm.decoder.matrix_attention_output> @llm_decoder_matrix_attention
   %head_size = index.div %qwidth, %qh : index
   %h64 = index.constant 64 : index
   %small_head = index.cmp eq, %head_size, %h64 : index
-  scf.if %small_head {
-    template.apply<@llm.decoder.attend_h64>(%rows, %qh, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %attended) : (index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  %h80 = index.constant 80 : index
+  %compact_head = index.cmp eq, %head_size, %h80 : index
+  scf.if %compact_head {
+    template.apply<@llm.attention.decode_native_or_scalar>(%h80, %rows, %qh, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %attended) : (index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
   } else {
-    template.apply<@llm.decoder.attend_prepared_h128>(%variant, %rows, %qh, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %attended) : (index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    scf.if %small_head {
+      template.apply<@llm.decoder.attend_h64>(%rows, %qh, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %attended) : (index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      template.apply<@llm.decoder.attend_prepared_h128>(%variant, %rows, %qh, %kh, %layer, %layers, %capacity, %pool, %scale, %cache_base, %control_origin, %map_origin, %epoch, %map, %query, %cache, %attended) : (index, index, index, index, index, index, index, index, f32, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+    }
   }
   scf.if %projection_only {
     template.apply<@llm.projection.matrix>(%rows, %qwidth, %hidden, %ot, %ob, %count, %attended, %ow, %residual) : (index, index, index, index, index, buffer, buffer, view<[%ob]xi8>, buffer)

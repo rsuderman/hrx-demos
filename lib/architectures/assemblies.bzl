@@ -188,6 +188,16 @@ ASSEMBLIES = [
         implementation_srcs = _ORDINARY_DENSE_DEPS,
     ),
     ordinary_assembly(
+        family = "phi2",
+        resource_stem = "Phi2",
+        unsupported = "Phi2 requires the H80 affine parallel decoder with partial rotary",
+        architecture_srcs = _AFFINE_DENSE_DECODER + [
+            "//lib/programs/decoder:prepare_qkv_rotary.loom",
+            "//lib/programs/decoder:project_fused_qkv.loom",
+        ],
+        implementation_srcs = _ORDINARY_DENSE_DEPS,
+    ),
+    ordinary_assembly(
         family = "starcoder2",
         resource_stem = "Starcoder2",
         unsupported = "Starcoder2 requires an affine LayerNorm dense text decoder",

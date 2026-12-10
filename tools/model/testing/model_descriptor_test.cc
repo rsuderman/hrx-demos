@@ -152,6 +152,54 @@ TEST(ModelDescriptor, Glm4BindsBiasedTrunkAndOmitsPredictor) {
   Reject(c, "unsupported");
 }
 
+TEST(ModelDescriptor, Phi2BindsFusedAndVocabularyBiases) {
+  GgufCatalog catalog;
+  catalog.architecture = "phi2";
+  for (const auto &[key, value] : std::vector<std::pair<std::string, uint64_t>>{
+           {"block_count", 1},
+           {"embedding_length", 1280},
+           {"context_length", 2048},
+           {"feed_forward_length", 1024},
+           {"attention.head_count", 16},
+           {"attention.head_count_kv", 16},
+           {"rope.dimension_count", 32},
+           {"vocab_size", 51200}})
+    Scalar(catalog, "phi2." + key, value);
+  Scalar(catalog, "phi2.attention.layer_norm_epsilon", 1e-5, 6);
+  Tensor(catalog, "token_embd.weight", {1280, 51200});
+  Tensor(catalog, "output.weight", {1280, 51200});
+  Tensor(catalog, "output_norm.weight", {1280});
+  Tensor(catalog, "output_norm.bias", {1280});
+  Tensor(catalog, "blk.0.attn_norm.weight", {1280});
+  Tensor(catalog, "blk.0.attn_norm.bias", {1280});
+  Tensor(catalog, "blk.0.attn_qkv.weight", {1280, 3840});
+  Tensor(catalog, "blk.0.attn_qkv.bias", {3840});
+  Tensor(catalog, "blk.0.attn_output.weight", {1280, 1280});
+  Tensor(catalog, "blk.0.attn_output.bias", {1280});
+  Tensor(catalog, "blk.0.ffn_up.weight", {1280, 1024});
+  Tensor(catalog, "blk.0.ffn_up.bias", {1024});
+  Tensor(catalog, "blk.0.ffn_down.weight", {1024, 1280});
+  Tensor(catalog, "blk.0.ffn_down.bias", {1280});
+  Tensor(catalog, "output.bias", {51200});
+  ModelDescriptor model;
+  std::string error;
+  ASSERT_TRUE(LoadModelDescriptor(catalog, &model, &error)) << error;
+  EXPECT_EQ(model.key_head_width, 80u);
+  EXPECT_EQ(model.rope.width, 32u);
+  ASSERT_EQ(model.layers.size(), 1u);
+  const auto has_role = [](const auto &tensors, std::string_view role,
+                           std::string_view name) {
+    return std::any_of(tensors.begin(), tensors.end(), [&](const auto &tensor) {
+      return tensor.role == role && tensor.tensor.name == name;
+    });
+  };
+  EXPECT_TRUE(has_role(model.layers[0].tensors, "fused_qkv_bias",
+                       "blk.0.attn_qkv.bias"));
+  EXPECT_TRUE(has_role(model.globals, "vocabulary_bias", "output.bias"));
+  catalog.tensors.back().normalized_extents[0] = 51199;
+  Reject(catalog, "output.bias");
+}
+
 TEST(ModelDescriptor, DenseLlamaAndOwnedDtypeBindings) {
   auto c = Model();
   c.tensors[0].storage_type = 14;

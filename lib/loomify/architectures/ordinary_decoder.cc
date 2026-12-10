@@ -144,8 +144,11 @@ void EmitDecoderModelFacts(Producer &p, const model::ModelDescriptor &m,
                                              ? m.rope.longrope_amplitude
                                          : yarn ? m.rope.yarn_amplitude
                                                 : 1);
+  p.Real("loomify.model.query_prescale",
+         spec.attention.query_prescale ? 1.0f / std::sqrt(float(H)) : 1.0f);
   p.Real("loomify.model.attention_scale",
-         m.decoder_scales ? float(m.decoder_scales->attention)
+         spec.attention.query_prescale ? 1.0f
+         : m.decoder_scales            ? float(m.decoder_scales->attention)
          : spec.attention.geometry == model::AttentionGeometry::kLowRank
              ? 1.0f / std::sqrt(float(H))
              : float(1 / std::sqrt(double(H))));
@@ -462,6 +465,8 @@ bool ValidateAndBindGlobals(Producer &p, const model::ModelDescriptor &m,
       adjacent || spec.mixer.optional_neox_frequencies;
   if (spec.layout.norm.affine_layer_norm)
     global_roles.insert("output_norm_bias");
+  if (spec.layout.vocabulary_bias)
+    global_roles.insert("vocabulary_bias");
   if (optional_frequencies || spec.mixer.required_frequencies)
     global_roles.insert("rope_frequencies");
   if (longrope || low_rank)
@@ -476,6 +481,9 @@ bool ValidateAndBindGlobals(Producer &p, const model::ModelDescriptor &m,
   }
   if (spec.layout.norm.affine_layer_norm &&
       !p.Tensor(m.globals, "output_norm_bias", m.embedding_width, 1, {0}))
+    return false;
+  if (spec.layout.vocabulary_bias &&
+      !p.Tensor(m.globals, "vocabulary_bias", V, 1, {0}))
     return false;
   if (!BindDecoderGlobals(p, m, decision, &globals.embedding, &output))
     return false;
@@ -557,6 +565,8 @@ std::set<std::string> DecoderLayerRoles(const model::ArchitectureSpec &spec) {
     roles.insert("attention_sink");
   if (layout.output_bias)
     roles.insert("attention_output_bias");
+  if (layout.fused_qkv_bias)
+    roles.insert("fused_qkv_bias");
   if (routed)
     roles.insert({"expert_router", "expert_gate", "expert_up", "expert_down"});
   if (spec.expert_correction_role)
@@ -690,7 +700,10 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
     p.Real("llm.decoder.layer_residual_scale",
            1.4f / std::sqrt(float(m.layers.size())));
   }
+  if (layout.qkv_role)
+    p.Index("loomify.model.fused_qkv_bias", layout.fused_qkv_bias);
   if (layout.norm.affine_layer_norm) {
+    p.Index("loomify.model.vocabulary_bias", layout.vocabulary_bias);
     p.Index("loomify.model.plain_ffn_gelu",
             layout.ffn_activation == model::FfnActivation::kGelu);
     p.Index("loomify.model.plain_ffn_bias", layout.ffn_bias);
@@ -855,7 +868,9 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
       (!longrope && (!m.rope.width || m.rope.width > H || m.rope.width % 2 ||
                      (!variable_rope && !partial && !fixed_partial &&
                       !low_rank && m.rope.width != H))) ||
-      (fixed_partial && (H != 128 || m.rope.width != 64 || yarn)) ||
+      (fixed_partial &&
+       (H != geometry.head_width ||
+        m.rope.width != spec.rope_schedule.fixed_width || yarn)) ||
       (!yarn && !longrope && !periodic_rope && m.rope.scaling_factor != 1) ||
       (!longrope && m.rope.scaling_kind != "none" &&
        m.rope.scaling_kind != "linear" && !yarn) ||
@@ -1209,6 +1224,10 @@ bool BindDecoderLayer(Producer &p, const model::ModelDescriptor &m,
                  !matrix_output_fits(qkv->storage_type,
                                      sizes.query_width + 2 * sizes.key_width)))
       return Fail(error, "unsupported fused QKV matrix output geometry");
+    if (layout.fused_qkv_bias &&
+        !p.Tensor(l.tensors, "fused_qkv_bias",
+                  sizes.query_width + 2 * sizes.key_width, 1, {0}, i))
+      return false;
     if (!BindFusedQkvMatrices(p, l, E, sizes, layout.qkv_role,
                               layers.attention))
       return false;

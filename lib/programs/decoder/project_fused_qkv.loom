@@ -1,5 +1,9 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+config.decl @loomify.model.fused_qkv_bias : index
+
+kernel.decl @llm.decoder.add_bias_active(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %bias: buffer, %projection: buffer)
+
 func.decl pure @llm.projection.matrix_output_rows(%rows: index) -> (index)
 
 kernel.decl @llm.decoder.split_qkv(%rows: index, %qwidth: index, %kv: index) launch(%qwidth_arg: index, %kv_arg: index, %count: buffer, %fused: buffer, %q: buffer, %k: buffer, %v: buffer)
@@ -27,6 +31,13 @@ template.def<@llm.decoder.qkv_projection> priority(10) @llm_decoder_project_fuse
   %k = buffer.alloca<global> align(256) %kv_bytes : buffer
   %v = buffer.alloca<global> align(256) %kv_bytes : buffer
   template.apply<@llm.projection.matrix>(%rows, %hidden, %width, %qt, %qb, %count, %normalized, %qkv, %fused) : (index, index, index, index, index, buffer, buffer, view<[%qb]xi8>, buffer)
+  %bias_policy = config.get @loomify.model.fused_qkv_bias : index
+  %zero = index.constant 0 : index
+  %biased = index.cmp ne, %bias_policy, %zero : index
+  scf.if %biased {
+    %bias = command.parameter %parameters, "blk.{}.attn_qkv.bias"[%layer] : view<[%width]xf32>
+    kernel.launch @llm.decoder.add_bias_active[%rows, %width](%width, %count, %bias, %fused) : [index, index](index, buffer, view<[%width]xf32>, buffer)
+  }
   kernel.launch @llm.decoder.split_qkv[%rows, %qwidth, %kv](%qwidth, %kv, %count, %fused, %q, %k, %v) : [index, index, index](index, index, buffer, buffer, buffer, buffer, buffer)
   template.return %ow, %q, %k, %v : view<[%ob]xi8>, buffer, buffer, buffer
 }

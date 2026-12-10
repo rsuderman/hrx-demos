@@ -612,6 +612,17 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
         s.mixer.optional_neox_frequencies = true;
         return s;
       }(),
+      [] {
+        auto s = ClassicLayerNormDecoder("phi2", FfnActivation::kGelu, true);
+        s.attention.qkv_bias = false;
+        s.attention.query_prescale = true;
+        s.geometry.head_width = 80;
+        s.layout.norm.centered_shared_input = true;
+        s.layout.qkv_role = "query_key_value";
+        s.layout.fused_qkv_bias = s.layout.vocabulary_bias = true;
+        s.rope_schedule = {LayerRope::kFixedPartial, 0, 32};
+        return s;
+      }(),
       ClassicLayerNormDecoder("starcoder2", FfnActivation::kGelu, true),
       [] {
         auto s = ClassicLayerNormDecoder("nemotron",
@@ -688,6 +699,8 @@ const char *DecoderTensorSuffix(std::string_view role, bool layer,
     if (const auto *suffix = GatedDeltaTensorSuffix(role, layer))
       return suffix;
   if (!layer) {
+    if (spec && spec->layout.vocabulary_bias && role == "vocabulary_bias")
+      return "output.bias";
     if (spec && spec->layout.norm.affine_layer_norm &&
         role == "output_norm_bias")
       return "output_norm.bias";
@@ -749,6 +762,8 @@ const char *DecoderTensorSuffix(std::string_view role, bool layer,
   }
   if (spec && spec->layout.attention_sink && role == "attention_sink")
     return "attn_sinks.weight";
+  if (spec && spec->layout.fused_qkv_bias && role == "fused_qkv_bias")
+    return "attn_qkv.bias";
   if (spec && spec->layout.output_bias && role == "attention_output_bias")
     return "attn_output.bias";
   if (spec && spec->ffn == FeedForward::kRouted) {
@@ -867,6 +882,8 @@ void BindDecoderAttentionLayers(const Loader &l, ModelDescriptor &m,
         l.Fail("fused QKV extent overflow");
       l.Bind(m, d.tensors, layout.qkv_role, {m.embedding_width, q + kv2},
              d.index);
+      if (layout.fused_qkv_bias)
+        l.Bind(m, d.tensors, "fused_qkv_bias", {q + kv2}, d.index);
       l.Bind(m, d.tensors, "attention_output", {q, m.embedding_width}, d.index);
     } else {
       BindAttention(l, m, d,
@@ -1295,6 +1312,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   if (localwidth > m.key_head_width || localwidth % 2)
     l.Fail("invalid local RoPE width");
   BindGlobals(l, m);
+  if (spec.layout.vocabulary_bias)
+    l.Bind(m, m.globals, "vocabulary_bias", {m.vocabulary_size});
   if (spec.layout.norm.affine_layer_norm)
     l.Bind(m, m.globals, "output_norm_bias", {m.embedding_width});
   if (mixed)

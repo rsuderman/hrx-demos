@@ -358,6 +358,24 @@ kernel.def @llm.decoder.publish_kv_h128(%rows0: index, %kv_heads0: index) {
   kernel.return
 }
 
+kernel.def @llm.decoder.publish_kv_h80(%rows0: index, %kv_heads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads = index.assume %kv_heads0 [range(%kv_heads0, 1, 128)] : index
+  %h = index.constant 80 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%layer0: index, %layers: index, %logical_capacity: index, %pool_capacity: index, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %key: buffer, %value: buffer, %cache: buffer) {
+  %h = index.constant 80 : index
+  %rows0 = kernel.workgroup.count<y> : index
+  %heads0 = kernel.workgroup.count<x> : index
+  %row0 = kernel.workgroup.id<y> : index
+  %head0 = kernel.workgroup.id<x> : index
+  %lane0 = kernel.workitem.id<x> : index
+  %strict_count = scalar.constant true : i1
+  template.apply<@llm.decoder.publish_kv_rows>(%h, %rows0, %strict_count, %heads0, %row0, %head0, %lane0, %layer0, %layers, %logical_capacity, %pool_capacity, %cache_base, %control_origin, %map_origin, %epoch, %map, %key, %value, %cache) : (index, index, i1, index, index, index, index, index, index, index, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
 kernel.def @llm.decoder.publish_kv_h256(%rows0: index, %kv_heads0: index) {
   %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
   %heads = index.assume %kv_heads0 [range(%kv_heads0, 1, 128)] : index
@@ -427,6 +445,31 @@ kernel.def @llm.decoder.attention_rows_h128(%rows0: index, %query_heads0: index,
   kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
 } launch(%kv_heads0: index, %layer0: index, %layers: index, %logical_capacity: index, %pool_capacity: index, %attention_scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
   %layer, %pool, %qheads, %rows, %h, %kheads, %head, %row, %lane = template.apply<@llm.decoder.attention_launch_h128>(%layer0, %layers, %pool_capacity, %kv_heads0) : (index, index, index, index) -> (index, index, index, index, index, index, index, index, index)
+  template.apply<@llm.decoder.evaluate_attention_rows>(%logical_capacity, %row, %rows, %control_origin, %epoch, %qheads, %h, %pool, %kheads, %layer, %cache_base, %map_origin, %map, %attention_scale, %head, %lane, %query, %cache, %output) : (index, index, index, offset, buffer, index, index, index, index, index, offset, offset, buffer, f32, index, index, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @llm.decoder.attention_rows_h80(%rows0: index, %query_heads0: index, %kv_heads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 0, 512)] : index
+  %heads = index.assume %query_heads0 [range(%query_heads0, 1, 128)] : index
+  %h = index.constant 80 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%kv_heads0: index, %layer0: index, %layers: index, %logical_capacity: index, %pool_capacity: index, %attention_scale: f32, %cache_base: offset, %control_origin: offset, %map_origin: offset, %epoch: buffer, %map: buffer, %query: buffer, %cache: buffer, %output: buffer) {
+  %layer = index.assume %layer0 [range(%layer0, 0, 63), lt(%layer0, %layers)] : index
+  %pool = index.assume %pool_capacity [range(%pool_capacity, 0, 4194304), multiple_of(%pool_capacity, 64)] : index
+  %qheads0 = kernel.workgroup.count<x> : index
+  %qheads = index.assume %qheads0 [range(%qheads0, 1, 128)] : index
+  %rows0 = kernel.workgroup.count<y> : index
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %h = index.constant 80 : index
+  %kheads = index.assume %kv_heads0 [range(%kv_heads0, 1, 128)] : index
+  %head0 = kernel.workgroup.id<x> : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %qheads)] : index
+  %row0 = kernel.workgroup.id<y> : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 79)] : index
   template.apply<@llm.decoder.evaluate_attention_rows>(%logical_capacity, %row, %rows, %control_origin, %epoch, %qheads, %h, %pool, %kheads, %layer, %cache_base, %map_origin, %map, %attention_scale, %head, %lane, %query, %cache, %output) : (index, index, index, offset, buffer, index, index, index, index, index, offset, offset, buffer, f32, index, index, buffer, buffer, buffer)
   kernel.return
 }

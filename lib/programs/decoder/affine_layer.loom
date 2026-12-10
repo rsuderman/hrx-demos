@@ -1,5 +1,7 @@
 // Copyright 2026 AMD ROCm™ Software
 // SPDX-License-Identifier: MIT
+config.decl @loomify.model.vocabulary_bias : index
+
 config.decl @loomify.model.hidden_size : index
 
 config.decl @loomify.model.rms_epsilon : f32
@@ -21,6 +23,8 @@ kernel.decl @llm.normalization.affine_layernorm_f32(%grid_rows: index) launch(%c
 kernel.decl @llm.decoder.residual(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %source: buffer, %residual: buffer)
 
 kernel.decl @llm.decoder.add_bias_active(%rows: index, %width: index) launch(%width_arg: index, %count: buffer, %bias: buffer, %projection: buffer)
+
+kernel.decl @llm.decoder.add_bias_logits(%vocab: index) launch(%width: index, %bias: buffer, %logits: buffer)
 
 kernel.decl @llm.decoder.activate_ffn(%rows: index, %width: index) launch(%width_arg: index, %gelu: i1, %biased: i1, %count: buffer, %bias: buffer, %projection: buffer)
 
@@ -101,7 +105,9 @@ command.def @loomify.decoder.layer(%layer: index, %phase: index, %rows: index, %
   command.return
 }
 
-template.decl @llm.output.greedy_f32(%hidden: index, %vocab: index, %weight_bytes: index, %policy: index, %weight_tag: index, %control: buffer, %normalized: buffer, %weight: view<[%weight_bytes]xi8>, %token: buffer)
+template.decl @llm.output.logits_f32(%hidden: index, %vocab: index, %weight_bytes: index, %policy: index, %weight_tag: index, %control: buffer, %normalized: buffer, %weight: view<[%weight_bytes]xi8>) -> (buffer)
+
+template.decl @llm.output.select_logits_f32(%vocab: index, %logits: buffer, %token: buffer)
 
 template.decl @llm.decoder.last_greedy(%capacity: index, %begin: index, %origin: offset, %hidden: index, %vocab: index, %weight_bytes: index, %policy: index, %weight_tag: index, %input: buffer, %control: buffer, %gamma: view<[%hidden]xf32>, %weight: view<[%weight_bytes]xi8>, %token: buffer, %parameters: buffer)
 
@@ -114,6 +120,14 @@ template.def<@llm.decoder.last_greedy> priority(10) @llm_decoder_affine_last_gre
   %bytes = index.scale %hidden, %word : index, offset -> offset
   %normalized = buffer.alloca<global> align(256) %bytes : buffer
   kernel.launch @llm.normalization.affine_layernorm_f32[%one](%capacity, %hidden, %begin, %origin, %epsilon, %yes, %control, %input, %gamma, %bias, %normalized) : [index](index, index, index, offset, f32, i1, buffer, buffer, view<[%hidden]xf32>, view<[%hidden]xf32>, buffer)
-  template.apply<@llm.output.greedy_f32>(%hidden, %vocab, %weight_bytes, %policy, %weight_tag, %control, %normalized, %weight, %token) : (index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  %logits = template.apply<@llm.output.logits_f32>(%hidden, %vocab, %weight_bytes, %policy, %weight_tag, %control, %normalized, %weight) : (index, index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>) -> (buffer)
+  %policy_bias = config.get @loomify.model.vocabulary_bias : index
+  %zero = index.constant 0 : index
+  %biased = index.cmp ne, %policy_bias, %zero : index
+  scf.if %biased {
+    %logit_bias = command.parameter %parameters, "output.bias" : view<[%vocab]xf32>
+    kernel.launch @llm.decoder.add_bias_logits[%vocab](%vocab, %logit_bias, %logits) : [index](index, view<[%vocab]xf32>, buffer)
+  }
+  template.apply<@llm.output.select_logits_f32>(%vocab, %logits, %token) : (index, buffer, buffer)
   template.return
 }
