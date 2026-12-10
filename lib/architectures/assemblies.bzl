@@ -50,6 +50,18 @@ _CENTERED_PARALLEL_DECODER = [
     "//lib/kernels/publication:epoch_two_stops.loom",
 ]
 
+_FACTORED_NEOX_DECODER = [
+    "//lib/kernels/attention:factored_qk.loom",
+    "//lib/kernels/decoder:factored_neox.loom",
+    "//lib/kernels/embedding:ordinary_f32_sources",
+    "//lib/kernels/publication:epoch_two_stops.loom",
+    "//lib/programs/decoder:model.loom",
+    "//lib/programs/decoder:implementation_sources",
+    "//lib/programs/decoder:prepare_qkv_factored.loom",
+    "//lib/programs/output:configured_norm.loom",
+    "//lib/programs/output:last_greedy.loom",
+]
+
 _FULL_SOFTMAX_SHARED_PROGRAMS = [
     "//lib/architectures/olmo:router.loom",
     "//lib/programs/decoder:model.loom",
@@ -141,6 +153,44 @@ ASSEMBLIES = [
             "//lib/programs/decoder:routed_ffn.loom",
         ],
         implementation_srcs = _ORDINARY_ROUTED_DEPS,
+    ),
+    ordinary_assembly(
+        family = "seed_oss",
+        resource_stem = "SeedOss",
+        unsupported = "Seed-OSS requires biased NeoX and its post-attention RMS before the FFN",
+        architecture_srcs = [
+            "//lib/architectures/seed_oss:norm.loom",
+            "//lib/programs/decoder:model.loom",
+            "//lib/programs/qwen2:implementation_sources",
+        ],
+        implementation_srcs = _ORDINARY_DENSE_DEPS,
+    ),
+    ordinary_assembly(
+        family = "exaone",
+        resource_stem = "Exaone",
+        unsupported = "EXAONE requires the H128 factored NeoX text decoder",
+        architecture_srcs = _FACTORED_NEOX_DECODER + [
+            "//lib/programs/decoder:layer.loom",
+            "//lib/programs/decoder:ffn.loom",
+            "//lib/programs/ffn:matrix_swiglu_sources",
+        ],
+        implementation_srcs = _ORDINARY_DENSE_DEPS,
+    ),
+    ordinary_assembly(
+        family = "exaone4",
+        resource_stem = "Exaone4",
+        unsupported = "EXAONE 4 requires the global H64 post-norm base trunk",
+        architecture_srcs = _FACTORED_NEOX_DECODER + [
+            "//lib/programs/decoder:postnorm_layer.loom",
+            "//lib/programs/decoder:plain_swiglu.loom",
+        ],
+        implementation_srcs = _ORDINARY_DENSE_DEPS,
+    ),
+    ordinary_assembly(
+        family = "internlm2",
+        resource_stem = "InternLm2",
+        unsupported = "InternLM2 requires the adjacent rotary text decoder with untied output",
+        execution_backbone = "llama",
     ),
     ordinary_assembly(
         family = "qwen2moe",

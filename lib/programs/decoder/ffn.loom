@@ -4,6 +4,13 @@ template.decl @llm.ffn.matrix_swiglu_input(%input_kind: index, %input: buffer, %
 
 func.decl pure @loomify.config.layer_ffn(%layer: index) -> (index, index, index, index, index, index, index)
 
+template.decl @llm.decoder.pre_ffn_gamma(%layer: index, %hidden: index, %parameters: buffer) -> (view<[%hidden]xf32>)
+
+template.def<@llm.decoder.pre_ffn_gamma> @llm_decoder_pre_ffn_gamma(%layer: index, %hidden: index, %parameters: buffer) -> (view<[%hidden]xf32>) {
+  %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+  template.return %gamma : view<[%hidden]xf32>
+}
+
 command.def @loomify.decoder.ffn(%layer: index, %phase: index, %rows: index) launch(%parameters: buffer, %residual: buffer, %count: buffer) where [range(%rows, 1, 512), range(%phase, 0, 1)] {
   %legacy = index.constant 0 : index
   command.launch @loomify.decoder.ffn_input[%layer, %phase, %rows, %legacy](%parameters, %residual, %count, %residual, %residual) : [index, index, index, index](buffer, buffer, buffer, buffer, buffer)
@@ -14,7 +21,7 @@ command.def @loomify.decoder.ffn_input(%layer: index, %phase: index, %rows: inde
   %hidden = config.get @loomify.model.hidden_size : index
   %epsilon = config.get @loomify.model.rms_epsilon : f32
   %ffn, %gt, %ut, %dt, %gb, %ub, %db = func.call pure @loomify.config.layer_ffn(%layer) : (index) -> (index, index, index, index, index, index, index)
-  %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+  %gamma = template.apply<@llm.decoder.pre_ffn_gamma>(%layer, %hidden, %parameters) : (index, index, buffer) -> (view<[%hidden]xf32>)
   %gate = command.parameter %parameters, "blk.{}.ffn_gate.weight"[%layer] : view<[%gb]xi8>
   %up = command.parameter %parameters, "blk.{}.ffn_up.weight"[%layer] : view<[%ub]xi8>
   %down = command.parameter %parameters, "blk.{}.ffn_down.weight"[%layer] : view<[%db]xi8>
@@ -149,7 +156,7 @@ template.def<@llm.decoder.attention_ffn_input> priority(10) @llm_decoder_attenti
   }
   command.launch @loomify.decoder.attention_input_body[%layer, %phase, %rows, %control_origin, %use, %packed](%parameters, %normalized, %destination, %count, %epoch, %map, %cache) : [index, index, index, offset, i1, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   %kind, %input, %scales = scf.if %split -> (index, buffer, buffer) {
-    %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+    %gamma = template.apply<@llm.decoder.pre_ffn_gamma>(%layer, %hidden, %parameters) : (index, index, buffer) -> (view<[%hidden]xf32>)
     %epsilon = config.get @loomify.model.rms_epsilon : f32
     %split_kind = index.constant 3 : index
     %storage = template.apply<@llm.decoder.split_q8_input>(%hidden, %epsilon, %count, %residual, %gamma) : (index, f32, buffer, buffer, view<[%hidden]xf32>) -> (buffer)
@@ -165,7 +172,7 @@ template.def<@llm.decoder.attention_ffn_input> priority(10) @llm_decoder_attenti
       %scale_bytes = index.scale %rows, %scale_pair : index, offset -> offset
       %prepared = buffer.alloca<global> align(256) %input_bytes : buffer
       %factors = buffer.alloca<global> align(256) %scale_bytes : buffer
-      %gamma = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<[%hidden]xf32>
+      %gamma = template.apply<@llm.decoder.pre_ffn_gamma>(%layer, %hidden, %parameters) : (index, index, buffer) -> (view<[%hidden]xf32>)
       %epsilon = config.get @loomify.model.rms_epsilon : f32
       %layout = scf.select %packet, %two, %one : index
       kernel.launch @llm.rmsnorm.post_add_vector[%rows, %rows, %hidden, %zero, %packet](%rows, %rows, %hidden, %zero, %packet, %epsilon, %count, %phase, %control_origin, %epoch, %destination, %residual, %gamma, %prepared, %factors) : [index, index, index, index, i1](index, index, index, index, i1, f32, buffer, index, offset, buffer, buffer, buffer, view<[%hidden]xf32>, buffer, buffer)

@@ -1,0 +1,41 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+config.decl @loomify.model.factored_qk_normalize : index
+
+config.decl @loomify.model.head_size : index
+
+config.decl @loomify.model.has_rope_frequencies : index
+
+kernel.decl @llm.decoder.prepare_factored_neox(%rows: index, %heads: index) launch(%capacity: index, %step: f32, %epsilon: f32, %normalize: i1, %use_factors: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %factors: buffer, %result: buffer)
+
+template.decl @llm.decoder.prepare_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer)
+
+template.def<@llm.decoder.prepare_qkv> @llm_decoder_prepare_factored_qkv(%layer: index, %rows: index, %control_origin: offset, %capacity: index, %qwidth: index, %kv: index, %qh: index, %kh: index, %rope_step: f32, %epsilon: f32, %parameters: buffer, %q: buffer, %k: buffer, %v: buffer, %query: buffer, %key: buffer, %count: buffer, %epoch: buffer) where [range(%rows, 1, 512)] {
+  %h = config.get @loomify.model.head_size : index
+  %norm_mode = config.get @loomify.model.factored_qk_normalize : index
+  %two = index.constant 2 : index
+  %zero = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %normalize = index.cmp ne, %norm_mode, %zero : index
+  %frequency_flag = config.get @loomify.model.has_rope_frequencies : index
+  %use_factors = index.cmp ne, %frequency_flag, %zero : index
+  %half = index.div %h, %two : index
+  %factors = scf.if %use_factors -> (view<[%half]xf32>) {
+    %weights = command.parameter %parameters, "rope_freqs.weight" : view<[%half]xf32>
+    scf.yield %weights : view<[%half]xf32>
+  } else {
+    %unused = buffer.view %q[%origin] : buffer -> view<[%half]xf32>
+    scf.yield %unused : view<[%half]xf32>
+  }
+  %query_norm, %key_norm = scf.if %normalize -> (view<[%h]xf32>, view<[%h]xf32>) {
+    %qgamma = command.parameter %parameters, "blk.{}.attn_q_norm.weight"[%layer] : view<[%h]xf32>
+    %kgamma = command.parameter %parameters, "blk.{}.attn_k_norm.weight"[%layer] : view<[%h]xf32>
+    scf.yield %qgamma, %kgamma : view<[%h]xf32>, view<[%h]xf32>
+  } else {
+    %unused = buffer.view %q[%origin] : buffer -> view<[%h]xf32>
+    scf.yield %unused, %unused : view<[%h]xf32>, view<[%h]xf32>
+  }
+  kernel.launch @llm.decoder.prepare_factored_neox[%rows, %qh](%capacity, %rope_step, %epsilon, %normalize, %use_factors, %control_origin, %epoch, %q, %query_norm, %factors, %query) : [index, index](index, f32, f32, i1, i1, offset, buffer, buffer, view<[%h]xf32>, view<[%half]xf32>, buffer)
+  kernel.launch @llm.decoder.prepare_factored_neox[%rows, %kh](%capacity, %rope_step, %epsilon, %normalize, %use_factors, %control_origin, %epoch, %k, %key_norm, %factors, %key) : [index, index](index, f32, f32, i1, i1, offset, buffer, buffer, view<[%h]xf32>, view<[%half]xf32>, buffer)
+  template.return
+}

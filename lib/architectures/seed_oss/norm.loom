@@ -1,0 +1,8 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+template.decl @llm.decoder.pre_ffn_gamma(%layer: index, %hidden: index, %parameters: buffer) -> (view<[%hidden]xf32>)
+
+template.def<@llm.decoder.pre_ffn_gamma> priority(10) @llm_seed_oss_pre_ffn_gamma(%layer: index, %hidden: index, %parameters: buffer) -> (view<[%hidden]xf32>) {
+  %gamma = command.parameter %parameters, "blk.{}.post_attention_norm.weight"[%layer] : view<[%hidden]xf32>
+  template.return %gamma : view<[%hidden]xf32>
+}

@@ -26,12 +26,12 @@ template.def<@llm.attention.prepare_factored_prefix_qk_row> device @llm_attentio
   %half = index.div %rope, %two : index
   %position32 = index.cast %position : index to i32
   %pair0 = index.rem %lane, %half : index
-  %pair = index.assume %pair0 [range(%pair0, 0, 63)] : index
+  %pair = index.assume %pair0 [range(%pair0, 0, 63), lt(%pair0, %half)] : index
   %rotates = index.cmp ult, %lane, %rope : index
   %uses_divisor = scalar.andi %rotates, %use_factors : i1
   %factor = scf.if %uses_divisor -> (f32) {
-    %divisors = buffer.view %factors[%origin] : buffer -> view<64xf32>
-    %value = view.load %divisors[%pair] : view<64xf32> -> f32
+    %divisors = buffer.view %factors[%origin] : buffer -> view<[%half]xf32>
+    %value = view.load %divisors[%pair] : view<[%half]xf32> -> f32
     scf.yield %value : f32
   } else {
     %unit = scalar.constant 1.0 : f32

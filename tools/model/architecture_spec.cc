@@ -167,6 +167,32 @@ constexpr ArchitectureSpec Gemma3nDecoder() {
   s.ffn = FeedForward::kDense;
   return s;
 }
+constexpr ArchitectureSpec ExaoneDecoder(const char *family, bool postnorm) {
+  ArchitectureSpec s{family,
+                     family,
+                     postnorm ? kHeadNormalizedAttention : AttentionSpec{},
+                     DecoderRotary::kPlain,
+                     TextVision::kNone,
+                     1000000};
+  s.publication = SourcePublication::kEos;
+  s.mixer.optional_neox_frequencies = true;
+  s.layout.norm.post_only = postnorm;
+  s.auxiliary_tail = postnorm;
+  if (postnorm) {
+    s.geometry.head_width = 64;
+    // The 64-layer EXAONE 4 trunk switches to hybrid SWA/NoPE.
+    s.geometry.layer_limit = 63;
+  }
+  return s;
+}
+constexpr ArchitectureSpec SeedOssDecoder() {
+  ArchitectureSpec s{"seed_oss",        "seed_oss",
+                     kBiasedAttention,  DecoderRotary::kPlain,
+                     TextVision::kNone, 10000000};
+  s.publication = SourcePublication::kEos;
+  s.layout.norm.post_suffix = "post_attention_norm.weight";
+  return s;
+}
 constexpr ArchitectureSpec ClassicSharedMoe(const char *family, bool gated) {
   ArchitectureSpec s{family,
                      family,
@@ -515,6 +541,17 @@ const ArchitectureSpec *FindArchitectureSpec(std::string_view family) {
        false,
        false,
        true},
+      SeedOssDecoder(),
+      ExaoneDecoder("exaone", false),
+      ExaoneDecoder("exaone4", true),
+      [] {
+        ArchitectureSpec s{
+            "internlm2",       "llama", {}, DecoderRotary::kAdjacent,
+            TextVision::kNone, 10000};
+        s.publication = SourcePublication::kEos;
+        s.untied_output_required = true;
+        return s;
+      }(),
       ClassicSharedMoe("qwen2moe", true),
       ClassicSharedMoe("deepseek", false),
       GatedDeltaDecoder("qwen35", false),
@@ -573,7 +610,8 @@ const char *DecoderTensorSuffix(std::string_view role, bool layer,
       return spec->layout.norm.output_suffix;
     if (spec &&
         (spec->rotary == DecoderRotary::kAdjacent ||
-         spec->mixer.required_frequencies) &&
+         spec->mixer.required_frequencies ||
+         spec->mixer.optional_neox_frequencies) &&
         role == "rope_frequencies")
       return "rope_freqs.weight";
     if (spec &&
@@ -1160,7 +1198,8 @@ void ReadArchitecture(const Loader &l, ModelDescriptor &m,
   if (spec.rotary == DecoderRotary::kLongRope || low_rank)
     for (const char *role : {"rope_factors_short", "rope_factors_long"})
       l.Bind(m, m.globals, role, {m.rope.width / 2});
-  if (spec.rotary == DecoderRotary::kAdjacent &&
+  if ((spec.rotary == DecoderRotary::kAdjacent ||
+       spec.mixer.optional_neox_frequencies) &&
       !spec.mixer.required_frequencies)
     l.Bind(m, m.globals, "rope_frequencies", {m.rope.width / 2}, std::nullopt,
            true);

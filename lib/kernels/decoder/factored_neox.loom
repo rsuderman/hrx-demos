@@ -1,0 +1,67 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+func.decl @llm.decoder.position(%row: index, %rows: index, %capacity: index, %origin: offset, %epoch: buffer) -> (i1, index)
+
+template.decl @llm.attention.prepare_factored_qk_row(%origin: offset, %rows: index, %width: index, %row: index, %element: index, %h: index, %lane: index, %epsilon: f32, %position: index, %use_factors: i1, %rope_log_step: f32, %projection: buffer, %gamma: buffer, %factors: buffer, %out: view<[%rows]x[%width]xf32>)
+
+template.decl @llm.attention.rope_neox_sincos(%pair: index, %step: f32, %position: i32, %factor: f32) -> (f32, f32)
+
+template.decl @llm.attention.rope_neox_rotate(%raw: f32, %partner: f32, %sine: f32, %cosine: f32, %lower: i1) -> (f32)
+
+kernel.def @llm.decoder.prepare_factored_neox(%rows0: index, %heads0: index) {
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %heads = index.assume %heads0 [range(%heads0, 1, 128)] : index
+  %h = config.get @loomify.model.head_size : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %rows, %one) workgroup_size(%h, %one, %one) : index
+} launch(%capacity: index, %step: f32, %epsilon: f32, %normalize: i1, %use_factors: i1, %control_origin: offset, %epoch: buffer, %projection: buffer, %gamma: buffer, %factors: buffer, %result: buffer) {
+  %h = config.get @loomify.model.head_size : index
+  %head0 = kernel.workgroup.id<x> : index
+  %head_count0 = kernel.workgroup.count<x> : index
+  %row0 = kernel.workgroup.id<y> : index
+  %rows0 = kernel.workgroup.count<y> : index
+  %head_count = index.assume %head_count0 [range(%head_count0, 1, 128)] : index
+  %rows = index.assume %rows0 [range(%rows0, 1, 512)] : index
+  %head = index.assume %head0 [range(%head0, 0, 127), lt(%head0, %head_count)] : index
+  %row = index.assume %row0 [range(%row0, 0, 511), lt(%row0, %rows)] : index
+  %lane0 = kernel.workitem.id<x> : index
+  %lane = index.assume %lane0 [range(%lane0, 0, 127), lt(%lane0, %h)] : index
+  %valid, %position = func.call @llm.decoder.position(%row, %rows, %capacity, %control_origin, %epoch) : (index, index, index, offset, buffer) -> (i1, index)
+  scf.if %valid {
+    %origin = index.constant 0 : offset
+    %width = index.mul %head_count, %h : index
+    %base = index.mul %head, %h : index
+    %column0 = index.add %base, %lane : index
+    %column = index.assume %column0 [lt(%column0, %width)] : index
+    %output = buffer.view %result[%origin] : buffer -> view<[%rows]x[%width]xf32>
+    scf.if %normalize {
+      template.apply<@llm.attention.prepare_factored_qk_row>(%origin, %rows, %width, %row, %column, %h, %lane, %epsilon, %position, %use_factors, %step, %projection, %gamma, %factors, %output) : (offset, index, index, index, index, index, index, f32, index, i1, f32, buffer, buffer, buffer, view<[%rows]x[%width]xf32>)
+    } else {
+      %two = index.constant 2 : index
+      %half = index.div %h, %two : index
+      %lower = index.cmp ult, %lane, %half : index
+      %pair0 = index.rem %lane, %half : index
+      %pair = index.assume %pair0 [range(%pair0, 0, 63), lt(%pair0, %half)] : index
+      %upper = index.add %pair, %half : index
+      %partner_lane = scf.select %lower, %upper, %pair : index
+      %partner0 = index.add %base, %partner_lane : index
+      %partner_column = index.assume %partner0 [lt(%partner0, %width)] : index
+      %input = buffer.view %projection[%origin] : buffer -> view<[%rows]x[%width]xf32>
+      %raw = view.load %input[%row, %column] : view<[%rows]x[%width]xf32> -> f32
+      %partner = view.load %input[%row, %partner_column] : view<[%rows]x[%width]xf32> -> f32
+      %factor = scf.if %use_factors -> (f32) {
+        %scale = buffer.view %factors[%origin] : buffer -> view<[%half]xf32>
+        %value = view.load %scale[%pair] : view<[%half]xf32> -> f32
+        scf.yield %value : f32
+      } else {
+        %unit = scalar.constant 1.0 : f32
+        scf.yield %unit : f32
+      }
+      %p32 = index.cast %position : index to i32
+      %sine, %cosine = template.apply<@llm.attention.rope_neox_sincos>(%pair, %step, %p32, %factor) : (index, f32, i32, f32) -> (f32, f32)
+      %rotated = template.apply<@llm.attention.rope_neox_rotate>(%raw, %partner, %sine, %cosine, %lower) : (f32, f32, f32, f32, i1) -> (f32)
+      view.store %rotated, %output[%row, %column] : f32, view<[%rows]x[%width]xf32>
+    }
+  }
+  kernel.return
+}

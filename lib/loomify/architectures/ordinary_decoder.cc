@@ -130,8 +130,9 @@ void EmitDecoderModelFacts(Producer &p, const model::ModelDescriptor &m,
       if (pair >= 3 * sections[pair % 3])
         stationary_pairs |= uint64_t{1} << pair;
   }
-  if (!adjacent && !spec.mixer.required_frequencies && H == 128 &&
-      m.rope.width == H && m.rope.scaling_kind != "yarn")
+  if (!adjacent && !spec.mixer.required_frequencies &&
+      !spec.mixer.optional_neox_frequencies && H == 128 && m.rope.width == H &&
+      m.rope.scaling_kind != "yarn")
     p.text << EmitOrdinaryRotaryFrequencies(
         H, float(-2 * std::log(m.rope.base) / m.rope.width), stationary_pairs);
   const bool yarn = m.rope.scaling_kind == "yarn";
@@ -456,7 +457,9 @@ bool ValidateAndBindGlobals(Producer &p, const model::ModelDescriptor &m,
   CanonicalProjectionFacts output;
   std::set<std::string> global_roles{"token_embedding", "output_norm",
                                      "output"};
-  if (adjacent || spec.mixer.required_frequencies)
+  const bool optional_frequencies =
+      adjacent || spec.mixer.optional_neox_frequencies;
+  if (optional_frequencies || spec.mixer.required_frequencies)
     global_roles.insert("rope_frequencies");
   if (longrope || low_rank)
     global_roles.insert({"rope_factors_short", "rope_factors_long"});
@@ -483,10 +486,11 @@ bool ValidateAndBindGlobals(Producer &p, const model::ModelDescriptor &m,
   const auto frequency_count = std::count_if(
       m.globals.begin(), m.globals.end(),
       [](const auto &binding) { return binding.role == "rope_frequencies"; });
-  if (adjacent && (frequency_count > 1 ||
-                   (frequency_count &&
-                    !p.Tensor(m.globals, "rope_frequencies", H / 2, 1, {0}))))
-    return Fail(p.error, "invalid optional adjacent rotary frequency tensor");
+  if (optional_frequencies &&
+      (frequency_count > 1 ||
+       (frequency_count &&
+        !p.Tensor(m.globals, "rope_frequencies", H / 2, 1, {0}))))
+    return Fail(p.error, "invalid optional rotary frequency tensor");
   if (spec.mixer.required_frequencies &&
       !p.Tensor(m.globals, "rope_frequencies", H / 2, 1, {0}))
     return false;
@@ -638,12 +642,14 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
   const bool scout =
       spec.routing.dispatch == model::RoutingDispatch::kPreweightedTop1;
   if (spec.checkpoint_scales || spec.attention.projection_norm ||
-      UsesFullSoftmaxSharedFfn(spec) || layout.norm.centered_shared_input ||
-      scout || backbone == "qwen2" || backbone == "qwen3" ||
-      backbone == "mistral3" || fixed_partial || backbone == "smollm3" ||
-      backbone == "qwen3moe") {
+      UsesFullSoftmaxSharedFfn(spec) || spec.mixer.optional_neox_frequencies ||
+      (spec.attention.qkv_bias && !routed) ||
+      layout.norm.centered_shared_input || scout || backbone == "qwen2" ||
+      backbone == "qwen3" || backbone == "mistral3" || fixed_partial ||
+      backbone == "smollm3" || backbone == "qwen3moe") {
     // Shared command policy: legacy, fused bias, fused norm, or temperature.
-    const uint64_t mode = scout                                              ? 5
+    const uint64_t mode = spec.mixer.optional_neox_frequencies               ? 0
+                          : scout                                            ? 5
                           : fixed_partial && !spec.attention.projection_norm ? 4
                           : temperature                                      ? 3
                           : spec.attention.head_norm                         ? 2
@@ -651,6 +657,8 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
                                                     : 0;
     p.Index("loomify.model.qk_prep_mode", mode);
     p.Index("loomify.model.rope_adjacent", adjacent);
+    if (spec.mixer.optional_neox_frequencies)
+      p.Index("loomify.model.factored_qk_normalize", spec.attention.head_norm);
     if (spec.attention.projection_norm)
       p.Index("loomify.model.projected_rotary_width", m.rope.width);
   }
@@ -728,11 +736,11 @@ void EmitDecoderLookupsAndScalars(Producer &p, const model::ModelDescriptor &m,
       p.Real("loomify.model.rope_factor_global", float(m.rope.scaling_factor));
     }
   }
-  if (adjacent) {
+  if (adjacent || spec.mixer.optional_neox_frequencies)
     p.Index("loomify.model.has_rope_frequencies", globals.has_rope_frequencies);
+  if (adjacent)
     p.Real("loomify.model.rotary_step",
            float(std::pow(m.rope.base, -2.0 / double(m.rope.width))));
-  }
   if (!layers.rotary.empty())
     p.LayerRotaryLookup(layers.rotary);
   if (!layers.gates.empty())
@@ -794,7 +802,7 @@ bool ValidateDecoderGeometryAndRope(const model::ModelDescriptor &m,
       spec.routing.dispatch == model::RoutingDispatch::kDirect;
   const bool yarn = m.rope.scaling_kind == "yarn";
   const bool compact_llama = IsCompactLlama(m);
-  if (m.layers.empty() || m.layers.size() > 64 ||
+  if (m.layers.empty() || m.layers.size() > geometry.layer_limit ||
       (!adjacent && !direct_softmax && !partial && !hybrid &&
        !m.training_context) ||
       (!compact_llama && (E < geometry.hidden_min || E > geometry.hidden_max ||

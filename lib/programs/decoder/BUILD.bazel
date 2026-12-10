@@ -19,6 +19,7 @@ exports_files([
     "attention.loom",
     "prepare_qkv.loom",
     "prepare_qkv_rotary.loom",
+    "prepare_qkv_factored.loom",
     "attention_gqa2.loom",
     "attention_prefill.loom",
     "attention_split.loom",

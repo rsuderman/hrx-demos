@@ -124,6 +124,7 @@ struct DecoderGeometry {
   uint32_t vocabulary_limit = 262208;
   uint32_t query_heads_limit = 128;
   uint32_t hidden_max = 32768;
+  uint32_t layer_limit = 64;
 };
 struct DecoderMixer {
   uint32_t shortconv_taps = 0;
@@ -133,6 +134,7 @@ struct DecoderMixer {
   bool gated_delta = false;
   bool grouped_gdn_inputs = false;
   bool repeated_loop = false;
+  bool optional_neox_frequencies = false;
 };
 enum class TextVision { kNone, kSections, kInterleavedSections };
 // Semantic differences of the ordinary causal RMS/SwiGLU sequence. Product
