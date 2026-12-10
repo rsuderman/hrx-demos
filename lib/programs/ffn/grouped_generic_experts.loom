@@ -17,19 +17,7 @@ template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x16(%
   template.return
 }
 
-template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x32(%X: index) where [eq(%X, 32)] {
-  template.return
-}
-
-template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x64(%X: index) where [eq(%X, 64)] {
-  template.return
-}
-
-template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x128(%X: index) where [eq(%X, 128)] {
-  template.return
-}
-
-template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_x256(%X: index) where [eq(%X, 256)] {
+template.def<@llm.ffn.grouped_generic.experts_domain> @llm_grouped_generic_ordinary_bank(%X: index) where [range(%X, 32, 256)] {
   template.return
 }
 

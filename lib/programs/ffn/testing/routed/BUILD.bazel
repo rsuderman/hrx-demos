@@ -764,6 +764,7 @@ cc_test(
     copts = ["-std=c++17"],
     data = [
         "//lib/platforms/amdgpu/gfx11:targets.loom",
+        "//lib/platforms/amdgpu/gfx11:wmma_abi",
         ":grouped_generic_experts",
         ":grouped_generic_experts_text",
     ],

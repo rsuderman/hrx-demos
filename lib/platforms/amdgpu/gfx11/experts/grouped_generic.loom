@@ -108,7 +108,7 @@ template.def<@llm.platform.experts.grouped_generic.body> device @llm_grouped_gen
   %k_alignment = index.max %alignment, %minimum_alignment : index
   %K = index.assume %K_arg [range(%K_arg, 256, 8192), multiple_of(%K_arg, %k_alignment)] : index
   %N = index.assume %N_arg [range(%N_arg, 256, 8192), multiple_of(%N_arg, 64)] : index
-  %X = index.assume %X_arg [range(%X_arg, 16, 512), multiple_of(%X_arg, 16)] : index
+  %X = index.assume %X_arg [range(%X_arg, 16, 512)] : index
   %T = index.assume %T_arg [range(%T_arg, 1, 10)] : index
   %blocks = index.div %K, %block : index
   %up_blocks = index.div %K, %up_block : index
@@ -184,6 +184,15 @@ template.def<@llm.ffn.grouped_generic.compact_tiles> priority(10) @llm_ffn_gfx11
 // For top-eight K-quant blocks, dispatch only the buckets with assignments.
 template.def<@llm.ffn.grouped_generic.compact_tiles> priority(10) @llm_ffn_gfx11_grouped_compact_top8_k(%D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index) -> (i1) where [range(%D, 1024, 3072), range(%F, 512, 1536), eq(%X, 64), eq(%T, 8), eq(%gt, 12), eq(%ut, 12), range(%dt, 12, 14), multiple_of(%dt, 2)] {
   %clip = scalar.constant true : i1
+  template.return %clip : i1
+}
+
+// Physical tail banks use the same occupied-tile grid as the aligned paths.
+template.def<@llm.ffn.grouped_generic.compact_tiles> priority(5) @llm_ffn_gfx11_grouped_compact_tail(%D: index, %F: index, %X: index, %T: index, %gt: index, %ut: index, %dt: index) -> (i1) where [range(%X, 32, 256)] {
+  %wave = index.constant 32 : index
+  %zero = index.constant 0 : index
+  %tail = index.rem %X, %wave : index
+  %clip = index.cmp ne, %tail, %zero : index
   template.return %clip : i1
 }
 

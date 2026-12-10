@@ -440,14 +440,22 @@ template.def<@llm.ffn.selected_experts_minimum> @llm_ffn_selected_experts_minimu
   %is128 = index.cmp eq, %experts, %x128 : index
   %is256 = index.cmp eq, %experts, %threshold : index
   %first_two = scalar.ori %is64, %is128 : i1
-  %generic_domain = scalar.ori %first_two, %is256 : i1
+  %qualified_aligned = scalar.ori %first_two, %is256 : i1
+  %wave = index.constant 32 : index
+  %tail = index.rem %experts, %wave : index
+  %aligned = index.cmp eq, %tail, %zero : index
+  %has_tail = index.cmp ne, %tail, %zero : index
+  %ordinary_bank = index.cmp ule, %experts, %threshold : index
+  %unaligned_bank = scalar.andi %has_tail, %ordinary_bank : i1
+  %generic_domain = scalar.ori %qualified_aligned, %unaligned_bank : i1
   %assignments_at_threshold = index.mul %threshold, %fanout : index
   %minimum_assignments = index.mul %experts, %density_floor : index
   %dense_enough = index.cmp uge, %assignments_at_threshold, %minimum_assignments : index
   %enabled = scalar.andi %generic_domain, %dense_enough : i1
   %compact = template.apply<@llm.ffn.grouped_generic.compact_tiles>(%D, %F, %X, %T, %gate_tag, %up_tag, %down_tag) : (index, index, index, index, index, index, index) -> (i1)
   %compact_threshold = index.constant 128 : index
-  %active_threshold = scf.select %compact, %compact_threshold, %threshold : index
+  %early_grouping = scalar.andi %compact, %aligned : i1
+  %active_threshold = scf.select %early_grouping, %compact_threshold, %threshold : index
   %minimum = scf.select %enabled, %active_threshold, %zero : index
   template.return %minimum : index
 }

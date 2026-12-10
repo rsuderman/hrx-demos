@@ -67,13 +67,13 @@ TEST(GroupedGenericExperts, IndependentPhysicalRoleAndGeometryContracts) {
           "valid_max_q8",   "valid_block32",   "valid_f704",
           "valid_qwen3moe", "valid_qwen35moe", "valid_qwen35moe_large",
           "valid_lfm2moe",  "valid_mellum",    "valid_laguna",
-          "valid_flint",    "capacity0",       "capacity513",
-          "experts96",      "fanout5",         "fanout0",
-          "width_small",    "hidden_large",    "unaligned",
-          "gate_block",     "down_block",      "gate_short",
-          "up_long",        "down_short",      "unsupported",
-          "nvfp4",          "count_short",     "ids_type",
-          "input_short",    "output_short"}) {
+          "valid_flint",    "valid_x60",       "capacity0",
+          "capacity513",    "experts257",      "fanout5",
+          "fanout0",        "width_small",     "hidden_large",
+          "unaligned",      "gate_block",      "down_block",
+          "gate_short",     "up_long",         "down_short",
+          "unsupported",    "nvfp4",           "count_short",
+          "ids_type",       "input_short",     "output_short"}) {
       SCOPED_TRACE(kind + (bc ? "/BC" : "/SOURCE"));
       int C = kind == "capacity0"               ? 0
               : kind == "capacity513"           ? 513
@@ -89,7 +89,7 @@ TEST(GroupedGenericExperts, IndependentPhysicalRoleAndGeometryContracts) {
               : kind == "valid_f704" || kind == "down_block" ? 704
                                                              : 512;
       int X = kind.rfind("valid_max", 0) == 0 || kind == "valid_x256_t6" ? 256
-              : kind == "experts96"                                      ? 96
+              : kind == "experts257"                                     ? 257
                                                                          : 32;
       int T = kind == "fanout5"                 ? 5
               : kind == "fanout0"               ? 0
@@ -105,6 +105,15 @@ TEST(GroupedGenericExperts, IndependentPhysicalRoleAndGeometryContracts) {
         gt = 8;
         ut = 8;
         dt = 8;
+      }
+      if (kind == "valid_x60") {
+        C = 512;
+        D = 2048;
+        F = 1408;
+        X = 60;
+        T = 4;
+        gt = ut = 12;
+        dt = 6;
       }
       // Maintained model catalog geometries, without changing their caller
       // selection. Mellum deliberately exercises independent Q5_K up storage.
@@ -228,7 +237,8 @@ command.def public @probe() launch() {
                std::string(
                    "lib/programs/ffn/testing/routed/grouped_generic_experts") +
                (bc ? ".loombc" : "_text.loom")),
-           Runfile("lib/platforms/amdgpu/gfx11/targets.loom")},
+           Runfile("lib/platforms/amdgpu/gfx11/targets.loom"),
+           Runfile("lib/platforms/amdgpu/gfx11/wmma_abi.loombc")},
           {"probe"}, true, &module, &error);
       Owner<loomc_module_t, loomc_module_release> owner(module,
                                                         loomc_module_release);

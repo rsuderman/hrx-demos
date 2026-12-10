@@ -582,7 +582,7 @@ kernel.def @llm.experts.group64_scatter_large(%M: index, %G: index, %N: index, %
 kernel.def target(@llm.platform.target.wave32) @llm.experts.group64_counts(%M: index, %X: index) {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
-  %experts = index.assume %X [range(%X, 32, 256), multiple_of(%X, 32)] : index
+  %experts = index.assume %X [range(%X, 32, 256)] : index
   kernel.launch.config workgroups(%experts, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%M_arg: index, %X: index, %T: index, %count: buffer, %ids: buffer, %counts: buffer) {
   %B = index.constant 64 : index
@@ -606,7 +606,7 @@ kernel.def @llm.experts.group64_offsets(%M: index, %G: index) {
 kernel.def target(@llm.platform.target.wave32) @llm.experts.group64_pack(%M: index, %G: index, %X: index) {
   %one = index.constant 1 : index
   %threads = index.constant 32 : index
-  %experts = index.assume %X [range(%X, 32, 256), multiple_of(%X, 32)] : index
+  %experts = index.assume %X [range(%X, 32, 256)] : index
   kernel.launch.config workgroups(%experts, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%M_arg: index, %G_arg: index, %X: index, %T: index, %count: buffer, %ids: buffer, %counts: buffer, %offsets: buffer, %inverse: buffer, %forward: buffer, %tiles: buffer) {
   %B = index.constant 64 : index

@@ -239,6 +239,17 @@ std::vector<Case> BytecodeCases() {
   same_width.expected_grouped = 0;
   cases.push_back(same_width);
 
+  for (int capacity : {128, 256, 512}) {
+    for (int down : {6, 8}) {
+      auto tail = RoutedCase("selected_x60_c" + std::to_string(capacity) +
+                                 "_down" + std::to_string(down),
+                             capacity, 2048, 1408, 60, 4, 12, 12, down);
+      tail.selected = true;
+      tail.expected_grouped = capacity >= 256;
+      cases.push_back(tail);
+    }
+  }
+
   // One failure for each independent routed/selected profile constraint.
   auto hidden_low = RoutedCase("profile_hidden_low", 1, 1792, 512, 64, 8);
   hidden_low.expected = false;
